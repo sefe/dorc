@@ -84,6 +84,13 @@ IF OBJECT_ID('deploy.DatabaseAccessSharedRole', 'U') IS NOT NULL
     DELETE FROM [deploy].[DatabaseAccessSharedRole];
 GO
 
+IF OBJECT_ID('deploy.EnvironmentDelegatedUser', 'U') IS NOT NULL
+BEGIN
+    DELETE FROM [deploy].[EnvironmentDelegatedUser];
+    PRINT 'Emptied retired table deploy.EnvironmentDelegatedUser';
+END
+GO
+
 IF OBJECT_ID('dbo.ENVIRONMENT_USER_MAP', 'U') IS NOT NULL
    AND OBJECT_ID('dbo.ENVIRONMENT_USER_MAP_MIGRATION_STAGING', 'U') IS NOT NULL
 BEGIN

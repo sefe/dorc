@@ -140,6 +140,13 @@ namespace Tests.Acceptance.DatabaseTests
                     CONSTRAINT [PK_DatabaseAccessExclusion] PRIMARY KEY ([DatabaseId], [LegacyUserId])
                 );
                 INSERT INTO [deploy].[DatabaseAccessExclusion] ([DatabaseId], [LegacyUserId]) VALUES (@db2, 50);
+                CREATE TABLE [deploy].[EnvironmentDelegatedUser] (
+                    [Id] INT IDENTITY(1,1) NOT NULL,
+                    [EnvId] INT NOT NULL,
+                    [UserId] INT NOT NULL,
+                    CONSTRAINT [EnvironmentDelegatedUser_Environment_EnvID_fk] FOREIGN KEY ([EnvId]) REFERENCES [deploy].[Environment] ([Id]),
+                    CONSTRAINT [EnvironmentDelegatedUser_USERS_User_ID_fk] FOREIGN KEY ([UserId]) REFERENCES [dbo].[USERS] ([User_ID])
+                );
                 EXEC(N'CREATE PROCEDURE [dbo].[usp_Insert_Environment_User_Map] AS SELECT 1;');
 
                 SET IDENTITY_INSERT [dbo].[USERS] ON;
@@ -159,6 +166,7 @@ namespace Tests.Acceptance.DatabaseTests
                     (10, N'revoked_login', N'Previously Revoked', N'Ops', N'SQL', N'revoked_login', N'SQL'),
                     (11, N'app_custom_role', N'Colliding User', N'Ops', N'SQL', N'app_custom_role', N'SQL');
                 SET IDENTITY_INSERT [dbo].[USERS] OFF;
+                INSERT INTO [deploy].[EnvironmentDelegatedUser] ([EnvId], [UserId]) VALUES (@envEu, 1);
 
                 SET IDENTITY_INSERT [dbo].[PERMISSION] ON;
                 INSERT INTO [dbo].[PERMISSION] ([Permission_ID], [Permission_Name], [Display_Name]) VALUES
@@ -201,6 +209,7 @@ namespace Tests.Acceptance.DatabaseTests
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'dbo.usp_Insert_Environment_User_Map', N'P'), 0)"));
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'deploy.DatabaseAccessExclusion', N'U'), 0)"));
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'deploy.DatabaseAccessMigrationIssue', N'U'), 0)"));
+            Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'deploy.EnvironmentDelegatedUser', N'U'), 0)"));
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'dbo.USERS_MIGRATION_STAGING', N'U'), 0)"));
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'dbo.PERMISSION_MIGRATION_STAGING', N'U'), 0)"));
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'dbo.ENVIRONMENT_USER_MAP_MIGRATION_STAGING', N'U'), 0)"));

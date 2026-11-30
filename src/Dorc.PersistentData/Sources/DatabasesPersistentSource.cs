@@ -429,13 +429,12 @@ namespace Dorc.PersistentData.Sources
                         == EF.Functions.Collate(envFilter, DeploymentContext.CaseInsensitiveCollation));
 
                 var dbIds = environmentDetails.Databases.Select(d => d.Id).ToList();
-                var matchedDatabaseId = _databaseAccessReader.FindDatabaseWithNativePrincipal(dbIds, username);
-                if (matchedDatabaseId == null)
+                if (_databaseAccessReader.FindDatabaseWithNativePrincipal(dbIds, username) is not int databaseId)
                     return null;
 
                 var database = context.Databases
                     .Include(d => d.TagLinks)
-                    .FirstOrDefault(d => d.Id == matchedDatabaseId.Value);
+                    .FirstOrDefault(d => d.Id == databaseId);
 
                 return MapToDatabaseApiModel(database);
             }

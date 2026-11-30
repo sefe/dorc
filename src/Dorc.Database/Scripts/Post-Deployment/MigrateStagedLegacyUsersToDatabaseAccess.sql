@@ -122,6 +122,10 @@ BEGIN
         LEFT JOIN #StagedUsers u ON u.[User_ID] = m.[User_ID]
         LEFT JOIN #StagedPermissions p ON p.[Permission_ID] = m.[Permission_ID];
 
+        CREATE INDEX [IX_EvaluatedAssignments_DatabaseId]
+            ON #EvaluatedAssignments ([DatabaseId], [IssueCode])
+            INCLUDE ([LegacyUserId], [EffectiveLogin], [EffectiveRole], [PrincipalKind], [ResolvedDirectoryId]);
+
         -- 1. Orphaned database, user, or permission references
         UPDATE e
         SET [IssueCode] = N'OrphanedAssignment',
@@ -213,37 +217,58 @@ BEGIN
           AND [NormalizedLoginType] = N'windows'
           AND [PrincipalKind] IS NULL;
 
+        IF OBJECT_ID('tempdb..#ResolvedWindowsSids') IS NOT NULL DROP TABLE #ResolvedWindowsSids;
+        CREATE TABLE #ResolvedWindowsSids (
+            [EffectiveLogin] NVARCHAR(256) NOT NULL PRIMARY KEY,
+            [SidBin] VARBINARY(85) NULL,
+            [SubCount] TINYINT NOT NULL DEFAULT 0,
+            [ResolvedDirectoryId] NVARCHAR(256) NULL
+        );
+
+        INSERT INTO #ResolvedWindowsSids ([EffectiveLogin])
+        SELECT DISTINCT [EffectiveLogin]
+        FROM #EvaluatedAssignments
+        WHERE [IssueCode] IS NULL
+          AND [NormalizedLoginType] = N'windows'
+          AND [EffectiveLogin] IS NOT NULL;
+
+        UPDATE #ResolvedWindowsSids
+        SET [SidBin] = SUSER_SID([EffectiveLogin]);
+
+        UPDATE #ResolvedWindowsSids
+        SET [SubCount] = ISNULL(CAST(SUBSTRING([SidBin], 2, 1) AS TINYINT), 0)
+        WHERE [SidBin] IS NOT NULL
+          AND DATALENGTH([SidBin]) >= 8;
+
+        UPDATE #ResolvedWindowsSids
+        SET [ResolvedDirectoryId] = CONCAT(
+                N'S-',
+                CAST(CAST(SUBSTRING([SidBin], 1, 1) AS TINYINT) AS NVARCHAR(10)),
+                N'-',
+                CAST(CAST(SUBSTRING([SidBin], 3, 6) AS BIGINT) AS NVARCHAR(30)),
+                CASE WHEN [SubCount] > 0  AND DATALENGTH([SidBin]) >= 12 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin],  9, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 10, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 11, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 12, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 1  AND DATALENGTH([SidBin]) >= 16 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 13, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 14, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 15, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 16, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 2  AND DATALENGTH([SidBin]) >= 20 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 17, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 18, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 19, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 20, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 3  AND DATALENGTH([SidBin]) >= 24 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 21, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 22, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 23, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 24, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 4  AND DATALENGTH([SidBin]) >= 28 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 25, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 26, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 27, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 28, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 5  AND DATALENGTH([SidBin]) >= 32 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 29, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 30, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 31, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 32, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 6  AND DATALENGTH([SidBin]) >= 36 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 33, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 34, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 35, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 36, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 7  AND DATALENGTH([SidBin]) >= 40 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 37, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 38, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 39, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 40, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 8  AND DATALENGTH([SidBin]) >= 44 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 41, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 42, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 43, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 44, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 9  AND DATALENGTH([SidBin]) >= 48 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 45, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 46, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 47, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 48, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 10 AND DATALENGTH([SidBin]) >= 52 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 49, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 50, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 51, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 52, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 11 AND DATALENGTH([SidBin]) >= 56 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 53, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 54, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 55, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 56, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 12 AND DATALENGTH([SidBin]) >= 60 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 57, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 58, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 59, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 60, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 13 AND DATALENGTH([SidBin]) >= 64 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 61, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 62, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 63, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 64, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
+                CASE WHEN [SubCount] > 14 AND DATALENGTH([SidBin]) >= 68 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING([SidBin], 65, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING([SidBin], 66, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING([SidBin], 67, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING([SidBin], 68, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END
+            )
+        WHERE [SidBin] IS NOT NULL
+          AND DATALENGTH([SidBin]) >= 8;
+
         UPDATE e
-        SET [ResolvedDirectoryId] = CASE
-                WHEN b.[SidBin] IS NULL OR DATALENGTH(b.[SidBin]) < 8 THEN NULL
-                ELSE CONCAT(
-                    N'S-',
-                    CAST(CAST(SUBSTRING(b.[SidBin], 1, 1) AS TINYINT) AS NVARCHAR(10)),
-                    N'-',
-                    CAST(CAST(SUBSTRING(b.[SidBin], 3, 6) AS BIGINT) AS NVARCHAR(30)),
-                    CASE WHEN b.[SubCount] > 0  AND DATALENGTH(b.[SidBin]) >= 12 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin],  9, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 10, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 11, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 12, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 1  AND DATALENGTH(b.[SidBin]) >= 16 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 13, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 14, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 15, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 16, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 2  AND DATALENGTH(b.[SidBin]) >= 20 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 17, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 18, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 19, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 20, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 3  AND DATALENGTH(b.[SidBin]) >= 24 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 21, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 22, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 23, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 24, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 4  AND DATALENGTH(b.[SidBin]) >= 28 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 25, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 26, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 27, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 28, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 5  AND DATALENGTH(b.[SidBin]) >= 32 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 29, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 30, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 31, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 32, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 6  AND DATALENGTH(b.[SidBin]) >= 36 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 33, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 34, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 35, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 36, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 7  AND DATALENGTH(b.[SidBin]) >= 40 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 37, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 38, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 39, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 40, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 8  AND DATALENGTH(b.[SidBin]) >= 44 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 41, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 42, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 43, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 44, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 9  AND DATALENGTH(b.[SidBin]) >= 48 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 45, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 46, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 47, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 48, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 10 AND DATALENGTH(b.[SidBin]) >= 52 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 49, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 50, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 51, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 52, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 11 AND DATALENGTH(b.[SidBin]) >= 56 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 53, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 54, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 55, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 56, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 12 AND DATALENGTH(b.[SidBin]) >= 60 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 57, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 58, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 59, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 60, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 13 AND DATALENGTH(b.[SidBin]) >= 64 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 61, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 62, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 63, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 64, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END,
-                    CASE WHEN b.[SubCount] > 14 AND DATALENGTH(b.[SidBin]) >= 68 THEN CONCAT(N'-', CAST(CAST(CAST(SUBSTRING(b.[SidBin], 65, 1) AS TINYINT) AS BIGINT) + CAST(CAST(SUBSTRING(b.[SidBin], 66, 1) AS TINYINT) AS BIGINT) * 256 + CAST(CAST(SUBSTRING(b.[SidBin], 67, 1) AS TINYINT) AS BIGINT) * 65536 + CAST(CAST(SUBSTRING(b.[SidBin], 68, 1) AS TINYINT) AS BIGINT) * 16777216 AS NVARCHAR(20))) ELSE N'' END
-                )
-            END
+        SET e.[ResolvedDirectoryId] = w.[ResolvedDirectoryId]
         FROM #EvaluatedAssignments e
-        CROSS APPLY (
-            SELECT
-                SUSER_SID(e.[EffectiveLogin]) AS [SidBin],
-                ISNULL(CAST(SUBSTRING(SUSER_SID(e.[EffectiveLogin]), 2, 1) AS TINYINT), 0) AS [SubCount]
-        ) b
+        JOIN #ResolvedWindowsSids w ON w.[EffectiveLogin] = e.[EffectiveLogin]
         WHERE e.[IssueCode] IS NULL
           AND e.[NormalizedLoginType] = N'windows';
 
@@ -598,6 +623,37 @@ IF OBJECT_ID('dbo.usp_Insert_Environment_User_Map', 'P') IS NOT NULL
 BEGIN
     DROP PROCEDURE [dbo].[usp_Insert_Environment_User_Map];
     PRINT 'Dropped legacy procedure dbo.usp_Insert_Environment_User_Map';
+END
+GO
+
+IF OBJECT_ID('dbo.usp_Delete_Environment_User_Map', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Delete_Environment_User_Map];
+IF OBJECT_ID('dbo.usp_Remove_Environment_User', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Remove_Environment_User];
+IF OBJECT_ID('dbo.usp_Select_All_Environment_Users', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Select_All_Environment_Users];
+IF OBJECT_ID('dbo.usp_Select_Environment_User_Permission', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Select_Environment_User_Permission];
+IF OBJECT_ID('dbo.usp_Insert_Permission_Detail', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Insert_Permission_Detail];
+IF OBJECT_ID('dbo.usp_Update_Permission_Detail', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Update_Permission_Detail];
+IF OBJECT_ID('dbo.usp_Update_Environment_Owner', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Update_Environment_Owner];
+IF OBJECT_ID('dbo.usp_Insert_User_Detail', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Insert_User_Detail];
+IF OBJECT_ID('dbo.usp_Update_User_Detail', 'P') IS NOT NULL
+    DROP PROCEDURE [dbo].[usp_Update_User_Detail];
+IF OBJECT_ID('deploy.get_environment_properties_for_user', 'P') IS NOT NULL
+    DROP PROCEDURE [deploy].[get_environment_properties_for_user];
+IF OBJECT_ID('deploy.get_property_values_by_PropertyName_for_user', 'P') IS NOT NULL
+    DROP PROCEDURE [deploy].[get_property_values_by_PropertyName_for_user];
+GO
+
+IF OBJECT_ID('deploy.EnvironmentDelegatedUser', 'U') IS NOT NULL
+BEGIN
+    DROP TABLE [deploy].[EnvironmentDelegatedUser];
+    PRINT 'Dropped retired table deploy.EnvironmentDelegatedUser';
 END
 GO
 
