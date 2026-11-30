@@ -21,12 +21,12 @@ BEGIN
     IF OBJECT_ID('tempdb..#StagedUsers') IS NOT NULL DROP TABLE #StagedUsers;
     CREATE TABLE #StagedUsers (
         [User_ID] INT NOT NULL PRIMARY KEY,
-        [Login_ID] NVARCHAR(256) NULL,
-        [Display_Name] NVARCHAR(256) NULL,
-        [Team] NVARCHAR(256) NULL,
-        [Login_Type] NVARCHAR(64) NULL,
-        [LAN_ID] NVARCHAR(256) NULL,
-        [LAN_ID_Type] NVARCHAR(64) NULL
+        [Login_ID] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [Display_Name] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [Team] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [Login_Type] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
+        [LAN_ID] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [LAN_ID_Type] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL
     );
 
     IF OBJECT_ID('dbo.USERS_MIGRATION_STAGING', 'U') IS NOT NULL
@@ -40,8 +40,8 @@ BEGIN
     IF OBJECT_ID('tempdb..#StagedPermissions') IS NOT NULL DROP TABLE #StagedPermissions;
     CREATE TABLE #StagedPermissions (
         [Permission_ID] INT NOT NULL PRIMARY KEY,
-        [Permission_Name] NVARCHAR(256) NULL,
-        [Display_Name] NVARCHAR(256) NULL
+        [Permission_Name] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [Display_Name] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL
     );
 
     IF OBJECT_ID('dbo.PERMISSION_MIGRATION_STAGING', 'U') IS NOT NULL
@@ -57,26 +57,26 @@ BEGIN
         [RowId] INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
         [LegacyDatabaseId] INT NULL,
         [DatabaseId] INT NULL,
-        [ServerName] NVARCHAR(256) NULL,
-        [DatabaseName] NVARCHAR(256) NULL,
-        [DatabaseType] NVARCHAR(32) NULL,
-        [EnvironmentNames] NVARCHAR(1024) NULL,
+        [ServerName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [DatabaseName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [DatabaseType] NVARCHAR(32) COLLATE DATABASE_DEFAULT NULL,
+        [EnvironmentNames] NVARCHAR(1024) COLLATE DATABASE_DEFAULT NULL,
         [LegacyUserId] INT NULL,
-        [LegacyLoginName] NVARCHAR(256) NULL,
-        [LegacyDisplayName] NVARCHAR(256) NULL,
-        [LegacyLoginType] NVARCHAR(64) NULL,
-        [LegacyLanId] NVARCHAR(256) NULL,
-        [LegacyLanIdType] NVARCHAR(64) NULL,
+        [LegacyLoginName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyDisplayName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyLoginType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyLanId] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyLanIdType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
         [LegacyPermissionId] INT NULL,
-        [LegacyPermissionName] NVARCHAR(256) NULL,
-        [EffectiveLogin] NVARCHAR(256) NULL,
-        [NormalizedLoginType] NVARCHAR(64) NULL,
-        [NormalizedLanIdType] NVARCHAR(64) NULL,
-        [PrincipalKind] NVARCHAR(32) NULL,
-        [ResolvedDirectoryId] NVARCHAR(256) NULL,
-        [EffectiveRole] NVARCHAR(256) NULL,
-        [IssueCode] NVARCHAR(64) NULL,
-        [Detail] NVARCHAR(1024) NULL
+        [LegacyPermissionName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [EffectiveLogin] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [NormalizedLoginType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
+        [NormalizedLanIdType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
+        [PrincipalKind] NVARCHAR(32) COLLATE DATABASE_DEFAULT NULL,
+        [ResolvedDirectoryId] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [EffectiveRole] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [IssueCode] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
+        [Detail] NVARCHAR(1024) COLLATE DATABASE_DEFAULT NULL
     );
 
     IF OBJECT_ID('dbo.ENVIRONMENT_USER_MAP_MIGRATION_STAGING', 'U') IS NOT NULL
@@ -219,10 +219,10 @@ BEGIN
 
         IF OBJECT_ID('tempdb..#ResolvedWindowsSids') IS NOT NULL DROP TABLE #ResolvedWindowsSids;
         CREATE TABLE #ResolvedWindowsSids (
-            [EffectiveLogin] NVARCHAR(256) NOT NULL PRIMARY KEY,
+            [EffectiveLogin] NVARCHAR(256) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY,
             [SidBin] VARBINARY(85) NULL,
             [SubCount] TINYINT NOT NULL DEFAULT 0,
-            [ResolvedDirectoryId] NVARCHAR(256) NULL
+            [ResolvedDirectoryId] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL
         );
 
         INSERT INTO #ResolvedWindowsSids ([EffectiveLogin])
