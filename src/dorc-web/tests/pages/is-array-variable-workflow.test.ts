@@ -29,9 +29,17 @@ describe('IsArray variable UI workflow', () => {
   });
 
   it('toggles IsArray via confirmation, switches New Variable Value to the Array Items builder, and serializes JSON array on add', async () => {
-    const { PropertiesApi, PropertyValuesApi } = await import(
-      '../../src/apis/dorc-api'
-    );
+    const { PropertiesApi, PropertyValuesApi, RefDataEnvironmentsApi } =
+      await import('../../src/apis/dorc-api');
+    const getPropertiesSpy = vi
+      .spyOn(PropertiesApi.prototype, 'propertiesGet')
+      .mockReturnValue(of([] as any));
+    const getEnvironmentsSpy = vi
+      .spyOn(RefDataEnvironmentsApi.prototype, 'refDataEnvironmentsGet')
+      .mockReturnValue(of([] as any));
+    const getScopeOptionsSpy = vi
+      .spyOn(PropertyValuesApi.prototype, 'propertyValuesScopeOptionsGet')
+      .mockReturnValue(of([] as any));
     const putPropertySpy = vi
       .spyOn(PropertiesApi.prototype, 'propertiesPut')
       .mockReturnValue(
@@ -138,6 +146,9 @@ describe('IsArray variable UI workflow', () => {
       ]
     });
 
+    getPropertiesSpy.mockRestore();
+    getEnvironmentsSpy.mockRestore();
+    getScopeOptionsSpy.mockRestore();
     putPropertySpy.mockRestore();
     postPropertyValuesSpy.mockRestore();
     getPropertyValuesSpy.mockRestore();
@@ -277,10 +288,24 @@ describe('IsArray variable UI workflow', () => {
   });
 
   it('creates a brand-new array variable after viewing an existing default variable, handles Enter/input text clearing, and appends to or guards existing default values', async () => {
-    const { PropertiesApi, PropertyValuesApi } = await import(
-      '../../src/apis/dorc-api'
-    );
+    const { PropertiesApi, PropertyValuesApi, RefDataEnvironmentsApi } =
+      await import('../../src/apis/dorc-api');
     const { throwError } = await import('rxjs');
+
+    const getPropertiesSpy = vi
+      .spyOn(PropertiesApi.prototype, 'propertiesGet')
+      .mockReturnValue(of([] as any));
+    const getEnvironmentsSpy = vi
+      .spyOn(RefDataEnvironmentsApi.prototype, 'refDataEnvironmentsGet')
+      .mockReturnValue(
+        of([
+          { EnvironmentName: 'DEV-01', UserEditable: true },
+          { EnvironmentName: 'QA-01', UserEditable: true }
+        ] as any)
+      );
+    const getScopeOptionsSpy = vi
+      .spyOn(PropertyValuesApi.prototype, 'propertyValuesScopeOptionsGet')
+      .mockReturnValue(of([] as any));
 
     const postPropertySpy = vi
       .spyOn(PropertiesApi.prototype, 'propertiesPost')
@@ -544,6 +569,9 @@ describe('IsArray variable UI workflow', () => {
     expect(page.existingPropertySelected).toBe(false);
 
     errorAlertSpy.mockRestore();
+    getPropertiesSpy.mockRestore();
+    getEnvironmentsSpy.mockRestore();
+    getScopeOptionsSpy.mockRestore();
     postPropertySpy.mockRestore();
     getPropertyValuesSpy.mockRestore();
     postPropertyValuesSpy.mockRestore();
