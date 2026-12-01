@@ -643,7 +643,7 @@ describe('Project & Environment Full Lifecycle UI E2E', () => {
     const headerTitle = pageEnv.shadowRoot?.querySelector('h2');
     expect(headerTitle?.textContent?.trim()).to.equal(childEnvName);
     const childBadge = pageEnv.shadowRoot?.querySelector(
-      'vaadin-icon[icon="vaadin:child"]'
+      'vaadin-icon[icon="dorc:environment-child"]'
     );
     expect(childBadge, 'Child environment icon badge is rendered').to.not.equal(
       null

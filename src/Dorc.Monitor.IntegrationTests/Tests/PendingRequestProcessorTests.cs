@@ -188,7 +188,9 @@ Add-Content -Path '{executionCounterFile.Replace("'", "''")}' -Value 'ran'
                     .Include(dr => dr.Component)
                     .First(dr => dr.DeploymentRequest.Id == scenario.RequestId && dr.Component.Id == scenario.SecondComponentId);
                 Assert.AreEqual(DeploymentResultStatus.Failed.ToString(), comp2Result.Status);
-                StringAssert.Contains(comp2Result.Log, "The previous component execution was interrupted");
+                StringAssert.Contains(
+                    comp2Result.Log,
+                    "Component's execution was interrupted because the active monitor stopped or lost its lock.");
             }
         }
         finally
