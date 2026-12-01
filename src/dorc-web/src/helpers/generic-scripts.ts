@@ -835,7 +835,9 @@ export function parseScriptPathValue(
         const args: Array<{ key: string; value: string }> = [];
         for (const entry of rawArgs) {
           if (entry && typeof entry === 'object') {
-            for (const [key, value] of Object.entries(entry)) {
+            const firstPair = Object.entries(entry)[0];
+            if (firstPair) {
+              const [key, value] = firstPair;
               args.push({
                 key,
                 value: value == null ? '' : String(value)

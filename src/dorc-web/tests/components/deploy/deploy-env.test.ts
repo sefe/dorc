@@ -156,7 +156,7 @@ describe('DeployEnv responsive layout', () => {
         'Preflight passed: 2 variable(s) resolved for Endur DEV 1'
       );
 
-      // Verify checked component GenericArguments (${Var} brace-only syntax) are collected
+      // Verify checked component GenericArguments (${Var} brace-only syntax) are collected from the first entry of each GenericArguments object, while subsequent entries (e.g. {"Name":"Dest","Value":"${IgnoredVar}"}) and $Dollar$ tokens are ignored
       const withComponentRefs = collectDeployReferencedVariables(
         undefined,
         [],
@@ -176,8 +176,9 @@ describe('DeployEnv responsive layout', () => {
               ScriptPath: JSON.stringify({
                 ScriptPath: '00 Generic/Copy.ps1',
                 GenericArguments: [
-                  { Name: 'Dest', Value: '${ComponentDestPath}' },
-                  { Name: 'IgnoredDollar', Value: '$NotUsedInGenericArgs$' }
+                  { Dest: '${ComponentDestPath}' },
+                  { Name: 'Dest', Value: '${IgnoredSecondEntryVar}' },
+                  { IgnoredDollar: '$NotUsedInGenericArgs$' }
                 ]
               })
             }

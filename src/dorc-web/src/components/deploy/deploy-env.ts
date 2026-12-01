@@ -9,7 +9,8 @@ import '@vaadin/confirm-dialog';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/horizontal-layout';
-import '@vaadin/icons/vaadin-icons';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import '@vaadin/notification';
 import '@vaadin/text-field';
 import { TextField } from '@vaadin/text-field';
@@ -609,7 +610,7 @@ export class DeployEnv extends LitElement {
         >
           <div class="preflight-banner__body">
             <div class="preflight-banner__title">
-              <vaadin-icon icon="vaadin:warning"></vaadin-icon>
+              <vaadin-icon icon="dorc:warning" aria-hidden="true"></vaadin-icon>
               <span>
                 Missing or unresolved variables in ${targetEnv}
                 (${summary.unresolvedVariableNames.length} of
@@ -647,7 +648,7 @@ export class DeployEnv extends LitElement {
       >
         <div class="preflight-banner__body">
           <div class="preflight-banner__title">
-            <vaadin-icon icon="vaadin:check-circle"></vaadin-icon>
+            <vaadin-icon icon="dorc:check" aria-hidden="true"></vaadin-icon>
             <span
               >${`Preflight passed: ${summary.totalReferencedCount} variable(s) resolved for ${targetEnv}`}</span
             >
@@ -690,7 +691,7 @@ export class DeployEnv extends LitElement {
             aria-label="Close"
             @click="${this.deployConfirmDialogClosed}"
           >
-            <vaadin-icon icon="vaadin:close-small"></vaadin-icon>
+            <vaadin-icon icon="dorc:close"></vaadin-icon>
           </vaadin-button>
         </div>
         <div style="margin-bottom: 5px;">
@@ -700,7 +701,7 @@ export class DeployEnv extends LitElement {
         <hegs-json-viewer id="jsonviewer">{}</hegs-json-viewer>
       </vaadin-confirm-dialog>
       <div class="catalog-callout">
-        <vaadin-icon icon="vaadin:puzzle-piece"></vaadin-icon>
+        <vaadin-icon icon="dorc:module-catalog"></vaadin-icon>
         <div class="catalog-callout__text">
           <strong>Deploying infrastructure?</strong>
           Plan a stock Terraform module into ${this.envName} without a build
@@ -863,7 +864,7 @@ export class DeployEnv extends LitElement {
         ${template.Name?.replace('[PINNED]', '')}
         ${
           template.Name?.includes('[PINNED]')
-            ? html`<vaadin-icon icon="vaadin:pin"></vaadin-icon>`
+            ? html`<vaadin-icon icon="dorc:pin"></vaadin-icon>`
             : html``
         }
       </vaadin-horizontal-layout>

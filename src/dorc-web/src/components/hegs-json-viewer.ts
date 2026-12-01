@@ -28,6 +28,9 @@ import {
   resolveTokenSyntaxProfile
 } from '../variable-resolution/property-token-parser';
 
+import '@vaadin/icon';
+import '../icons/dorc-icons.js';
+
 export type JsonViewerDisplayMode = 'raw' | 'inline' | 'resolved';
 
 function escapeJsonStringSegment(segment: string): string {
@@ -897,21 +900,19 @@ export class HegsJsonViewer extends LitElement {
         border-radius: 3px;
       }
 
-      .collapsable:before {
+      .collapse-icon {
         display: inline-block;
+        width: 0.75em;
+        height: 0.75em;
+        margin-right: 0.2em;
+        vertical-align: -0.05em;
         color: var(--property-color);
-        font-size: 0.72em;
-        content: '▶';
-        line-height: 1em;
-        width: 1.1em;
-        height: 1em;
-        text-align: center;
-        margin-right: 2px;
+        pointer-events: none;
         transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
         transform: rotate(90deg);
       }
 
-      .collapsable.collapsableCollapsed:before {
+      .collapsable.collapsableCollapsed .collapse-icon {
         transform: rotate(0);
       }
 
@@ -1270,7 +1271,15 @@ export class HegsJsonViewer extends LitElement {
                   !isPrimitive ? this.handlePropertyKeydown(nodePath) : null
                 }"
               >
-                ${key}:
+                ${
+                  !isPrimitive
+                    ? html`<vaadin-icon
+                        class="collapse-icon"
+                        icon="dorc:chevron-right"
+                        aria-hidden="true"
+                      ></vaadin-icon>`
+                    : nothing
+                }${key}:
               </span>
               ${this.renderNode(nodeData, nodePath)}
             </li>

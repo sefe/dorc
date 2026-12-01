@@ -2,11 +2,10 @@ import '@vaadin/button';
 import '@vaadin/checkbox';
 import '@vaadin/combo-box';
 import '@vaadin/icon';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/password-field';
 import '@vaadin/text-area';
 import '@vaadin/text-field';
-import '../icons/brand-icons';
+import '../icons/dorc-icons.js';
 import './hegs-json-viewer';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -2822,7 +2821,7 @@ export class DeploymentDefinitionEditor extends LitElement {
               title="Execution type is fixed once a component is saved"
             >
               <vaadin-icon
-                icon=${terraform ? 'brand:terraform' : 'brand:powershell'}
+                icon=${terraform ? 'dorc:brand-terraform' : 'dorc:scripts'}
                 aria-hidden="true"
               ></vaadin-icon>
               <span>${executionType}</span>

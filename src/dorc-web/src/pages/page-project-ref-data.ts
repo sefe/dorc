@@ -1087,7 +1087,7 @@ export class PageProjectRefData extends PageElement {
       return {
         id: node.ComponentId ?? 0,
         name: node.ComponentName || 'New component',
-        icon: isTerraform ? 'brand:terraform' : 'brand:powershell',
+        icon: isTerraform ? 'dorc:brand-terraform' : 'dorc:scripts',
         open: !this.collapsedPaths.includes(path),
         children,
         numOfChildren: children.length,

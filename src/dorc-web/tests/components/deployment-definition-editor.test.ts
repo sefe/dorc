@@ -416,7 +416,7 @@ describe('deployment-definition-editor', () => {
     expect(execBadge!.getAttribute('data-type')).to.equal('PowerShell');
     expect(
       execBadge!.querySelector('vaadin-icon')?.getAttribute('icon')
-    ).to.equal('brand:powershell');
+    ).to.equal('dorc:scripts');
     expect(
       editor.shadowRoot!.querySelector(
         'vaadin-combo-box[label="Execution type"]'
@@ -448,7 +448,7 @@ describe('deployment-definition-editor', () => {
       ComponentType.Terraform
     );
 
-    // Saved Terraform component renders brand:terraform icon badge
+    // Saved Terraform component renders dorc:brand-terraform icon badge
     editor.component = {
       ComponentId: 202,
       ComponentName: 'Terraform Network',
@@ -461,6 +461,6 @@ describe('deployment-definition-editor', () => {
     expect(tfBadge?.getAttribute('data-type')).to.equal('Terraform');
     expect(
       tfBadge?.querySelector('vaadin-icon')?.getAttribute('icon')
-    ).to.equal('brand:terraform');
+    ).to.equal('dorc:brand-terraform');
   });
 });
