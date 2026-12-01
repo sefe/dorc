@@ -96,6 +96,7 @@ namespace Dorc.Monitor.Tests
                 component, result, 7, false, 1, false, "RVC DEV", "C:\\Scripts",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
+            // Initial dispatch sets Running once; finally block must NOT overwrite a non-empty persisted DB log with an empty local builder
             requests.DidNotReceive().UpdateResultStatus(
                 result,
                 Arg.Is<DeploymentResultStatus>(s => s.Value == DeploymentResultStatus.Cancelled.Value));
@@ -215,6 +216,7 @@ namespace Dorc.Monitor.Tests
                 component, result, 7, false, 1, false, "RVC DEV", "C:\\Scripts",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
+            // Lookup failure must conservatively preserve Running status rather than writing StatusNotSet or Cancelled
             requests.Received(1).UpdateResultStatus(
                 result,
                 Arg.Is<DeploymentResultStatus>(s => s.Value == DeploymentResultStatus.Running.Value));
