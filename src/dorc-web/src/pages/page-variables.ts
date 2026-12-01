@@ -2438,8 +2438,12 @@ export class PageVariables extends PageElement {
               }
 
               if (failedResponses.length === 0) {
-                if (textField && textField.value === submittedRawValue) {
-                  textField.value = '';
+                if (
+                  textField &&
+                  (textField.value || textField._inputElementValue || '') ===
+                    submittedRawValue
+                ) {
+                  this.clearNewVariableValueInput();
                 }
                 this.newArrayItems = [];
                 this.draftNewVariableValue = '';
