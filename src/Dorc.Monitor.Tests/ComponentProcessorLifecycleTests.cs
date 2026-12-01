@@ -108,6 +108,65 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void DeployComponent_InterruptedWhileRequestStillRunningWithBuilderLog_UpdatesResultLog()
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.GetRequest(7).Returns((DeploymentRequestApiModel)null!);
+            requests.GetRequestStatus(7).Returns(new RequestStatusDto
+            {
+                Id = 7,
+                Status = DeploymentRequestStatus.Running.ToString()
+            });
+            requests.GetSubmittedScript(7, 1).Returns(new ScriptApiModel { Path = "restore.ps1", NonProdOnly = false });
+
+            var scripts = Substitute.For<IScriptDispatcher>();
+            scripts.Dispatch(
+                Arg.Any<string>(),
+                Arg.Any<ScriptApiModel>(),
+                Arg.Any<IDictionary<string, VariableValue>>(),
+                Arg.Any<int>(),
+                Arg.Any<int>(),
+                Arg.Any<bool>(),
+                Arg.Any<string>(),
+                Arg.Any<System.Text.StringBuilder>(),
+                Arg.Any<CancellationToken>())
+                .Returns(callInfo =>
+                {
+                    callInfo.Arg<System.Text.StringBuilder>().AppendLine("Partial log before interruption");
+                    throw new OperationCanceledException();
+                });
+
+            var processor = new ComponentProcessor(
+                scripts,
+                Substitute.For<ITerraformDispatcher>(),
+                requests,
+                Substitute.For<IComponentsPersistentSource>(),
+                Substitute.For<IDeploymentEventsPublisher>(),
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<ComponentProcessor>>());
+
+            var result = new DeploymentResultApiModel
+            {
+                Id = 42,
+                RequestId = 7,
+                ComponentId = 1,
+                Status = DeploymentResultStatus.Pending.ToString()
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 1,
+                ComponentName = "040 - RVC Restore Database",
+                ComponentType = ComponentType.PowerShell
+            };
+
+            Assert.Throws<OperationCanceledException>(() => processor.DeployComponent(
+                component, result, 7, false, 1, false, "RVC DEV", "C:\\Scripts",
+                new Dictionary<string, VariableValue>(), CancellationToken.None));
+
+            requests.Received(1).UpdateResultLog(result, Arg.Is<string>(s => s.Contains("Partial log before interruption")));
+        }
+
+        [TestMethod]
         public void DeployComponent_InterruptedWhenGetRequestThrows_PreservesRunningStatus()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();

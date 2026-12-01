@@ -94,7 +94,7 @@ namespace Dorc.Monitor.Tests
                 mockEventsPublisher,
                 mockNotificationSink,
                 mockGitHubArtifactDownloader,
-                mockComponentsPersistentSource);
+                componentsPersistentSource: mockComponentsPersistentSource);
         }
 
         private static RequestToProcessDto CreateRequest(List<ComponentApiModel> components)
@@ -552,6 +552,8 @@ namespace Dorc.Monitor.Tests
             // Request in DB is still Running (monitor shutdown / lock loss, not user cancellation)
             mockRequestsPersistentSource.GetRequest(100)
                 .Returns(new DeploymentRequestApiModel { Id = 100, Status = DeploymentRequestStatus.Running.ToString() });
+            mockRequestsPersistentSource.ResumeInterruptedRunningRequest(100, Arg.Any<DateTimeOffset>())
+                .Returns(1);
 
             sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
 
@@ -561,6 +563,7 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource.Received(1).ResumeInterruptedRunningRequest(
                 100,
                 Arg.Any<DateTimeOffset>());
+            Assert.AreEqual(DeploymentRequestStatus.Pending.ToString(), dto.Request.Status);
         }
 
         [TestMethod]

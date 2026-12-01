@@ -1,6 +1,7 @@
 using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Core;
+using Dorc.Core.Configuration;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
@@ -28,6 +29,7 @@ namespace Dorc.Monitor.RequestProcessors
         private readonly ILoggerFactory _loggerFactory;
         private readonly IDeploymentNotificationSink _notificationSink;
         private readonly IGitHubArtifactDownloader _gitHubArtifactDownloader;
+        private readonly IConfigurationSettings? _configurationSettings;
         private readonly IComponentsPersistentSource _componentsPersistentSource;
 
         public PendingRequestProcessor(
@@ -43,12 +45,14 @@ namespace Dorc.Monitor.RequestProcessors
             IDeploymentEventsPublisher eventPublisher,
             IDeploymentNotificationSink notificationSink,
             IGitHubArtifactDownloader gitHubArtifactDownloader,
+            IConfigurationSettings? configurationSettings = null,
             IComponentsPersistentSource? componentsPersistentSource = null)
         {
             _loggerFactory = loggerFactory;
             _propertyEvaluator = propertyEvaluator;
             _configValuesPersistentSource = configValuesPersistentSource;
             _gitHubArtifactDownloader = gitHubArtifactDownloader;
+            _configurationSettings = configurationSettings;
             _componentsPersistentSource = componentsPersistentSource!;
             this.logger = _loggerFactory.CreateLogger<PendingRequestProcessor>();
 
@@ -374,7 +378,6 @@ namespace Dorc.Monitor.RequestProcessors
 
                                     return;
                                 }
-
                                 deploymentRequestStatus = currentDbRequestStatus != DeploymentRequestStatus.Pending.ToString()
                                     ? DeploymentRequestStatus.Cancelled
                                     : DeploymentRequestStatus.Pending;
@@ -660,8 +663,8 @@ namespace Dorc.Monitor.RequestProcessors
 
         private void SetUpRefDataApiUrlAsProperty()
         {
-            string? refDataApiUrl = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
-                .GetSection("AppSettings")["RefDataApiUrl"];
+            string? refDataApiUrl = _configurationSettings?.GetRefDataApiUrl()
+                ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["RefDataApiUrl"];
             if (string.IsNullOrEmpty(refDataApiUrl))
             {
                 throw new Exception("'RefDataApiUrl' is not specified in 'appsettings.json'.");
