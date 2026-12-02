@@ -4,10 +4,12 @@ import type {
   PropertyValueScopeOptionApiModel
 } from '../apis/dorc-api';
 import {
+  findClosingVariableTokenDollar,
   isAdminShareDollarAt,
-  ParsedPropertyToken,
-  parsePropertyTokens
-} from './property-token-parser';
+  isValidVariableTokenName,
+  ParsedVariableToken,
+  parseVariableTokens
+} from './variable-token-parser';
 
 export type ResolutionSeverity =
   'resolved' | 'warning' | 'masked' | 'unresolved' | 'pending';
@@ -24,7 +26,7 @@ export interface PresentedTrace {
 
 export interface UnescapedDollarInspection {
   hasUnclosedDollar: boolean;
-  hasOtherPropertyTokens: boolean;
+  hasOtherVariableTokens: boolean;
   hasBraceSyntax: boolean;
   isTypingOpenToken: boolean;
   escapedSuggestion: string;
@@ -38,16 +40,15 @@ export interface InsertableDollarTokenOption {
 }
 
 const ADMIN_SHARE_PATTERN = /^(?:[A-Za-z]|ADMIN|IPC)\$(?=[\\/]|$)/i;
-const VALID_DOLLAR_TOKEN_PATTERN = /^\$([^$\\/\s]+)\$/;
 const BRACE_TOKEN_AT_START_PATTERN = /^\$\{\s*([A-Za-z0-9_.-]+)\s*\}/;
-const OPEN_TOKEN_AT_END_PATTERN = /^\$[A-Za-z0-9_.-]*$/;
+const OPEN_TOKEN_AT_END_PATTERN = /^\$[A-Za-z0-9_.\-/]*$/;
 const EXPRESSION_PREFIX = 'fn:';
 
 export function lookupTrace(
   traces: ReadonlyMap<string, PropertyResolutionTraceApiModel>,
-  propertyName: string
+  variableName: string
 ): PropertyResolutionTraceApiModel | undefined {
-  return traces.get(propertyName);
+  return traces.get(variableName);
 }
 
 export function inspectUnescapedDollars(
@@ -56,7 +57,7 @@ export function inspectUnescapedDollars(
   if (!raw || !raw.includes('$')) {
     return {
       hasUnclosedDollar: false,
-      hasOtherPropertyTokens: false,
+      hasOtherVariableTokens: false,
       hasBraceSyntax: false,
       isTypingOpenToken: false,
       escapedSuggestion: raw,
@@ -74,7 +75,7 @@ export function inspectUnescapedDollars(
   let i = out.length;
 
   let hasUnclosedDollar = false;
-  let hasOtherPropertyTokens = false;
+  let hasOtherVariableTokens = false;
   let hasBraceSyntax = false;
   let isTypingOpenToken = false;
 
@@ -106,19 +107,23 @@ export function inspectUnescapedDollars(
       const braceMatch = BRACE_TOKEN_AT_START_PATTERN.exec(sliceFromHere);
       if (braceMatch) {
         hasBraceSyntax = true;
-        hasOtherPropertyTokens = true;
+        hasOtherVariableTokens = true;
         out += `$${braceMatch[1]}$`;
         braceOut += `$${braceMatch[1]}$`;
         i += braceMatch[0].length;
         continue;
       }
 
-      const tokenMatch = VALID_DOLLAR_TOKEN_PATTERN.exec(sliceFromHere);
-      if (tokenMatch) {
-        hasOtherPropertyTokens = true;
-        out += tokenMatch[0];
-        braceOut += tokenMatch[0];
-        i += tokenMatch[0].length;
+      const closingDollarIdx = findClosingVariableTokenDollar(raw, i + 1);
+      if (
+        closingDollarIdx !== -1 &&
+        isValidVariableTokenName(raw.slice(i + 1, closingDollarIdx))
+      ) {
+        const tokenText = raw.slice(i, closingDollarIdx + 1);
+        hasOtherVariableTokens = true;
+        out += tokenText;
+        braceOut += tokenText;
+        i = closingDollarIdx + 1;
         continue;
       }
 
@@ -129,7 +134,7 @@ export function inspectUnescapedDollars(
         break;
       }
 
-      // Lone or invalid $ (not a valid $PropertyName$ token)
+      // Lone or invalid $ (not a valid $VariableName$ token)
       hasUnclosedDollar = true;
       out += '$$';
       braceOut += '$';
@@ -144,7 +149,7 @@ export function inspectUnescapedDollars(
 
   return {
     hasUnclosedDollar,
-    hasOtherPropertyTokens,
+    hasOtherVariableTokens,
     hasBraceSyntax,
     isTypingOpenToken,
     escapedSuggestion: hasUnclosedDollar || hasBraceSyntax ? out : raw,
@@ -264,12 +269,12 @@ const FN_EXPRESSION_SNIPPETS: Array<{
 
 export function buildInsertableDollarTokens(
   scopeOptions: PropertyValueScopeOptionApiModel[] | undefined,
-  properties: PropertyApiModel[] | undefined,
-  excludePropertyName?: string
+  variables: PropertyApiModel[] | undefined,
+  excludeVariableName?: string
 ): InsertableDollarTokenOption[] {
   const seen = new Set<string>();
   const result: InsertableDollarTokenOption[] = [];
-  const excludedLower = excludePropertyName?.trim().toLowerCase() ?? '';
+  const excludedLower = excludeVariableName?.trim().toLowerCase() ?? '';
 
   for (const opt of scopeOptions ?? []) {
     const token = opt.ValueOption?.trim();
@@ -296,9 +301,9 @@ export function buildInsertableDollarTokens(
     });
   }
 
-  for (const prop of properties ?? []) {
-    const name = prop.Name?.trim();
-    if (!name || /[\\/\s$]/.test(name)) continue;
+  for (const variable of variables ?? []) {
+    const name = variable.Name?.trim();
+    if (!name || /[\\\s$]/.test(name)) continue;
     if (excludedLower && name.toLowerCase() === excludedLower) continue;
     const token = `$${name}$`;
     const key = token.toLowerCase();
@@ -306,10 +311,10 @@ export function buildInsertableDollarTokens(
     seen.add(key);
     result.push({
       ValueOption: token,
-      SampleResolvedValue: prop.Secure
+      SampleResolvedValue: variable.Secure
         ? 'Encrypted variable ($' + name + '$)'
         : 'Scoped DOrc variable ($' + name + '$)',
-      CategoryLabel: prop.Secure ? 'Secure Variable' : 'Variable'
+      CategoryLabel: variable.Secure ? 'Secure Variable' : 'Variable'
     });
   }
 
@@ -468,7 +473,7 @@ export function presentTrace(
     typeof parsedVal === 'string' ? parsedVal : JSON.stringify(parsedVal);
 
   if (trace.Diagnostic === 'MissingInScope') {
-    const rawTokens = parsePropertyTokens(
+    const rawTokens = parseVariableTokens(
       trace.RawValue ?? effectiveDisplayValue,
       'standard'
     );
@@ -555,7 +560,7 @@ export function presentTrace(
     const dollarInfo = inspectUnescapedDollars(
       trace.RawValue ?? effectiveDisplayValue
     );
-    if (dollarInfo.hasUnclosedDollar && dollarInfo.hasOtherPropertyTokens) {
+    if (dollarInfo.hasUnclosedDollar && dollarInfo.hasOtherVariableTokens) {
       return {
         severity: 'warning',
         effectiveDisplayValue,
@@ -646,13 +651,13 @@ export function inspectParameterBindingSyntax(
     };
   }
 
-  const parsedBrace = parsePropertyTokens(trimmed, 'brace-only');
-  if (parsedBrace.length === 1 && parsedBrace[0].kind === 'property') {
+  const parsedBrace = parseVariableTokens(trimmed, 'brace-only');
+  if (parsedBrace.length === 1 && parsedBrace[0].kind === 'variable') {
     if (rawText !== trimmed) {
       return {
         kind: 'dollar-syntax',
-        suggestedVariableName: parsedBrace[0].propertyName,
-        message: `Remove surrounding spaces around \${${parsedBrace[0].propertyName}} so DOrc binds the variable directly.`
+        suggestedVariableName: parsedBrace[0].variableName,
+        message: `Remove surrounding spaces around \${${parsedBrace[0].variableName}} so DOrc binds the variable directly.`
       };
     }
     return undefined;
@@ -705,10 +710,10 @@ export type DollarValueSegment =
       tooltip: string;
     }
   | {
-      kind: 'property';
+      kind: 'variable';
       rawToken: string;
       rawText: string;
-      propertyName: string;
+      variableName: string;
       status: DollarTokenSegmentStatus;
       resolvedPreview: string;
       badgeLabel: string;
@@ -784,24 +789,7 @@ export function detectActiveDollarCompletion(
       continue;
     }
 
-    let closingIdx = -1;
-    for (let scan = idx + 1; scan < prefix.length; scan++) {
-      const ch = prefix[scan];
-      if (ch === '$') {
-        closingIdx = scan;
-        break;
-      }
-      if (
-        ch === '\\' ||
-        ch === '/' ||
-        ch === '\r' ||
-        ch === '\n' ||
-        ch === '{' ||
-        ch === '}'
-      ) {
-        break;
-      }
-    }
+    const closingIdx = findClosingVariableTokenDollar(prefix, idx + 1);
 
     if (closingIdx > idx + 1) {
       idx = closingIdx + 1;
@@ -809,7 +797,7 @@ export function detectActiveDollarCompletion(
     }
 
     const candidateQuery = prefix.slice(idx + 1);
-    if (/^[A-Za-z0-9_.\- ]*$/.test(candidateQuery)) {
+    if (/^[A-Za-z0-9_.\-/ ]*$/.test(candidateQuery)) {
       const replaceEnd =
         clampedCaret < rawValue.length && rawValue[clampedCaret] === '$'
           ? clampedCaret + 1
@@ -977,7 +965,7 @@ export function segmentizeDollarValueWithTraces(
     ? trimmedStart
     : rawValue;
 
-  const tokens = parsePropertyTokens(normalizedInput, 'standard');
+  const tokens = parseVariableTokens(normalizedInput, 'standard');
   const segments: DollarValueSegment[] = [];
 
   if (leadingWsLen > 0 && trimmedStart.startsWith(EXPRESSION_PREFIX)) {
@@ -1031,17 +1019,17 @@ export function segmentizeDollarValueWithTraces(
       continue;
     }
 
-    const trace = lookupTrace(traces, token.propertyName);
+    const trace = lookupTrace(traces, token.variableName);
     if (!trace) {
       const runtimeMatch = RUNTIME_DOLLAR_TOKENS.find(
-        rt => rt.name.toLowerCase() === token.propertyName.toLowerCase()
+        rt => rt.name.toLowerCase() === token.variableName.toLowerCase()
       );
       if (runtimeMatch) {
         segments.push({
-          kind: 'property',
+          kind: 'variable',
           rawToken: token.rawText,
           rawText: token.rawText,
-          propertyName: token.propertyName,
+          variableName: token.variableName,
           status: 'runtime',
           resolvedPreview: '(populated at deploy time)',
           badgeLabel: 'Deploy-Time (Runtime)',
@@ -1049,10 +1037,10 @@ export function segmentizeDollarValueWithTraces(
         });
       } else {
         segments.push({
-          kind: 'property',
+          kind: 'variable',
           rawToken: token.rawText,
           rawText: token.rawText,
-          propertyName: token.propertyName,
+          variableName: token.variableName,
           status: 'unresolved',
           resolvedPreview: token.rawText,
           badgeLabel: 'Missing in scope',
@@ -1069,10 +1057,10 @@ export function segmentizeDollarValueWithTraces(
         ? `Env (${trace.ScopeName})`
         : formatResolutionSource(trace);
       segments.push({
-        kind: 'property',
+        kind: 'variable',
         rawToken: token.rawText,
         rawText: token.rawText,
-        propertyName: token.propertyName,
+        variableName: token.variableName,
         status: 'masked',
         resolvedPreview: presented.effectiveDisplayValue,
         badgeLabel: 'Secret',
@@ -1086,10 +1074,10 @@ export function segmentizeDollarValueWithTraces(
         ? presented.effectiveDisplayValue
         : '(populated at deploy time)';
       segments.push({
-        kind: 'property',
+        kind: 'variable',
         rawToken: token.rawText,
         rawText: token.rawText,
-        propertyName: token.propertyName,
+        variableName: token.variableName,
         status: 'runtime',
         resolvedPreview: previewVal,
         badgeLabel: 'Deploy-Time (Runtime)',
@@ -1111,10 +1099,10 @@ export function segmentizeDollarValueWithTraces(
           ? `Missing in scope -> ${previewVal}`
           : 'Missing in scope';
       segments.push({
-        kind: 'property',
+        kind: 'variable',
         rawToken: token.rawText,
         rawText: token.rawText,
-        propertyName: token.propertyName,
+        variableName: token.variableName,
         status: 'unresolved',
         resolvedPreview: previewVal,
         badgeLabel: 'Missing in scope',
@@ -1133,10 +1121,10 @@ export function segmentizeDollarValueWithTraces(
           ? `Config (${trace.ScopeName || 'Fallback'})`
           : 'Default fallback';
       segments.push({
-        kind: 'property',
+        kind: 'variable',
         rawToken: token.rawText,
         rawText: token.rawText,
-        propertyName: token.propertyName,
+        variableName: token.variableName,
         status: 'fallback',
         resolvedPreview: presented.effectiveDisplayValue,
         badgeLabel,
@@ -1157,10 +1145,10 @@ export function segmentizeDollarValueWithTraces(
       presented.severity === 'warning' ? 'warning' : 'resolved';
 
     segments.push({
-      kind: 'property',
+      kind: 'variable',
       rawToken: token.rawText,
       rawText: token.rawText,
-      propertyName: token.propertyName,
+      variableName: token.variableName,
       status: segStatus,
       resolvedPreview: presented.effectiveDisplayValue,
       badgeLabel: envBadge,
@@ -1173,7 +1161,7 @@ export function segmentizeDollarValueWithTraces(
 
 export function evaluateDollarValuePreview(
   rawText: string,
-  tracesByProperty: ReadonlyMap<string, PropertyResolutionTraceApiModel>,
+  tracesByVariable: ReadonlyMap<string, PropertyResolutionTraceApiModel>,
   scopeLabel: string
 ): DollarValuePreview | undefined {
   if (!rawText) {
@@ -1189,13 +1177,13 @@ export function evaluateDollarValuePreview(
   const leadingWs = hasFnPrefix
     ? rawText.slice(0, rawText.length - trimmedStart.length)
     : '';
-  const tokens = parsePropertyTokens(
+  const tokens = parseVariableTokens(
     hasFnPrefix ? trimmedStart : rawText,
     'standard'
   );
   const propTokens = tokens.filter(
-    (t): t is Extract<ParsedPropertyToken, { kind: 'property' }> =>
-      t.kind === 'property'
+    (t): t is Extract<ParsedVariableToken, { kind: 'variable' }> =>
+      t.kind === 'variable'
   );
   const hasUnclosedParserToken = tokens.some(t => t.kind === 'unclosed-token');
 
@@ -1234,23 +1222,23 @@ export function evaluateDollarValuePreview(
       out += '$';
       continue;
     }
-    if (token.kind !== 'property') {
+    if (token.kind !== 'variable') {
       out += token.rawText;
       continue;
     }
 
-    const trace = lookupTrace(tracesByProperty, token.propertyName);
+    const trace = lookupTrace(tracesByVariable, token.variableName);
     if (!trace) {
       status = 'unresolved';
       anyMissingEffectiveValue = true;
       out += token.rawText;
-      details.push(`$${token.propertyName}$: resolving in ${scopeLabel}…`);
+      details.push(`$${token.variableName}$: resolving in ${scopeLabel}…`);
       continue;
     }
 
     const presented = presentTrace(trace);
     details.push(
-      `$${token.propertyName}$: ${presented.diagnosticTitle} (${presented.sourceLabel})`
+      `$${token.variableName}$: ${presented.diagnosticTitle} (${presented.sourceLabel})`
     );
 
     if (!presented.hasEffectiveValue) {

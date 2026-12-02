@@ -300,7 +300,7 @@ export class AddEditEnvironment extends LitElement {
                   ?disabled=${this.readonly || ((this.environment?.EnvironmentIsProd ?? false) && (this.environment?.EnvironmentSecure ?? false))}
                   ><label slot="label"
                     >Is Secure<span class="tooltiptext"
-                      >Only use explicitly set environment properties, no
+                      >Only use explicitly set environment variables, no
                       defaults</span
                     ></label
                   >

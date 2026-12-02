@@ -7,7 +7,7 @@ import type {
 } from '../apis/dorc-api';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 
-export interface PropertyResolutionContext {
+export interface VariableResolutionContext {
   environmentName?: string;
   projectName?: string;
   requestOverrides?: RequestProperty[];
@@ -20,7 +20,7 @@ export interface PropertyResolutionContext {
     | 'raw-json';
 }
 
-export type PropertyResolutionTransport = (
+export type VariableResolutionTransport = (
   request: PropertyResolutionPreviewRequestApiModel
 ) => Promise<PropertyResolutionTraceApiModel[]>;
 
@@ -30,9 +30,9 @@ interface CachedTraceEntry {
 }
 
 interface PendingBatchBucket {
-  context: PropertyResolutionContext;
+  context: VariableResolutionContext;
   generation: number;
-  propertyNames: Map<string, string>;
+  variableNames: Map<string, string>;
   resolvers: Array<{
     requestedNames: string[];
     preCached: Map<string, PropertyResolutionTraceApiModel>;
@@ -44,7 +44,7 @@ interface PendingBatchBucket {
 
 const DEFAULT_TTL_MS = 30_000;
 const DEFAULT_COALESCE_WINDOW_MS = 50;
-const MAX_BATCH_PROPERTY_NAMES = 250;
+const MAX_BATCH_VARIABLE_NAMES = 250;
 const MAX_CACHED_CONTEXTS = 32;
 
 function defaultTransport(
@@ -59,8 +59,8 @@ function defaultTransport(
 }
 
 function snapshotResolutionContext(
-  context: PropertyResolutionContext
-): PropertyResolutionContext {
+  context: VariableResolutionContext
+): VariableResolutionContext {
   return {
     ...context,
     requestOverrides: context.requestOverrides?.map(override => ({
@@ -70,7 +70,7 @@ function snapshotResolutionContext(
 }
 
 export function computeResolutionContextKey(
-  context: PropertyResolutionContext
+  context: VariableResolutionContext
 ): string {
   const env = (context.environmentName ?? '').trim().toLowerCase();
   const proj = (context.projectName ?? '').trim().toLowerCase();
@@ -86,16 +86,16 @@ export function computeResolutionContextKey(
   return JSON.stringify({ env, proj, overrides });
 }
 
-export class PropertyResolutionClientCache {
+export class VariableResolutionClientCache {
   private readonly cache = new Map<string, Map<string, CachedTraceEntry>>();
   private readonly pendingBuckets = new Map<string, PendingBatchBucket>();
-  private readonly transport: PropertyResolutionTransport;
+  private readonly transport: VariableResolutionTransport;
   private readonly ttlMs: number;
   private readonly coalesceWindowMs: number;
   private cacheGeneration = 0;
 
   constructor(options?: {
-    transport?: PropertyResolutionTransport;
+    transport?: VariableResolutionTransport;
     ttlMs?: number;
     coalesceWindowMs?: number;
   }) {
@@ -112,9 +112,9 @@ export class PropertyResolutionClientCache {
 
   private evictExpiredEntries(now: number): void {
     for (const [ctxKey, ctxMap] of this.cache.entries()) {
-      for (const [propName, entry] of ctxMap.entries()) {
+      for (const [varName, entry] of ctxMap.entries()) {
         if (entry.expiresAt <= now) {
-          ctxMap.delete(propName);
+          ctxMap.delete(varName);
         }
       }
       if (ctxMap.size === 0) {
@@ -123,12 +123,12 @@ export class PropertyResolutionClientCache {
     }
   }
 
-  resolveProperties(
-    context: PropertyResolutionContext,
-    propertyNames: string[]
+  resolveVariables(
+    context: VariableResolutionContext,
+    variableNames: string[]
   ): Promise<Map<string, PropertyResolutionTraceApiModel>> {
     const cleanNames = Array.from(
-      new Set(propertyNames.map(n => n.trim()).filter(Boolean))
+      new Set(variableNames.map(n => n.trim()).filter(Boolean))
     );
 
     if (cleanNames.length === 0) {
@@ -169,7 +169,7 @@ export class PropertyResolutionClientCache {
         bucket = {
           context: snapshotResolutionContext(context),
           generation: this.cacheGeneration,
-          propertyNames: new Map(),
+          variableNames: new Map(),
           resolvers: [],
           timerId
         };
@@ -177,8 +177,8 @@ export class PropertyResolutionClientCache {
       }
 
       for (const missing of missingNames) {
-        if (!bucket.propertyNames.has(missing)) {
-          bucket.propertyNames.set(missing, missing);
+        if (!bucket.variableNames.has(missing)) {
+          bucket.variableNames.set(missing, missing);
         }
       }
 
@@ -195,10 +195,10 @@ export class PropertyResolutionClientCache {
     const bucket = this.pendingBuckets.get(contextKey)!;
     this.pendingBuckets.delete(contextKey);
 
-    const namesToFetch = Array.from(bucket.propertyNames.values());
+    const namesToFetch = Array.from(bucket.variableNames.values());
     const chunks: string[][] = [];
-    for (let i = 0; i < namesToFetch.length; i += MAX_BATCH_PROPERTY_NAMES) {
-      chunks.push(namesToFetch.slice(i, i + MAX_BATCH_PROPERTY_NAMES));
+    for (let i = 0; i < namesToFetch.length; i += MAX_BATCH_VARIABLE_NAMES) {
+      chunks.push(namesToFetch.slice(i, i + MAX_BATCH_VARIABLE_NAMES));
     }
 
     try {
@@ -223,11 +223,11 @@ export class PropertyResolutionClientCache {
       for (const traces of chunkResults) {
         for (const trace of traces) {
           if (trace.PropertyName) {
-            const propKey = trace.PropertyName;
-            transientTraces.set(propKey, trace);
+            const varKey = trace.PropertyName;
+            transientTraces.set(varKey, trace);
             if (bucket.generation === this.cacheGeneration) {
               if (trace.IsSecure) {
-                contextCache?.delete(propKey);
+                contextCache?.delete(varKey);
               } else {
                 if (!contextCache) {
                   if (this.cache.size >= MAX_CACHED_CONTEXTS) {
@@ -237,7 +237,7 @@ export class PropertyResolutionClientCache {
                   contextCache = new Map();
                   this.cache.set(contextKey, contextCache);
                 }
-                contextCache.set(propKey, {
+                contextCache.set(varKey, {
                   trace,
                   expiresAt
                 });
@@ -268,5 +268,5 @@ export class PropertyResolutionClientCache {
   }
 }
 
-export const defaultPropertyResolutionClientCache =
-  new PropertyResolutionClientCache();
+export const defaultVariableResolutionClientCache =
+  new VariableResolutionClientCache();

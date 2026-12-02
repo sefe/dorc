@@ -2,10 +2,10 @@ import { vi } from 'vitest';
 import { of } from 'rxjs';
 import { expect, fixture, html, settle } from '../_helpers';
 import {
-  extractReferencedPropertyNames,
-  parsePropertyTokens,
+  extractReferencedVariableNames,
+  parseVariableTokens,
   resolveTokenSyntaxProfile
-} from '../../src/variable-resolution/property-token-parser';
+} from '../../src/variable-resolution/variable-token-parser';
 import {
   buildInsertableDollarTokens,
   detectActiveDollarCompletion,
@@ -18,8 +18,8 @@ import {
 } from '../../src/variable-resolution/resolution-presentation';
 import {
   computeResolutionContextKey,
-  PropertyResolutionClientCache
-} from '../../src/variable-resolution/property-resolution-client-cache';
+  VariableResolutionClientCache
+} from '../../src/variable-resolution/variable-resolution-client-cache';
 import {
   checkGlob,
   deepTraverse,
@@ -47,24 +47,24 @@ vi.mock('../../src/apis/dorc-api', async importOriginal => {
   };
 });
 
-describe('property-token-parser', () => {
+describe('variable-token-parser', () => {
   it('parses empty, static, dollar, brace, escaped-dollar, fn:, unclosed tokens, and execution-site profiles', () => {
-    expect(parsePropertyTokens('')).to.deep.equal([]);
+    expect(parseVariableTokens('')).to.deep.equal([]);
 
-    expect(parsePropertyTokens('plain-text')).to.deep.equal([
+    expect(parseVariableTokens('plain-text')).to.deep.equal([
       { kind: 'static', value: 'plain-text', rawText: 'plain-text' }
     ]);
 
-    expect(parsePropertyTokens('${Env.Host_Name-1}')).to.deep.equal([
+    expect(parseVariableTokens('${Env.Host_Name-1}')).to.deep.equal([
       { kind: 'unclosed-token', rawText: '${Env.Host_Name-1}' }
     ]);
 
     expect(
-      parsePropertyTokens('${Env.Host_Name-1}', 'brace-only')
+      parseVariableTokens('${Env.Host_Name-1}', 'brace-only')
     ).to.deep.equal([
       {
-        kind: 'property',
-        propertyName: 'Env.Host_Name-1',
+        kind: 'variable',
+        variableName: 'Env.Host_Name-1',
         rawText: '${Env.Host_Name-1}',
         syntax: 'brace'
       }
@@ -93,7 +93,7 @@ describe('property-token-parser', () => {
     // resolution-presentation coverage
     expect(inspectUnescapedDollars('plain')).to.deep.equal({
       hasUnclosedDollar: false,
-      hasOtherPropertyTokens: false,
+      hasOtherVariableTokens: false,
       escapedSuggestion: 'plain',
       isTypingOpenToken: false,
       hasBraceSyntax: false,
@@ -103,7 +103,7 @@ describe('property-token-parser', () => {
       inspectUnescapedDollars('\\\\$ServerNames_App$\\E$\\Apps')
     ).to.deep.equal({
       hasUnclosedDollar: true,
-      hasOtherPropertyTokens: true,
+      hasOtherVariableTokens: true,
       escapedSuggestion: '\\\\$ServerNames_App$\\E$$\\Apps',
       isTypingOpenToken: false,
       hasBraceSyntax: false,
@@ -111,7 +111,7 @@ describe('property-token-parser', () => {
     });
     expect(inspectUnescapedDollars('\\\\host\\E$\\Apps')).to.deep.equal({
       hasUnclosedDollar: true,
-      hasOtherPropertyTokens: false,
+      hasOtherVariableTokens: false,
       escapedSuggestion: '\\\\host\\E$$\\Apps',
       isTypingOpenToken: false,
       hasBraceSyntax: false,
@@ -121,7 +121,7 @@ describe('property-token-parser', () => {
       inspectUnescapedDollars('\\\\host\\E$\\Apps\\$OtherVar$')
     ).to.deep.equal({
       hasUnclosedDollar: true,
-      hasOtherPropertyTokens: true,
+      hasOtherVariableTokens: true,
       escapedSuggestion: '\\\\host\\E$$\\Apps\\$OtherVar$',
       isTypingOpenToken: false,
       hasBraceSyntax: false,
@@ -129,7 +129,7 @@ describe('property-token-parser', () => {
     });
     expect(inspectUnescapedDollars('\\\\host\\E$$\\Apps')).to.deep.equal({
       hasUnclosedDollar: false,
-      hasOtherPropertyTokens: false,
+      hasOtherVariableTokens: false,
       escapedSuggestion: '\\\\host\\E$$\\Apps',
       isTypingOpenToken: false,
       hasBraceSyntax: false,
@@ -137,7 +137,7 @@ describe('property-token-parser', () => {
     });
     expect(inspectUnescapedDollars('${ServerNames_App}')).to.deep.equal({
       hasUnclosedDollar: false,
-      hasOtherPropertyTokens: true,
+      hasOtherVariableTokens: true,
       escapedSuggestion: '$ServerNames_App$',
       isTypingOpenToken: false,
       hasBraceSyntax: true,
@@ -384,23 +384,23 @@ describe('property-token-parser', () => {
       kind: 'mixed-text'
     });
 
-    expect(parsePropertyTokens('$Host$', 'literal')).to.deep.equal([
+    expect(parseVariableTokens('$Host$', 'literal')).to.deep.equal([
       { kind: 'static', value: '$Host$', rawText: '$Host$' }
     ]);
-    expect(parsePropertyTokens('$Host$', 'brace-only')).to.deep.equal([
+    expect(parseVariableTokens('$Host$', 'brace-only')).to.deep.equal([
       { kind: 'static', value: '$Host$', rawText: '$Host$' }
     ]);
-    expect(parsePropertyTokens('${Host}', 'brace-only')).to.deep.equal([
+    expect(parseVariableTokens('${Host}', 'brace-only')).to.deep.equal([
       {
-        kind: 'property',
-        propertyName: 'Host',
+        kind: 'variable',
+        variableName: 'Host',
         rawText: '${Host}',
         syntax: 'brace'
       }
     ]);
 
     expect(
-      parsePropertyTokens('fn:https://$Host$/$$price/$Port$tail')
+      parseVariableTokens('fn:https://$Host$/$$price/$Port$tail')
     ).to.deep.equal([
       {
         kind: 'expression-prefix',
@@ -409,8 +409,8 @@ describe('property-token-parser', () => {
       },
       { kind: 'static', value: 'https://', rawText: 'https://' },
       {
-        kind: 'property',
-        propertyName: 'Host',
+        kind: 'variable',
+        variableName: 'Host',
         rawText: '$Host$',
         syntax: 'dollar'
       },
@@ -418,8 +418,8 @@ describe('property-token-parser', () => {
       { kind: 'escaped-dollar', value: '$', rawText: '$$' },
       { kind: 'static', value: 'price/', rawText: 'price/' },
       {
-        kind: 'property',
-        propertyName: 'Port',
+        kind: 'variable',
+        variableName: 'Port',
         rawText: '$Port$',
         syntax: 'dollar'
       },
@@ -427,24 +427,24 @@ describe('property-token-parser', () => {
     ]);
 
     expect(
-      parsePropertyTokens('\\\\$ServerNames_App$\\E$\\Apps\\$OtherVar$')
+      parseVariableTokens('\\\\$ServerNames_App$\\E$\\Apps\\$OtherVar$')
     ).to.deep.equal([
       { kind: 'static', value: '\\\\', rawText: '\\\\' },
       {
-        kind: 'property',
-        propertyName: 'ServerNames_App',
+        kind: 'variable',
+        variableName: 'ServerNames_App',
         rawText: '$ServerNames_App$',
         syntax: 'dollar'
       },
       { kind: 'static', value: '\\E$\\Apps\\', rawText: '\\E$\\Apps\\' },
       {
-        kind: 'property',
-        propertyName: 'OtherVar',
+        kind: 'variable',
+        variableName: 'OtherVar',
         rawText: '$OtherVar$',
         syntax: 'dollar'
       }
     ]);
-    expect(parsePropertyTokens('\\\\srv\\C$\\x\\D$\\y')).to.deep.equal([
+    expect(parseVariableTokens('\\\\srv\\C$\\x\\D$\\y')).to.deep.equal([
       {
         kind: 'static',
         value: '\\\\srv\\C$\\x\\D$\\y',
@@ -452,7 +452,7 @@ describe('property-token-parser', () => {
       }
     ]);
     expect(
-      parsePropertyTokens('\\\\srv\\ADMIN$\\System32\\IPC$')
+      parseVariableTokens('\\\\srv\\ADMIN$\\System32\\IPC$')
     ).to.deep.equal([
       {
         kind: 'static',
@@ -461,26 +461,35 @@ describe('property-token-parser', () => {
       }
     ]);
 
-    expect(parsePropertyTokens('prefix$')).to.deep.equal([
+    expect(parseVariableTokens('prefix$')).to.deep.equal([
       { kind: 'static', value: 'prefix', rawText: 'prefix' },
       { kind: 'unclosed-token', rawText: '$' }
     ]);
 
-    expect(parsePropertyTokens('prefix$Unclosed')).to.deep.equal([
+    expect(parseVariableTokens('prefix$Unclosed')).to.deep.equal([
       { kind: 'static', value: 'prefix', rawText: 'prefix' },
       { kind: 'unclosed-token', rawText: '$Unclosed' }
     ]);
 
-    // Legacy server tag tokens containing spaces (e.g. $Web Tier$)
-    expect(parsePropertyTokens('https://$Web Tier$:8443')).to.deep.equal([
+    // Legacy server tag tokens containing spaces or slashes (e.g. $Web Tier$, $Service/Url$)
+    expect(parseVariableTokens('https://$Web Tier$:8443')).to.deep.equal([
       { kind: 'static', value: 'https://', rawText: 'https://' },
       {
-        kind: 'property',
-        propertyName: 'Web Tier',
+        kind: 'variable',
+        variableName: 'Web Tier',
         rawText: '$Web Tier$',
         syntax: 'dollar'
       },
       { kind: 'static', value: ':8443', rawText: ':8443' }
+    ]);
+    expect(parseVariableTokens('$Service/Url$/api')).to.deep.equal([
+      {
+        kind: 'variable',
+        variableName: 'Service/Url',
+        rawText: '$Service/Url$',
+        syntax: 'dollar'
+      },
+      { kind: 'static', value: '/api', rawText: '/api' }
     ]);
 
     // detectActiveDollarCompletion supports spaces and fn: expression prefix
@@ -538,7 +547,7 @@ describe('property-token-parser', () => {
     );
   });
 
-  it('extracts unique case-sensitive referenced property names across objects, arrays, keys, profiles, and skips DOM nodes', () => {
+  it('extracts unique case-sensitive referenced variable names across objects, arrays, keys, profiles, and skips DOM nodes', () => {
     const domSpan = document.createElement('span');
     const data = {
       $KeyProp$: 'https://$Host$:$Port$/$Host$/$host$',
@@ -547,14 +556,14 @@ describe('property-token-parser', () => {
       NestedArray: ['$$literal', '$ArrayProp$', 42, null, domSpan]
     };
 
-    expect(extractReferencedPropertyNames(data)).to.deep.equal([
+    expect(extractReferencedVariableNames(data)).to.deep.equal([
       'KeyProp',
       'Host',
       'Port',
       'host',
       'ArrayProp'
     ]);
-    expect(extractReferencedPropertyNames(['$RootItem$'])).to.deep.equal([
+    expect(extractReferencedVariableNames(['$RootItem$'])).to.deep.equal([
       'RootItem'
     ]);
 
@@ -566,12 +575,12 @@ describe('property-token-parser', () => {
       ]
     };
     expect(
-      extractReferencedPropertyNames(scriptData, 'script-arguments')
+      extractReferencedVariableNames(scriptData, 'script-arguments')
     ).to.deep.equal(['ExtractedArg']);
   });
 });
 
-describe('PropertyResolutionClientCache', () => {
+describe('VariableResolutionClientCache', () => {
   beforeEach(() => {
     resolvePreviewPostMock.mockReset();
   });
@@ -618,20 +627,20 @@ describe('PropertyResolutionClientCache', () => {
       ])
     );
 
-    const defaultCache = new PropertyResolutionClientCache({
+    const defaultCache = new VariableResolutionClientCache({
       coalesceWindowMs: 5,
       ttlMs: 10_000
     });
 
-    const emptyMap = await defaultCache.resolveProperties({}, ['   ']);
+    const emptyMap = await defaultCache.resolveVariables({}, ['   ']);
     expect(emptyMap.size).to.equal(0);
 
     const [firstBatch, secondBatch] = await Promise.all([
-      defaultCache.resolveProperties(
+      defaultCache.resolveVariables(
         { environmentName: 'UT1', projectName: 'Proj' },
         ['Host', 'Host']
       ),
-      defaultCache.resolveProperties(
+      defaultCache.resolveVariables(
         { environmentName: 'UT1', projectName: 'Proj' },
         ['Host', 'MissingProp']
       )
@@ -653,7 +662,7 @@ describe('PropertyResolutionClientCache', () => {
       requestOverrides: mutableOverrides
     };
     const sentOverridesSnapshots: Array<unknown> = [];
-    const snapshotCache = new PropertyResolutionClientCache({
+    const snapshotCache = new VariableResolutionClientCache({
       coalesceWindowMs: 10,
       transport: async req => {
         sentOverridesSnapshots.push(req.RequestOverrides);
@@ -668,7 +677,7 @@ describe('PropertyResolutionClientCache', () => {
         ];
       }
     });
-    const pendingSnapshotPromise = snapshotCache.resolveProperties(
+    const pendingSnapshotPromise = snapshotCache.resolveVariables(
       mutableContext,
       ['Host']
     );
@@ -687,7 +696,7 @@ describe('PropertyResolutionClientCache', () => {
     ]);
 
     // Hit warm cache for 'Host' without transport call
-    const cachedHit = await defaultCache.resolveProperties(
+    const cachedHit = await defaultCache.resolveVariables(
       { environmentName: 'UT1', projectName: 'Proj' },
       ['Host']
     );
@@ -704,7 +713,7 @@ describe('PropertyResolutionClientCache', () => {
         }
       ])
     );
-    const partialHit = await defaultCache.resolveProperties(
+    const partialHit = await defaultCache.resolveVariables(
       { environmentName: 'UT1', projectName: 'Proj' },
       ['Host', 'NewProp']
     );
@@ -714,9 +723,9 @@ describe('PropertyResolutionClientCache', () => {
     );
     expect(partialHit.get('NewProp')?.ResolvedValueJson).to.equal('"new-val"');
 
-    // Verify chunking of batches > 250 property names
+    // Verify chunking of batches > 250 variable names
     const chunkCalls: number[] = [];
-    const chunkingCache = new PropertyResolutionClientCache({
+    const chunkingCache = new VariableResolutionClientCache({
       coalesceWindowMs: 1,
       transport: async req => {
         const names = req.PropertyNames ?? [];
@@ -729,7 +738,7 @@ describe('PropertyResolutionClientCache', () => {
       }
     });
     const manyNames = Array.from({ length: 300 }, (_, i) => `Prop_${i}`);
-    const chunkedResult = await chunkingCache.resolveProperties({}, manyNames);
+    const chunkedResult = await chunkingCache.resolveVariables({}, manyNames);
     expect(chunkCalls).to.deep.equal([250, 50]);
     expect(chunkedResult.size).to.equal(300);
     expect(chunkedResult.get('Prop_299')?.ResolvedValueJson).to.equal(
@@ -740,7 +749,7 @@ describe('PropertyResolutionClientCache', () => {
     defaultCache.clear();
 
     // Verify in-flight clear invalidation, secure trace non-caching, TTL eviction, and MAX_CACHED_CONTEXTS cap
-    const evictionCache = new PropertyResolutionClientCache({
+    const evictionCache = new VariableResolutionClientCache({
       coalesceWindowMs: 1,
       ttlMs: 1,
       transport: async req =>
@@ -751,7 +760,7 @@ describe('PropertyResolutionClientCache', () => {
           ResolvedValueJson: `"val-${n}"`
         }))
     });
-    const inFlightPromise = evictionCache.resolveProperties(
+    const inFlightPromise = evictionCache.resolveVariables(
       { environmentName: 'INFLIGHT' },
       ['P1']
     );
@@ -759,13 +768,13 @@ describe('PropertyResolutionClientCache', () => {
     const inFlightRes = await inFlightPromise;
     expect(inFlightRes.get('P1')?.ResolvedValueJson).to.equal('"val-P1"');
 
-    const secRes = await evictionCache.resolveProperties(
+    const secRes = await evictionCache.resolveVariables(
       { environmentName: 'SEC-ENV' },
       ['SecProp']
     );
     expect(secRes.get('SecProp')?.IsSecure).to.equal(true);
 
-    const longTtlCache = new PropertyResolutionClientCache({
+    const longTtlCache = new VariableResolutionClientCache({
       coalesceWindowMs: 1,
       ttlMs: 60_000,
       transport: async req =>
@@ -776,20 +785,20 @@ describe('PropertyResolutionClientCache', () => {
         }))
     });
     for (let i = 0; i < 34; i++) {
-      await longTtlCache.resolveProperties({ environmentName: `ENV-${i}` }, [
+      await longTtlCache.resolveVariables({ environmentName: `ENV-${i}` }, [
         'PropA'
       ]);
     }
 
-    await evictionCache.resolveProperties({ environmentName: 'TTL-ENV' }, [
+    await evictionCache.resolveVariables({ environmentName: 'TTL-ENV' }, [
       'ShortProp'
     ]);
     await new Promise(r => setTimeout(r, 10));
-    await evictionCache.resolveProperties({ environmentName: 'TTL-ENV-2' }, [
+    await evictionCache.resolveVariables({ environmentName: 'TTL-ENV-2' }, [
       'ShortProp'
     ]);
 
-    const failingCache = new PropertyResolutionClientCache({
+    const failingCache = new VariableResolutionClientCache({
       coalesceWindowMs: 1,
       transport: async () => {
         throw new Error('Backend error');
@@ -798,7 +807,7 @@ describe('PropertyResolutionClientCache', () => {
 
     let caughtError: Error | undefined;
     try {
-      await failingCache.resolveProperties({}, ['FailProp']);
+      await failingCache.resolveVariables({}, ['FailProp']);
     } catch (err) {
       caughtError = err as Error;
     }
@@ -806,7 +815,7 @@ describe('PropertyResolutionClientCache', () => {
   });
 });
 
-describe('hegs-json-viewer contextual property resolution', () => {
+describe('hegs-json-viewer contextual variable resolution', () => {
   it('evaluates string traces and badge appearances across all sources and diagnostics', () => {
     const traces = new Map<string, PropertyResolutionTraceApiModel>([
       [
@@ -1014,7 +1023,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
   });
 
   it('renders toolbar, mode switches (inline, raw, resolved), tokens, JSON escaping, and inspector card', async () => {
-    const customCache = new PropertyResolutionClientCache({
+    const customCache = new VariableResolutionClientCache({
       coalesceWindowMs: 1,
       transport: async () => [
         {
@@ -1098,7 +1107,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
         .querySelector('[part="context-counts"]')
         ?.textContent?.replace(/\s+/g, ' ')
         .trim()
-    ).to.contain('4 properties (3 resolved, 1 missing, 1 secret)');
+    ).to.contain('4 variables (3 resolved, 1 missing, 1 secret)');
 
     // Verify Windows backslashes inside tokenized strings are properly JSON-escaped
     expect(root.textContent).to.contain('C:\\\\deploy\\\\');
@@ -1110,7 +1119,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
 
     // Click token to open inspector card
     const apiHostChip = root.querySelector<HTMLElement>(
-      '[data-property-name="ApiHost"]'
+      '[data-variable-name="ApiHost"]'
     )!;
     apiHostChip.click();
     await settle();
@@ -1127,7 +1136,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
 
     // Click GlobalProp token to verify GlobalDefault omits &scope=Default in deep link
     const globalChip = root.querySelector<HTMLElement>(
-      '[data-property-name="GlobalProp"]'
+      '[data-variable-name="GlobalProp"]'
     )!;
     globalChip.click();
     await settle();
@@ -1138,7 +1147,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
 
     // Click DbPassword token to verify inspector masks RawValue and ResolutionChain hops when IsSecure is true
     const secretChip = root.querySelector<HTMLElement>(
-      '[data-property-name="DbPassword"]'
+      '[data-variable-name="DbPassword"]'
     )!;
     secretChip.click();
     await settle();
@@ -1152,7 +1161,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
     await new Promise(r => setTimeout(r, 20));
     await settle();
     const missingChip = root.querySelector<HTMLElement>(
-      '[data-property-name="MissingVar"]'
+      '[data-variable-name="MissingVar"]'
     )!;
     missingChip.click();
     await settle();
@@ -1167,7 +1176,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
     await new Promise(r => setTimeout(r, 20));
     await settle();
     root
-      .querySelector<HTMLElement>('[data-property-name="MissingVar"]')
+      .querySelector<HTMLElement>('[data-variable-name="MissingVar"]')
       ?.click();
     await settle();
 
@@ -1190,7 +1199,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
     expect(root.textContent).to.contain('"https://api.ut1.corp/v1"');
     expect(root.textContent).to.contain('"$100"');
 
-    // Global default scope label when environmentName is omitted, and singular '1 property'
+    // Global default scope label when environmentName is omitted, and singular '1 variable'
     el.resolutionContext = {};
     el.data = { OnlyOne: '$ApiHost$' };
     await settle();
@@ -1204,7 +1213,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
         .querySelector('[part="context-counts"]')
         ?.textContent?.replace(/\s+/g, ' ')
         .trim()
-    ).to.contain('1 property');
+    ).to.contain('1 variable');
 
     // Clearing resolutionContext resets traces
     el.resolutionContext = undefined;
@@ -1214,7 +1223,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
     let rejectSlow!: (err: Error) => void;
     let resolveSlow!: (traces: PropertyResolutionTraceApiModel[]) => void;
     let callIdx = 0;
-    el.resolutionCache = new PropertyResolutionClientCache({
+    el.resolutionCache = new VariableResolutionClientCache({
       coalesceWindowMs: 1,
       transport: () => {
         callIdx++;
@@ -1247,7 +1256,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
     await settle();
 
     // Render inspector card while trace is still pending (undefined)
-    el.resolutionCache = new PropertyResolutionClientCache({
+    el.resolutionCache = new VariableResolutionClientCache({
       coalesceWindowMs: 500,
       transport: async () => []
     });
@@ -1255,7 +1264,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
     el.resolutionContext = { environmentName: 'Endur-UT1' };
     await settle();
     const pendingChip = root.querySelector<HTMLElement>(
-      '[data-property-name="PendingProp"]'
+      '[data-variable-name="PendingProp"]'
     )!;
     pendingChip.click();
     await settle();
@@ -1263,7 +1272,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
       root.querySelector('[part="inspector-card"]')?.textContent
     ).to.contain('Pending');
 
-    // Render toolbar with 0 missing and 0 secret properties
+    // Render toolbar with 0 missing and 0 secret variables
     el.resolutionCache = customCache;
     el.data = { OnlyOne: '$ApiHost$' };
     el.resolutionContext = { environmentName: 'Endur-UT1' };
@@ -1275,7 +1284,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
         .querySelector('[part="context-counts"]')
         ?.textContent?.replace(/\s+/g, ' ')
         .trim()
-    ).to.equal('1 property (1 resolved)');
+    ).to.equal('1 variable (1 resolved)');
   });
 
   it('wires resolutionContext in call sites and query params in page-variables-value-lookup', async () => {
@@ -1543,7 +1552,7 @@ describe('hegs-json-viewer contextual property resolution', () => {
       )
     ).to.equal(false);
 
-    const compareCache = new PropertyResolutionClientCache({
+    const compareCache = new VariableResolutionClientCache({
       coalesceWindowMs: 1,
       transport: async req => {
         const env = req.EnvironmentName;
@@ -1645,24 +1654,24 @@ describe('hegs-json-viewer contextual property resolution', () => {
       '≠ PROD: "https://api.prod.corp/v1"'
     );
 
-    // Inspecting differing property shows Compare (PROD) row with ≠ Differs
-    root.querySelector<HTMLElement>('[data-property-name="ApiHost"]')?.click();
+    // Inspecting differing variable shows Compare (PROD) row with ≠ Differs
+    root.querySelector<HTMLElement>('[data-variable-name="ApiHost"]')?.click();
     await settle();
     const inspectorCompare = root.querySelector('[part="inspector-compare"]');
     expect(inspectorCompare).to.not.equal(null);
     expect(inspectorCompare?.textContent).to.contain('api.prod.corp');
     expect(inspectorCompare?.textContent).to.contain('≠ Differs');
 
-    // Inspecting matching property shows Compare (PROD) row with = Matches
+    // Inspecting matching variable shows Compare (PROD) row with = Matches
     root
-      .querySelector<HTMLElement>('[data-property-name="SharedPort"]')
+      .querySelector<HTMLElement>('[data-variable-name="SharedPort"]')
       ?.click();
     await settle();
     const matchingCompare = root.querySelector('[part="inspector-compare"]');
     expect(matchingCompare?.textContent).to.contain('8443');
     expect(matchingCompare?.textContent).to.contain('= Matches');
 
-    // When all referenced properties match between environments, summary shows All match
+    // When all referenced variables match between environments, summary shows All match
     el.data = { PortOnly: '$SharedPort$' };
     await settle();
     await new Promise(r => setTimeout(r, 20));

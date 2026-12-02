@@ -7,7 +7,7 @@ import {
   evaluateParameterPreview,
   type DeploymentDefinitionEditor
 } from '../../src/components/deployment-definition-editor';
-import { defaultPropertyResolutionClientCache } from '../../src/variable-resolution/property-resolution-client-cache';
+import { defaultVariableResolutionClientCache } from '../../src/variable-resolution/variable-resolution-client-cache';
 import type { TextField } from '@vaadin/text-field';
 
 const mocks = vi.hoisted(() => ({
@@ -91,8 +91,8 @@ vi.mock('../../src/apis/dorc-api/apis', async importOriginal => ({
 }));
 
 describe('deployment-definition-editor', () => {
-  it('supports ${PropertyName} picker autocomplete, inline variable creation, unified arguments grid, and live environment resolution preview', async () => {
-    defaultPropertyResolutionClientCache.clear();
+  it('supports ${VariableName} picker autocomplete, inline variable creation, unified arguments grid, and live environment resolution preview', async () => {
+    defaultVariableResolutionClientCache.clear();
     expect(evaluateParameterPreview('plain', new Map())).to.equal(undefined);
     const traceMap = new Map<string, any>([
       [
@@ -341,7 +341,7 @@ describe('deployment-definition-editor', () => {
     (editor as any).inlineValuePickerFilter = '';
     await editor.updateComplete;
 
-    (editor as any).inlineNewPropertyDefaultValue = '\\\\stp-ut-01\\Backup';
+    (editor as any).inlineNewVariableDefaultValue = '\\\\stp-ut-01\\Backup';
     editor.createInlineVariableForParameter();
     await settle();
 

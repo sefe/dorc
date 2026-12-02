@@ -4,7 +4,7 @@ import {
   computePreflightResolutionSummary,
   DeployEnv
 } from '../../../src/components/deploy/deploy-env.js';
-import { defaultPropertyResolutionClientCache } from '../../../src/variable-resolution/property-resolution-client-cache';
+import { defaultVariableResolutionClientCache } from '../../../src/variable-resolution/variable-resolution-client-cache';
 import type { PropertyResolutionTraceApiModel } from '../../../src/apis/dorc-api';
 
 describe('DeployEnv responsive layout', () => {
@@ -72,8 +72,8 @@ describe('DeployEnv responsive layout', () => {
 
   it('renders preflight warning banner with link to environment variables when referenced variables are missing, and green readiness pill when resolved', async () => {
     const originalResolve =
-      defaultPropertyResolutionClientCache.resolveProperties.bind(
-        defaultPropertyResolutionClientCache
+      defaultVariableResolutionClientCache.resolveVariables.bind(
+        defaultVariableResolutionClientCache
       );
 
     const tracesMap = new Map<string, PropertyResolutionTraceApiModel>([
@@ -96,13 +96,13 @@ describe('DeployEnv responsive layout', () => {
       ]
     ]);
 
-    defaultPropertyResolutionClientCache.resolveProperties = async () =>
+    defaultVariableResolutionClientCache.resolveVariables = async () =>
       tracesMap;
 
     try {
       const el = await fixture<DeployEnv>(html`<deploy-env></deploy-env>`);
       el.envName = 'Endur DEV 1';
-      el.propertyOverrides = [
+      el.variableOverrides = [
         {
           PropertyName: 'DeployEndpoint',
           PropertyValue: 'https://$ServerNames_Web$:$AppPort$'
@@ -113,7 +113,7 @@ describe('DeployEnv responsive layout', () => {
 
       const referenced = collectDeployReferencedVariables(
         el.req?.requestDto,
-        el.propertyOverrides,
+        el.variableOverrides,
         el.data
       );
       expect(referenced).to.deep.equal(['ServerNames_Web', 'AppPort']);
@@ -225,7 +225,107 @@ describe('DeployEnv responsive layout', () => {
         'ScopeErrVar'
       ]);
     } finally {
-      defaultPropertyResolutionClientCache.resolveProperties = originalResolve;
+      defaultVariableResolutionClientCache.resolveVariables = originalResolve;
     }
+  });
+
+  it('supports $Token$ and fn: IntelliSense, dollar lint helper, and live preview in Overrides', async () => {
+    const el = await fixture<DeployEnv>(html`<deploy-env></deploy-env>`);
+    el.envName = 'Endur DEV 1';
+    el.variables = [
+      { Id: 1, Name: 'ServerNames_Web', Secure: false, IsArray: false },
+      { Id: 2, Name: 'DeployEndpoint', Secure: false, IsArray: false }
+    ];
+    el.variableValueScopeOptions = [
+      { ValueOption: '$ServerNames_Web$', SampleResolvedValue: 'web01.dev' }
+    ];
+    (el as any).variableName = 'DeployEndpoint';
+    await el.updateComplete;
+
+    const valInput = el.shadowRoot!.querySelector(
+      '#override-variable-value'
+    ) as any;
+    expect(valInput).to.not.equal(null);
+
+    // 1. Typing $ opens token IntelliSense popover and clicking or pressing Enter inserts token
+    valInput.value = 'https://$Server';
+    valInput.dispatchEvent(
+      new CustomEvent('input', { detail: {}, bubbles: true })
+    );
+    await el.updateComplete;
+
+    const popover = el.shadowRoot!.querySelector('.token-intellisense-popover');
+    expect(popover).to.not.equal(null);
+    const items = el.shadowRoot!.querySelectorAll('.token-intellisense-item');
+    expect(items.length).to.be.greaterThan(0);
+
+    // Keyboard navigation and Enter selection on #override-variable-value
+    valInput.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    valInput.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowUp',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    valInput.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    await el.updateComplete;
+    expect((el as any).variableValue).to.equal('https://$ServerNames_Web$');
+
+    // 2. Typing fn: opens fn: capability banner and clicking/keydown on item inserts snippet
+    valInput.value = 'fn:';
+    valInput.dispatchEvent(
+      new CustomEvent('input', { detail: {}, bubbles: true })
+    );
+    await el.updateComplete;
+
+    const capBanner = el.shadowRoot!.querySelector('.fn-capability-banner');
+    expect(capBanner).to.not.equal(null);
+
+    const firstFnItem = el.shadowRoot!.querySelector(
+      '.token-intellisense-item'
+    ) as HTMLElement;
+    expect(firstFnItem).to.not.equal(null);
+    firstFnItem.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    await el.updateComplete;
+    expect((el as any).variableValue).to.include('fn:');
+
+    // 3. Brace syntax / unescaped dollar lint helper in Overrides
+    valInput.value = '${ServerNames_Web}';
+    (el as any).variableValue = '${ServerNames_Web}';
+    await el.updateComplete;
+    const lintConvertBtn = el.shadowRoot!.querySelector(
+      '.dollar-lint-btn'
+    ) as HTMLElement | null;
+    expect(lintConvertBtn).to.not.equal(null);
+    lintConvertBtn!.click();
+    await el.updateComplete;
+    expect((el as any).variableValue).to.equal('$ServerNames_Web$');
+
+    // 4. AddOverrideVariable commits to variableOverrides
+    (el as any).AddOverrideVariable();
+    await el.updateComplete;
+    expect(el.variableOverrides).to.deep.include({
+      PropertyName: 'DeployEndpoint',
+      PropertyValue: '$ServerNames_Web$'
+    });
   });
 });

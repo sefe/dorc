@@ -36,4 +36,9 @@ export interface PropertyUsageReferenceApiModel {
      * @memberof PropertyUsageReferenceApiModel
      */
     RawValueSnippet?: string | null;
+    /**
+     * @type {boolean}
+     * @memberof PropertyUsageReferenceApiModel
+     */
+    IsIncomplete?: boolean;
 }

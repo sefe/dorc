@@ -235,7 +235,7 @@ describe('grid data providers survive a host re-render', () => {
     );
 
     // Inline $ IntelliSense + $x$ Explorer + Tokenised Segment Strip on env-variables
-    (el as any).propertyValueScopeOptions = [
+    (el as any).variableValueScopeOptions = [
       {
         ValueOption: '$ServerNames_STP_Strategies$',
         SampleResolvedValue: 'stp-ut-srv01'

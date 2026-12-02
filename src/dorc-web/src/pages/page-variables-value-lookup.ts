@@ -97,7 +97,7 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
         column-reordering-allowed
         multi-sort
         theme="compact row-stripes no-row-borders no-border"
-        .dataProvider="${this.getPropertyValues}"
+        .dataProvider="${this.getVariableValues}"
         style="width: 100%;"
       >
         <vaadin-grid-column
@@ -267,7 +267,7 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
     this.shadowRoot?.querySelector('vaadin-grid')?.clearCache();
   }
 
-  getPropertyValues = (
+  getVariableValues = (
     params: GridDataProviderParams<PropertyValueAuditApiModel>,
     callback: GridDataProviderCallback<PropertyValueAuditApiModel>
   ) => {

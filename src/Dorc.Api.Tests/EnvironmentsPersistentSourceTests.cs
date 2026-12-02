@@ -1002,6 +1002,19 @@ namespace Dorc.Api.Tests
             Assert.AreEqual(0, secureDecryptedPage3.Length);
             Assert.AreEqual(5, secureDecrypted.Length);
             Assert.IsTrue(secureDecrypted.All(p => p.Value.StartsWith("dec:", StringComparison.Ordinal)));
+
+            // Verify per-value decryption failure handling logs without secret value and continues scanning remaining values
+            encryptor.DecryptValue("cipher-global").Returns(_ => throw new InvalidOperationException("Corrupted ciphertext"));
+            var propLogger = Substitute.For<ILogger<PropertyValuesPersistentSource>>();
+            var propSourceWithLogger = new PropertyValuesPersistentSource(_contextFactory, encryptor, _claimsPrincipalReader, propLogger);
+            var resilientPage = propSourceWithLogger.GetSecurePropertyValuesByPage(10, 1, true);
+            Assert.AreEqual(5, resilientPage.Length);
+            Assert.IsNull(resilientPage.Single(p => p.Id == pvGlobalSec.Id).Value);
+            Assert.IsTrue(resilientPage.Where(p => p.Id != pvGlobalSec.Id).All(p => p.Value != null && p.Value.StartsWith("dec:", StringComparison.Ordinal)));
+
+            // Also exercise null logger branch on decryption failure
+            var resilientPageNoLogger = propSource.GetSecurePropertyValuesByPage(10, 1, true);
+            Assert.IsNull(resilientPageNoLogger.Single(p => p.Id == pvGlobalSec.Id).Value);
         }
     }
 }

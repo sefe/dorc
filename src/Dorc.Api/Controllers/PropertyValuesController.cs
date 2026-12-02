@@ -391,6 +391,7 @@ namespace Dorc.Api.Controllers
             }
 
             const int pageSize = 500;
+            var hasIncompleteSecureScan = false;
             for (var securePage = 1; ; securePage++)
             {
                 var secureProperties = _propertyValuesPersistentSource.GetSecurePropertyValuesByPage(
@@ -404,6 +405,12 @@ namespace Dorc.Api.Controllers
 
                 foreach (var prop in secureProperties)
                 {
+                    if (prop.Value == null)
+                    {
+                        hasIncompleteSecureScan = true;
+                        continue;
+                    }
+
                     TryAddCandidate(
                         prop.Property?.Name,
                         prop.PropertyValueFilter,
@@ -469,6 +476,23 @@ namespace Dorc.Api.Controllers
                 .ThenBy(r => r.Scope, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(r => r.PropertyName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
+
+            if (hasIncompleteSecureScan)
+            {
+                Response.Headers.Append("X-Where-Used-Incomplete", "true");
+                foreach (var reference in orderedReferences)
+                {
+                    reference.IsIncomplete = true;
+                }
+
+                if (orderedReferences.Count == 0)
+                {
+                    orderedReferences.Add(new PropertyUsageReferenceApiModel
+                    {
+                        IsIncomplete = true
+                    });
+                }
+            }
 
             return Ok(orderedReferences);
         }

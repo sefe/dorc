@@ -154,7 +154,7 @@ export class EnvControlCenter extends PageEnvBase {
         </vaadin-details-summary>
         <div style="padding-left: 30px">
           <vaadin-button
-            title="Delete Environment &amp; Properties"
+            title="Delete Environment &amp; Variables"
             @click="${this.deleteEnvironment}"
             ?disabled="${
               !(
@@ -232,7 +232,7 @@ export class EnvControlCenter extends PageEnvBase {
               ? html`
                   <div class="delete-progress" role="status" aria-live="polite">
                     Deleting '${this.environment?.EnvironmentName}' and its
-                    properties. This can take a minute or two for an environment
+                    variables. This can take a minute or two for an environment
                     with a lot of history - please leave this page open.
                   </div>
                 `
@@ -324,7 +324,7 @@ export class EnvControlCenter extends PageEnvBase {
     // the success notification are the one the user was asked about.
     const environment = this.environment;
     const answer = await confirmPrompt(
-      'Are you sure you want to delete your environment and properties?'
+      'Are you sure you want to delete your environment and variables?'
     );
     if (answer) {
       if (environment !== undefined) {

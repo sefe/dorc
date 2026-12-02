@@ -19,10 +19,10 @@ import { Notification } from '@vaadin/notification';
 import '@vaadin/text-field';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
-import { defaultPropertyResolutionClientCache } from '../../variable-resolution/property-resolution-client-cache';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 import { inspectUnescapedDollars } from '../../variable-resolution/resolution-presentation';
 
-export type PropertyUsageReference = PropertyUsageReferenceApiModel;
+export type VariableUsageReference = PropertyUsageReferenceApiModel;
 
 @customElement('variable-value-controls')
 export class VariableValueControls extends LitElement {
@@ -37,11 +37,11 @@ export class VariableValueControls extends LitElement {
 
   private _originalValueId: number | undefined;
 
-  private _whereUsedReferences: PropertyUsageReference[] | null = null;
+  private _whereUsedReferences: VariableUsageReference[] | null = null;
 
   private _whereUsedLoading = false;
 
-  private _whereUsedForPropertyName: string | undefined;
+  private _whereUsedForVariableName: string | undefined;
 
   private _whereUsedForValueId: number | undefined;
 
@@ -154,12 +154,12 @@ export class VariableValueControls extends LitElement {
       const currentName = this.value?.Property?.Name ?? undefined;
       const currentId = this.value?.Id;
       if (
-        this._whereUsedForPropertyName !== currentName ||
+        this._whereUsedForVariableName !== currentName ||
         this._whereUsedForValueId !== currentId
       ) {
         this._whereUsedReferences = null;
         this._whereUsedLoading = false;
-        this._whereUsedForPropertyName = currentName;
+        this._whereUsedForVariableName = currentName;
         this._whereUsedForValueId = currentId;
       }
     }
@@ -362,7 +362,7 @@ export class VariableValueControls extends LitElement {
       <vaadin-button
         aria-label="Delete Value"
         theme="icon small"
-        @click="${this.removePropertyValue}"
+        @click="${this.removeVariableValue}"
         ?disabled="${!this.value.UserEditable}"
       >
         <vaadin-tooltip slot="tooltip" text="Delete Value"></vaadin-tooltip>
@@ -383,32 +383,41 @@ export class VariableValueControls extends LitElement {
   }
 
   private renderWhereUsedControl() {
-    const propertyName = this.value?.Property?.Name?.trim();
-    if (!propertyName) {
+    const variableName = this.value?.Property?.Name?.trim();
+    if (!variableName) {
       return html``;
     }
 
     const references = this._whereUsedReferences;
-    const hasDependents = Boolean(references && references.length > 0);
+    const validReferences = references
+      ? references.filter(ref => Boolean(ref.PropertyName?.trim()))
+      : [];
+    const isIncomplete = Boolean(
+      references && references.some(ref => Boolean(ref.IsIncomplete))
+    );
+    const hasDependents = validReferences.length > 0;
+    const incompleteSuffix = isIncomplete
+      ? ' (incomplete: some secure values could not be decrypted)'
+      : '';
     const badgeSummary =
       references === null
         ? ''
-        : references.length === 0
-          ? `No other variables reference $${propertyName}$`
-          : `Used by ${references.length}: ${references
+        : validReferences.length === 0
+          ? `No other variables reference $${variableName}$${incompleteSuffix}`
+          : `Used by ${validReferences.length}: ${validReferences
               .map(
                 ref =>
                   `$${ref.PropertyName}$ (${ref.Scope || ref.PropertyValueFilter || 'Default'})`
               )
-              .join(', ')}`;
+              .join(', ')}${incompleteSuffix}`;
     const badgeTooltip =
-      references && references.length > 0
-        ? references
+      validReferences.length > 0
+        ? `${validReferences
             .map(
               ref =>
                 `$${ref.PropertyName}$ [${ref.Scope || ref.PropertyValueFilter || 'Default'}]: ${ref.RawValueSnippet ?? ''}`
             )
-            .join('\n')
+            .join('\n')}${incompleteSuffix ? `\n${incompleteSuffix.trim()}` : ''}`
         : badgeSummary;
 
     return html`
@@ -421,7 +430,7 @@ export class VariableValueControls extends LitElement {
       >
         <vaadin-tooltip
           slot="tooltip"
-          text="Where Used (Impact Analysis for $${propertyName}$)"
+          text="Where Used (Impact Analysis for $${variableName}$)"
         ></vaadin-tooltip>
         <vaadin-icon
           icon="dorc:link"
@@ -443,14 +452,14 @@ export class VariableValueControls extends LitElement {
   }
 
   private _inspectWhereUsed() {
-    const propertyName = this.value?.Property?.Name?.trim();
-    if (!propertyName || this._whereUsedLoading) {
+    const variableName = this.value?.Property?.Name?.trim();
+    if (!variableName || this._whereUsedLoading) {
       return;
     }
 
     if (
       this._whereUsedReferences !== null &&
-      this._whereUsedForPropertyName === propertyName
+      this._whereUsedForVariableName === variableName
     ) {
       this._whereUsedReferences = null;
       this.requestUpdate();
@@ -460,38 +469,49 @@ export class VariableValueControls extends LitElement {
     const valueId = this.value?.Id;
     const generation = ++this._whereUsedGeneration;
     this._whereUsedLoading = true;
-    this._whereUsedForPropertyName = propertyName;
+    this._whereUsedForVariableName = variableName;
     this._whereUsedForValueId = valueId;
     this.requestUpdate();
 
     const api = new PropertyValuesApi(dorcApiConfiguration);
-    api.propertyValuesWhereUsedGet({ propertyName }).subscribe({
-      next: (payload: PropertyUsageReference[]) => {
+    api.propertyValuesWhereUsedGet({ propertyName: variableName }).subscribe({
+      next: (payload: VariableUsageReference[]) => {
         if (
           generation !== this._whereUsedGeneration ||
           this.value?.Id !== valueId ||
-          this.value?.Property?.Name?.trim() !== propertyName
+          this.value?.Property?.Name?.trim() !== variableName
         ) {
           return;
         }
-        const references: PropertyUsageReference[] = Array.isArray(payload)
+        const references: VariableUsageReference[] = Array.isArray(payload)
           ? payload
           : [];
         this._whereUsedReferences = references;
         this._whereUsedLoading = false;
         this.requestUpdate();
 
+        const validReferences = references.filter(ref =>
+          Boolean(ref.PropertyName?.trim())
+        );
+        const isIncomplete = references.some(ref => Boolean(ref.IsIncomplete));
+        const incompleteSuffix = isIncomplete
+          ? ' (incomplete: some secure values could not be decrypted)'
+          : '';
         const message =
-          references.length === 0
-            ? `No other variables reference $${propertyName}$`
-            : `$${propertyName}$ is referenced by ${references.length} variable value(s): ${references
+          validReferences.length === 0
+            ? `No other variables reference $${variableName}$${incompleteSuffix}`
+            : `$${variableName}$ is referenced by ${validReferences.length} variable value(s): ${validReferences
                 .map(
                   ref =>
                     `$${ref.PropertyName ?? ''}$ (${ref.Scope || ref.PropertyValueFilter || 'Default'})`
                 )
-                .join(', ')}`;
+                .join(', ')}${incompleteSuffix}`;
         Notification.show(message, {
-          theme: references.length > 0 ? 'primary' : 'contrast',
+          theme: isIncomplete
+            ? 'error'
+            : validReferences.length > 0
+              ? 'primary'
+              : 'contrast',
           position: 'bottom-start',
           duration: 5000
         });
@@ -500,14 +520,14 @@ export class VariableValueControls extends LitElement {
         if (
           generation !== this._whereUsedGeneration ||
           this.value?.Id !== valueId ||
-          this.value?.Property?.Name?.trim() !== propertyName
+          this.value?.Property?.Name?.trim() !== variableName
         ) {
           return;
         }
         this._whereUsedLoading = false;
         this.requestUpdate();
         Notification.show(
-          err?.message ?? `Unable to inspect references for $${propertyName}$.`,
+          err?.message ?? `Unable to inspect references for $${variableName}$.`,
           {
             theme: 'error',
             position: 'bottom-start',
@@ -518,24 +538,24 @@ export class VariableValueControls extends LitElement {
     });
   }
 
-  async removePropertyValue() {
+  async removeVariableValue() {
     // Snapshot before awaiting: this control sits in a recycled grid cell, so
     // `this.value` can belong to a different row by the time the user answers.
-    const propertyValue = this.value;
+    const variableValue = this.value;
     const answer = await confirmPrompt(
-      `Confirm removing value: ${propertyValue?.Value}?\nfor variable: ${
-        propertyValue?.Property?.Name
-      }\nwith scope: ${propertyValue?.PropertyValueFilter}`
+      `Confirm removing value: ${variableValue?.Value}?\nfor variable: ${
+        variableValue?.Property?.Name
+      }\nwith scope: ${variableValue?.PropertyValueFilter}`
     );
-    if (answer && propertyValue?.Id) {
-      if (propertyValue.PropertyValueFilter === '') {
-        propertyValue.PropertyValueFilter = undefined;
-        propertyValue.DefaultValue = true;
+    if (answer && variableValue?.Id) {
+      if (variableValue.PropertyValueFilter === '') {
+        variableValue.PropertyValueFilter = undefined;
+        variableValue.DefaultValue = true;
       }
       const api = new PropertyValuesApi(dorcApiConfiguration);
       api
         .propertyValuesDelete({
-          propertyValueDto: [propertyValue]
+          propertyValueDto: [variableValue]
         })
         .subscribe({
           next: (value: Response[]) => {
@@ -587,7 +607,7 @@ export class VariableValueControls extends LitElement {
       theme="small tertiary"
       aria-label="Escape literal $ as $$"
       title="${
-        inspection.hasOtherPropertyTokens
+        inspection.hasOtherVariableTokens
           ? 'Unescaped $ prevents $Variable$ expansion — click to escape as $$'
           : 'Escape literal $ (e.g. E$) as $$'
       }"
@@ -737,7 +757,7 @@ export class VariableValueControls extends LitElement {
             return;
           }
 
-          defaultPropertyResolutionClientCache.clear();
+          defaultVariableResolutionClientCache.clear();
           this.resetSecureFieldIfNeeded();
           this.dispatchEvent(
             new CustomEvent('variable-value-updated', {

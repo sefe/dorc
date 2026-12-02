@@ -64,9 +64,9 @@ describe('IsArray variable UI workflow', () => {
     document.body.appendChild(page);
     await settle();
 
-    page.existingPropertySelected = true;
-    page.properties = [{ Id: 10, Name: 'TargetHosts', Secure: false, IsArray: false }];
-    page.propertyName = 'TargetHosts';
+    page.existingVariableSelected = true;
+    page.variables = [{ Id: 10, Name: 'TargetHosts', Secure: false, IsArray: false }];
+    page.variableName = 'TargetHosts';
     await settle();
 
     const isArrayCheckbox = page.shadowRoot?.querySelector(
@@ -82,7 +82,7 @@ describe('IsArray variable UI workflow', () => {
     await settle();
     expect(confirmCalls.length).toBe(1);
     expect(confirmCalls[0]).toContain(
-      'mark property "TargetHosts" as an Array variable?'
+      'mark variable "TargetHosts" as an Array variable?'
     );
     expect(isArrayCheckbox.checked).toBe(false);
     expect(putPropertySpy).not.toHaveBeenCalled();
@@ -99,7 +99,7 @@ describe('IsArray variable UI workflow', () => {
         })
       }
     });
-    expect(page.selectedPropertyIsArray).toBe(true);
+    expect(page.selectedVariableIsArray).toBe(true);
 
     const newValCombo = page.shadowRoot?.querySelector(
       '#newVariableValue'
@@ -356,10 +356,10 @@ describe('IsArray variable UI workflow', () => {
     // Simulate having previously viewed an existing variable with a (default) value and environments list
     page.environments = ['DEV-01', 'QA-01'];
     page.filteredEnvironments = ['DEV-01', 'QA-01'];
-    page.properties = [
+    page.variables = [
       { Id: 1, Name: 'ExistingVar', Secure: false, IsArray: false }
     ];
-    page.propertyValues = [
+    page.variableValues = [
       {
         Id: 10,
         Value: 'old-default-value',
@@ -367,9 +367,9 @@ describe('IsArray variable UI workflow', () => {
         Property: { Id: 1, Name: 'ExistingVar', Secure: false, IsArray: false }
       }
     ];
-    page.allPropertyValues = [...page.propertyValues];
+    page.allVariableValues = [...page.variableValues];
     page.newVariableScope = 'DEV-01';
-    page.propertyValueScopeOptions = [{ ValueOption: 'opt1' }];
+    page.variableValueScopeOptions = [{ ValueOption: 'opt1' }];
 
     // Switch to 'Create New' and create BrandNewArrayVar with IsArray = true
     page.radioValue = 'create';
@@ -395,20 +395,20 @@ describe('IsArray variable UI workflow', () => {
       ]
     });
     expect(page.radioValue).toBe('existing');
-    expect(page.propertyName).toBe('BrandNewArrayVar');
-    expect(page.selectedPropertyIsArray).toBe(true);
+    expect(page.variableName).toBe('BrandNewArrayVar');
+    expect(page.selectedVariableIsArray).toBe(true);
     expect(page.newVariableName).toBe('');
     expect(page.newVariableScope).toBe('');
-    expect(page.propertyValueScopeOptions).toEqual([]);
+    expect(page.variableValueScopeOptions).toEqual([]);
     // loadVariableValues should only be invoked once during auto-selection of the newly created variable
     expect(getPropertyValuesSpy).toHaveBeenCalledTimes(1);
 
-    // Clearing scope in _newVariableValueScopeChanged resets propertyValueScopeOptions
-    page.propertyValueScopeOptions = [{ ValueOption: 'temp' }];
+    // Clearing scope in _newVariableValueScopeChanged resets variableValueScopeOptions
+    page.variableValueScopeOptions = [{ ValueOption: 'temp' }];
     page._newVariableValueScopeChanged({
       target: { value: '' }
     } as unknown as CustomEvent);
-    expect(page.propertyValueScopeOptions).toEqual([]);
+    expect(page.variableValueScopeOptions).toEqual([]);
 
     const newValCombo = page.shadowRoot?.querySelector(
       '#newVariableValue'
@@ -422,13 +422,13 @@ describe('IsArray variable UI workflow', () => {
     );
     expect(page.newArrayItems).toEqual([]);
 
-    // Enter keydown when selectedPropertyIsArray is false should not stage an item
-    page.selectedPropertyIsArray = false;
+    // Enter keydown when selectedVariableIsArray is false should not stage an item
+    page.selectedVariableIsArray = false;
     newValCombo.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
     );
     expect(page.newArrayItems).toEqual([]);
-    page.selectedPropertyIsArray = true;
+    page.selectedVariableIsArray = true;
 
     // Clicking + Add Item when input is empty is a no-op
     newValCombo.value = '';
@@ -437,7 +437,7 @@ describe('IsArray variable UI workflow', () => {
     expect(page.newArrayItems).toEqual([]);
     newValCombo._inputElementValue = 'item-one';
 
-    // Pressing Enter on #newVariableValue when selectedPropertyIsArray is true stages the item and clears _inputElementValue
+    // Pressing Enter on #newVariableValue when selectedVariableIsArray is true stages the item and clears _inputElementValue
     newValCombo.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
     );
@@ -518,7 +518,7 @@ describe('IsArray variable UI workflow', () => {
     errorNotification?.remove();
 
     // Secure array variable and scalar variable with an existing default value also show the duplicate default error notification
-    const brandNewProp = page.properties.find(
+    const brandNewProp = page.variables.find(
       (p: any) => p.Name === 'BrandNewArrayVar'
     );
     brandNewProp.Secure = true;
@@ -558,15 +558,15 @@ describe('IsArray variable UI workflow', () => {
     addVariableValueBtn.click();
     await settle();
 
-    // When newVariableName does not match any property in _propNameValueChanged (including while in 'create' view where #newVariableValue is absent), it resets newVariableName and falls through cleanly
+    // When newVariableName does not match any variable in _variableNameValueChanged (including while in 'create' view where #newVariableValue is absent), it resets newVariableName and falls through cleanly
     page.radioValue = 'create';
     await settle();
     page.newVariableName = 'NonExistentProp';
-    page._propNameValueChanged({
+    page._variableNameValueChanged({
       target: { value: 'UnknownProp', title: '' }
     } as unknown as CustomEvent);
     expect(page.newVariableName).toBe('');
-    expect(page.existingPropertySelected).toBe(false);
+    expect(page.existingVariableSelected).toBe(false);
 
     errorAlertSpy.mockRestore();
     getPropertiesSpy.mockRestore();

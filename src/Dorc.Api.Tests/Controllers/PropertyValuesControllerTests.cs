@@ -733,6 +733,40 @@ namespace Dorc.Api.Tests.Controllers
             var pagedRefs = (List<PropertyUsageReferenceApiModel>)pagedResult.Value!;
             Assert.AreEqual(2, pagedRefs.Count);
             Assert.AreEqual("Server=$DbHost$;Password=topsecret", pagedRefs[0].RawValueSnippet);
+            Assert.IsFalse(pagedRefs[0].IsIncomplete);
+
+            // When a secure property fails decryption (Value == null), GetWhereUsed continues scanning and reports IsIncomplete = true
+            _propertyValuesPersistentSource.GetSecurePropertyValuesByPage(500, 1, true).Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Id = 9001,
+                    Property = new PropertyApiModel { Name = "UndecryptableSecret", Secure = true },
+                    Value = null!
+                },
+                new PropertyValueDto
+                {
+                    Id = 9002,
+                    Property = new PropertyApiModel { Name = "ValidSecretAfterFailure", Secure = true },
+                    PropertyValueFilter = "Env1",
+                    Value = "https://$DbHost$/still-found"
+                }
+            });
+            _propertyValuesPersistentSource.GetSecurePropertyValuesByPage(500, 2, true).Returns(Array.Empty<PropertyValueDto>());
+            _securityPrivilegesChecker.CanReadSecrets(Arg.Any<ClaimsPrincipal>(), "Env1").Returns(true);
+
+            var incompleteWithRefs = (OkObjectResult)_controller.GetWhereUsed("DbHost");
+            var incompleteRefsList = (List<PropertyUsageReferenceApiModel>)incompleteWithRefs.Value!;
+            Assert.AreEqual(3, incompleteRefsList.Count);
+            Assert.IsTrue(incompleteRefsList.All(r => r.IsIncomplete));
+            Assert.AreEqual("true", _controller.Response.Headers["X-Where-Used-Incomplete"].ToString());
+
+            // When no references match and a secure property failed decryption, an IsIncomplete marker item is returned
+            var incompleteEmptyResult = (OkObjectResult)_controller.GetWhereUsed("NoMatchesForThisVar");
+            var incompleteEmptyList = (List<PropertyUsageReferenceApiModel>)incompleteEmptyResult.Value!;
+            Assert.AreEqual(1, incompleteEmptyList.Count);
+            Assert.IsTrue(incompleteEmptyList[0].IsIncomplete);
+            Assert.AreEqual(string.Empty, incompleteEmptyList[0].PropertyName);
         }
 
         [TestMethod]

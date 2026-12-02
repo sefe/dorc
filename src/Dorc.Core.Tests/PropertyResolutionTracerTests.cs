@@ -1058,11 +1058,26 @@ namespace Dorc.Core.Tests
             Assert.HasCount(1, tokens3);
             Assert.AreEqual(@"\\srv\ADMIN$\System32\IPC$", ((StaticToken)tokens3[0]).Value);
 
-            // Legacy server tag keys containing spaces (e.g. $Web Tier$)
-            var tokens4 = parser.Parse(@"https://$Web Tier$:8443/api").ToList();
-            Assert.HasCount(3, tokens4);
+            // Legacy server tag keys containing spaces (e.g. $Web Tier$) and slash-delimited names (e.g. $Service/Url$)
+            var tokens4 = parser.Parse(@"https://$Web Tier$:8443/$Service/Url$").ToList();
+            Assert.HasCount(4, tokens4);
             Assert.IsInstanceOfType<PropertyToken>(tokens4[1]);
             Assert.AreEqual("Web Tier", ((PropertyToken)tokens4[1]).Value);
+            Assert.IsInstanceOfType<PropertyToken>(tokens4[3]);
+            Assert.AreEqual("Service/Url", ((PropertyToken)tokens4[3]).Value);
+
+            // Empty string, forward-slash admin shares, start-of-string admin shares, and non-matching prefixes
+            Assert.HasCount(0, parser.Parse(string.Empty).ToList());
+            Assert.HasCount(1, parser.Parse("E$/Apps").ToList());
+            Assert.HasCount(1, parser.Parse("//srv/E$/Apps").ToList());
+            Assert.HasCount(1, parser.Parse("ADMIN$/Sys").ToList());
+            Assert.HasCount(1, parser.Parse("//srv/IPC$/Sys").ToList());
+            Assert.HasCount(1, parser.Parse("$$").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("1$\\bar").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("fooADMIN$\\bar").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("fooIPC$\\bar").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\r\n$").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\n$").ToList());
         }
 
         [TestMethod]

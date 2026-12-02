@@ -8,6 +8,7 @@ using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Environment = Dorc.PersistentData.Model.Environment;
 using Property = Dorc.PersistentData.Model.Property;
 
@@ -21,16 +22,19 @@ namespace Dorc.PersistentData.Sources
         private readonly IPropertyEncryptor _encrypt;
         private readonly Dictionary<PropertyFilter, string> _filters = new Dictionary<PropertyFilter, string>();
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly ILogger<PropertyValuesPersistentSource>? _logger;
 
         public PropertyValuesPersistentSource(
             IDeploymentContextFactory contextFactory,
             IPropertyEncryptor propertyEncrypt,
-            IClaimsPrincipalReader claimsPrincipalReader
+            IClaimsPrincipalReader claimsPrincipalReader,
+            ILogger<PropertyValuesPersistentSource>? logger = null
             )
         {
             _contextFactory = contextFactory;
             _encrypt = propertyEncrypt;
             _claimsPrincipalReader = claimsPrincipalReader;
+            _logger = logger;
         }
 
         public bool Remove(long? propertyValueId)
@@ -771,7 +775,28 @@ namespace Dorc.PersistentData.Sources
 
         private PropertyValueDto[] MapToScopedPropertyValueDtos(PropertyValue pv, bool decryptProperty)
         {
-            var resolvedValue = decryptProperty ? GetPropertyValue(pv) : pv.Value;
+            string? resolvedValue;
+            if (decryptProperty)
+            {
+                try
+                {
+                    resolvedValue = GetPropertyValue(pv);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Failed to decrypt stored secure PropertyValue Id={PropertyValueId} for Property='{PropertyName}'.",
+                        pv.Id,
+                        pv.Property.Name);
+                    resolvedValue = null;
+                }
+            }
+            else
+            {
+                resolvedValue = pv.Value;
+            }
+
             var propertyModel = new PropertyApiModel
             {
                 Id = pv.Property.Id,

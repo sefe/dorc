@@ -33,8 +33,8 @@ import {
   type GenericScriptTemplate
 } from '../helpers/generic-scripts';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
-import { defaultPropertyResolutionClientCache } from '../variable-resolution/property-resolution-client-cache';
-import { parsePropertyTokens } from '../variable-resolution/property-token-parser';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
+import { parseVariableTokens } from '../variable-resolution/variable-token-parser';
 import {
   applyDollarTokenCompletion,
   buildInsertableDollarTokens,
@@ -74,15 +74,15 @@ function promoteStatus(
 
 export function evaluateParameterPreview(
   rawText: string,
-  tracesByProperty: Map<string, PropertyResolutionTraceApiModel>
+  tracesByVariable: Map<string, PropertyResolutionTraceApiModel>
 ): ParameterResolutionPreview | undefined {
-  const segments = parsePropertyTokens(rawText, 'brace-only');
+  const segments = parseVariableTokens(rawText, 'brace-only');
   const tokenNames = segments
     .filter(
-      (seg): seg is Extract<typeof seg, { kind: 'property' }> =>
-        seg.kind === 'property'
+      (seg): seg is Extract<typeof seg, { kind: 'variable' }> =>
+        seg.kind === 'variable'
     )
-    .map(seg => seg.propertyName);
+    .map(seg => seg.variableName);
   if (tokenNames.length === 0) return undefined;
 
   let out = '';
@@ -91,11 +91,11 @@ export function evaluateParameterPreview(
   const details: string[] = [];
 
   for (const seg of segments) {
-    if (seg.kind !== 'property') {
+    if (seg.kind !== 'variable') {
       out += seg.rawText;
       continue;
     }
-    const trace = lookupTrace(tracesByProperty, seg.propertyName);
+    const trace = lookupTrace(tracesByVariable, seg.variableName);
     if (!trace) {
       status = promoteStatus(status, 'unresolved');
       out += seg.rawText;
@@ -104,7 +104,7 @@ export function evaluateParameterPreview(
     traces.push(trace);
     const presented = presentTrace(trace);
     if (presented.diagnosticDetail) {
-      details.push(`${seg.propertyName}: ${presented.diagnosticDetail}`);
+      details.push(`${seg.variableName}: ${presented.diagnosticDetail}`);
     }
     if (presented.severity === 'masked') {
       status = promoteStatus(status, 'masked');
@@ -154,15 +154,15 @@ export class DeploymentDefinitionEditor extends LitElement {
   private nextDraftArgId = 1;
   private customRowIdByRawIndex = new Map<number, number>();
   @state() private previewEnvironmentName = '';
-  @state() private availableProperties: PropertyApiModel[] = [];
+  @state() private availableVariables: PropertyApiModel[] = [];
   @state() private projectEnvironmentNames: string[] = [];
   @state() private activeParameterKey = '';
   @state() private openPickerParamKey = '';
   @state() private pickerFilterText = '';
   @state() private inlineCreateParamKey = '';
-  @state() private inlineNewPropertyName = '';
-  @state() private inlineNewPropertySecure = false;
-  @state() private inlineNewPropertyDefaultValue = '';
+  @state() private inlineNewVariableName = '';
+  @state() private inlineNewVariableSecure = false;
+  @state() private inlineNewVariableDefaultValue = '';
   @state() private inlineValuePickerOpen = false;
   @state() private inlineValuePickerFilter = '';
   @state() private inlineScopeOptions: PropertyValueScopeOptionApiModel[] = [];
@@ -170,8 +170,8 @@ export class DeploymentDefinitionEditor extends LitElement {
   @state() private inlineCreateSubmitting = false;
   private inlineValueSelectionStart: number | null = null;
   private inlineValueSelectionEnd: number | null = null;
-  private inlineCreatedProperty: PropertyApiModel | undefined;
-  @state() private previewTracesByProperty = new Map<
+  private inlineCreatedVariable: PropertyApiModel | undefined;
+  @state() private previewTracesByVariable = new Map<
     string,
     PropertyResolutionTraceApiModel
   >();
@@ -682,7 +682,7 @@ export class DeploymentDefinitionEditor extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    this.loadPropertiesCatalog();
+    this.loadVariablesCatalog();
     this.loadProjectEnvironments();
   }
 
@@ -753,7 +753,7 @@ export class DeploymentDefinitionEditor extends LitElement {
         this.componentSelectionGeneration++;
         this.inlineCreateGeneration++;
         this.inlineCreateSubmitting = false;
-        this.inlineCreatedProperty = undefined;
+        this.inlineCreatedVariable = undefined;
         this.activeParameterKey = '';
         this.openPickerParamKey = '';
         this.pickerFilterText = '';
@@ -796,7 +796,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     if (
       changed.has('component') ||
       changed.has('previewEnvironmentName') ||
-      changed.has('inlineNewPropertyDefaultValue')
+      changed.has('inlineNewVariableDefaultValue')
     ) {
       void this.refreshParameterResolutionPreview();
     }
@@ -824,10 +824,10 @@ export class DeploymentDefinitionEditor extends LitElement {
       });
   }
 
-  public loadPropertiesCatalog() {
+  public loadVariablesCatalog() {
     new PropertiesApi(dorcApiConfiguration).propertiesGet().subscribe({
       next: props => {
-        this.availableProperties = [...(props ?? [])].sort((a, b) =>
+        this.availableVariables = [...(props ?? [])].sort((a, b) =>
           String(a.Name ?? '').localeCompare(String(b.Name ?? ''))
         );
       }
@@ -870,33 +870,33 @@ export class DeploymentDefinitionEditor extends LitElement {
     const parsed = parseScriptPathValue(this.component?.ScriptPath);
     const tokenSet = new Set<string>();
     for (const arg of parsed.arguments) {
-      for (const seg of parsePropertyTokens(arg.value, 'brace-only')) {
-        if (seg.kind === 'property') {
-          tokenSet.add(seg.propertyName);
+      for (const seg of parseVariableTokens(arg.value, 'brace-only')) {
+        if (seg.kind === 'variable') {
+          tokenSet.add(seg.variableName);
         }
       }
     }
     if (
       this.inlineCreateParamKey &&
-      !this.inlineNewPropertySecure &&
-      this.inlineNewPropertyDefaultValue
+      !this.inlineNewVariableSecure &&
+      this.inlineNewVariableDefaultValue
     ) {
-      for (const seg of parsePropertyTokens(
-        this.inlineNewPropertyDefaultValue,
+      for (const seg of parseVariableTokens(
+        this.inlineNewVariableDefaultValue,
         'standard'
       )) {
-        if (seg.kind === 'property') {
-          tokenSet.add(seg.propertyName);
+        if (seg.kind === 'variable') {
+          tokenSet.add(seg.variableName);
         }
       }
     }
     if (tokenSet.size === 0) {
-      this.previewTracesByProperty = new Map();
+      this.previewTracesByVariable = new Map();
       return;
     }
     try {
       const traces =
-        await defaultPropertyResolutionClientCache.resolveProperties(
+        await defaultVariableResolutionClientCache.resolveVariables(
           {
             environmentName: this.previewEnvironmentName || undefined,
             projectName: this.project?.ProjectName || undefined,
@@ -905,11 +905,11 @@ export class DeploymentDefinitionEditor extends LitElement {
           Array.from(tokenSet)
         );
       if (generation === this.previewRequestGeneration) {
-        this.previewTracesByProperty = traces;
+        this.previewTracesByVariable = traces;
       }
     } catch {
       if (generation === this.previewRequestGeneration) {
-        this.previewTracesByProperty = new Map();
+        this.previewTracesByVariable = new Map();
       }
     }
   }
@@ -918,10 +918,10 @@ export class DeploymentDefinitionEditor extends LitElement {
     baseScriptPath: string,
     currentArgs: Array<{ key: string; value: string }>,
     paramKey: string,
-    propertyName: string,
+    variableName: string,
     isJsonPath: boolean
   ) {
-    const trimmedName = propertyName.trim();
+    const trimmedName = variableName.trim();
     if (!trimmedName || !paramKey || !/^[A-Za-z0-9_.-]+$/.test(trimmedName)) {
       return;
     }
@@ -938,13 +938,13 @@ export class DeploymentDefinitionEditor extends LitElement {
   public openInlineVariableCreator(paramKey: string, suggestedName = '') {
     this.inlineCreateGeneration++;
     this.inlineCreateSubmitting = false;
-    this.inlineCreatedProperty = undefined;
+    this.inlineCreatedVariable = undefined;
     this.inlineCreateParamKey = paramKey;
     this.activeParameterKey = paramKey;
     this.openPickerParamKey = '';
-    this.inlineNewPropertyName = suggestedName;
-    this.inlineNewPropertySecure = false;
-    this.inlineNewPropertyDefaultValue = '';
+    this.inlineNewVariableName = suggestedName;
+    this.inlineNewVariableSecure = false;
+    this.inlineNewVariableDefaultValue = '';
     this.inlineValuePickerOpen = false;
     this.inlineValuePickerFilter = '';
     this.inlineValueSelectionStart = null;
@@ -955,7 +955,7 @@ export class DeploymentDefinitionEditor extends LitElement {
 
   public insertTokenIntoInlineValue(token: string) {
     if (!token) return;
-    const current = this.inlineNewPropertyDefaultValue;
+    const current = this.inlineNewVariableDefaultValue;
     const start =
       typeof this.inlineValueSelectionStart === 'number'
         ? this.inlineValueSelectionStart
@@ -972,13 +972,13 @@ export class DeploymentDefinitionEditor extends LitElement {
       start,
       end
     );
-    this.inlineNewPropertyDefaultValue = completed.nextValue;
+    this.inlineNewVariableDefaultValue = completed.nextValue;
     this.inlineValueSelectionStart = completed.nextCaretIndex;
     this.inlineValueSelectionEnd = completed.nextCaretIndex;
     this.inlineValuePickerOpen = false;
     this.inlineValuePickerFilter = '';
     const valueField = this.shadowRoot?.querySelector(
-      '#inlineNewPropertyValue'
+      '#inlineNewVariableValue'
     ) as (HTMLElement & { inputElement?: HTMLInputElement }) | null;
     const nativeInput = valueField?.inputElement;
     if (nativeInput) {
@@ -995,19 +995,19 @@ export class DeploymentDefinitionEditor extends LitElement {
   }
 
   private renderInlineValueDollarHint() {
-    if (this.inlineNewPropertySecure) return nothing;
+    if (this.inlineNewVariableSecure) return nothing;
     const inspection = inspectUnescapedDollars(
-      this.inlineNewPropertyDefaultValue
+      this.inlineNewVariableDefaultValue
     );
     const preview = evaluateDollarValuePreview(
-      this.inlineNewPropertyDefaultValue,
-      this.previewTracesByProperty,
+      this.inlineNewVariableDefaultValue,
+      this.previewTracesByVariable,
       this.previewEnvironmentName || 'Default'
     );
     const dollarTokens = buildInsertableDollarTokens(
       this.inlineScopeOptions,
-      this.availableProperties,
-      this.inlineNewPropertyName
+      this.availableVariables,
+      this.inlineNewVariableName
     );
     const filterLower = this.inlineValuePickerFilter.trim().toLowerCase();
     const filteredTokens = filterInsertableDollarTokens(
@@ -1097,7 +1097,7 @@ export class DeploymentDefinitionEditor extends LitElement {
                 type="button"
                 class="param-action-btn"
                 @click=${() => {
-                  this.inlineNewPropertyDefaultValue =
+                  this.inlineNewVariableDefaultValue =
                     inspection.braceConvertedSuggestion;
                 }}
               >
@@ -1108,7 +1108,7 @@ export class DeploymentDefinitionEditor extends LitElement {
             ? html`<div class="param-syntax-hint full" role="status">
                 <span
                   >${
-                    inspection.hasOtherPropertyTokens
+                    inspection.hasOtherVariableTokens
                       ? 'Unescaped $ (such as E$) prevents other $Variable$ tokens from expanding.'
                       : 'Contains a literal $ (such as E$). Escape as $$ if combining with $Variable$ tokens.'
                   }</span
@@ -1117,7 +1117,7 @@ export class DeploymentDefinitionEditor extends LitElement {
                   type="button"
                   class="param-action-btn"
                   @click=${() => {
-                    this.inlineNewPropertyDefaultValue =
+                    this.inlineNewVariableDefaultValue =
                       inspection.escapedSuggestion;
                   }}
                 >
@@ -1149,10 +1149,10 @@ export class DeploymentDefinitionEditor extends LitElement {
 
   public createInlineVariableForParameter() {
     if (this.inlineCreateSubmitting) return;
-    const propName = this.inlineNewPropertyName.trim();
+    const varName = this.inlineNewVariableName.trim();
     const targetParam = this.inlineCreateParamKey || this.activeParameterKey;
-    if (!propName || !targetParam) return;
-    if (!/^[A-Za-z0-9_.-]+$/.test(propName)) {
+    if (!varName || !targetParam) return;
+    if (!/^[A-Za-z0-9_.-]+$/.test(varName)) {
       this.inlineCreateFeedback =
         'Variable name may only contain letters, digits, _, ., and -.';
       return;
@@ -1165,26 +1165,26 @@ export class DeploymentDefinitionEditor extends LitElement {
       initialParsed.arguments.find(
         a => a.key.toLowerCase() === targetParam.toLowerCase()
       )?.value ?? '';
-    const seedVal = this.inlineNewPropertyDefaultValue.trim();
+    const seedVal = this.inlineNewVariableDefaultValue.trim();
     const targetScope = this.previewEnvironmentName || undefined;
     const createdByForm =
-      this.inlineCreatedProperty?.Name?.toLowerCase() === propName.toLowerCase()
-        ? this.inlineCreatedProperty
+      this.inlineCreatedVariable?.Name?.toLowerCase() === varName.toLowerCase()
+        ? this.inlineCreatedVariable
         : undefined;
-    const preExistingCatalogProp = !createdByForm
-      ? this.availableProperties.find(
-          p => p.Name?.toLowerCase() === propName.toLowerCase()
+    const preExistingCatalogVar = !createdByForm
+      ? this.availableVariables.find(
+          p => p.Name?.toLowerCase() === varName.toLowerCase()
         )
       : undefined;
 
-    if (preExistingCatalogProp) {
-      this.inlineCreateFeedback = `Variable \${${preExistingCatalogProp.Name}} already exists. Pick it from the parameter dropdown instead.`;
+    if (preExistingCatalogVar) {
+      this.inlineCreateFeedback = `Variable \${${preExistingCatalogVar.Name}} already exists. Pick it from the parameter dropdown instead.`;
       return;
     }
 
     if (
       createdByForm &&
-      Boolean(createdByForm.Secure) !== Boolean(this.inlineNewPropertySecure)
+      Boolean(createdByForm.Secure) !== Boolean(this.inlineNewVariableSecure)
     ) {
       this.inlineCreateFeedback = `Variable \${${createdByForm.Name}} was already created as ${
         createdByForm.Secure ? 'secure' : 'non-secure'
@@ -1192,9 +1192,9 @@ export class DeploymentDefinitionEditor extends LitElement {
       return;
     }
 
-    const newProp: PropertyApiModel = createdByForm ?? {
-      Name: propName,
-      Secure: this.inlineNewPropertySecure,
+    const newVar: PropertyApiModel = createdByForm ?? {
+      Name: varName,
+      Secure: this.inlineNewVariableSecure,
       IsArray: false
     };
 
@@ -1206,7 +1206,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     const finalizeParameterInsert = () => {
       if (!isStillCurrentAttempt()) return;
       this.inlineCreateSubmitting = false;
-      this.inlineCreatedProperty = undefined;
+      this.inlineCreatedVariable = undefined;
       const latestParsed = parseScriptPathValue(this.component?.ScriptPath);
       const latestTemplate = findGenericScriptTemplate(latestParsed.scriptPath);
       const currentParamValue =
@@ -1230,11 +1230,11 @@ export class DeploymentDefinitionEditor extends LitElement {
           latestTemplate?.scriptPath ?? latestParsed.scriptPath,
           latestParsed.arguments,
           targetParam,
-          newProp.Name ?? propName,
+          newVar.Name ?? varName,
           latestParsed.isJsonPath
         );
       }
-      this.inlineCreateFeedback = `Created \${${newProp.Name ?? propName}}`;
+      this.inlineCreateFeedback = `Created \${${newVar.Name ?? varName}}`;
       this.inlineCreateParamKey = '';
     };
 
@@ -1243,7 +1243,7 @@ export class DeploymentDefinitionEditor extends LitElement {
         .propertyValuesPost({
           propertyValueDto: [
             {
-              Property: newProp,
+              Property: newVar,
               Value: seedVal,
               PropertyValueFilter: targetScope
             }
@@ -1251,7 +1251,7 @@ export class DeploymentDefinitionEditor extends LitElement {
         })
         .subscribe({
           next: valResponses => {
-            defaultPropertyResolutionClientCache.clear();
+            defaultVariableResolutionClientCache.clear();
             void this.refreshParameterResolutionPreview();
             if (!isStillCurrentAttempt()) return;
             if (valResponses?.[0]?.Status === 'success') {
@@ -1260,13 +1260,13 @@ export class DeploymentDefinitionEditor extends LitElement {
               this.inlineCreateSubmitting = false;
               this.inlineCreateFeedback =
                 valResponses?.[0]?.Status ||
-                `Created \${${propName}}, but initial value could not be saved.`;
+                `Created \${${varName}}, but initial value could not be saved.`;
             }
           },
           error: () => {
             if (!isStillCurrentAttempt()) return;
             this.inlineCreateSubmitting = false;
-            this.inlineCreateFeedback = `Created \${${propName}}, but initial value could not be saved.`;
+            this.inlineCreateFeedback = `Created \${${varName}}, but initial value could not be saved.`;
           }
         });
     };
@@ -1287,38 +1287,38 @@ export class DeploymentDefinitionEditor extends LitElement {
       next: existingList => {
         if (!isStillCurrentAttempt()) return;
         if (Array.isArray(existingList)) {
-          this.availableProperties = [...existingList].sort((a, b) =>
+          this.availableVariables = [...existingList].sort((a, b) =>
             String(a.Name ?? '').localeCompare(String(b.Name ?? ''))
           );
         }
         const existingMatch = Array.isArray(existingList)
           ? existingList.find(
-              p => p.Name?.toLowerCase() === propName.toLowerCase()
+              p => p.Name?.toLowerCase() === varName.toLowerCase()
             )
           : undefined;
         if (existingMatch) {
           this.inlineCreateSubmitting = false;
-          this.inlineCreateFeedback = `Variable \${${existingMatch.Name ?? propName}} already exists. Pick it from the parameter dropdown instead.`;
+          this.inlineCreateFeedback = `Variable \${${existingMatch.Name ?? varName}} already exists. Pick it from the parameter dropdown instead.`;
           return;
         }
         propertiesApi
-          .propertiesPost({ propertyApiModel: [newProp] })
+          .propertiesPost({ propertyApiModel: [newVar] })
           .subscribe({
             next: responses => {
               if (responses?.[0]?.Status === 'success') {
                 const returnedItem = responses[0]?.Item as
                   PropertyApiModel | undefined;
-                const persistedProp: PropertyApiModel =
+                const persistedVar: PropertyApiModel =
                   returnedItem &&
                   typeof returnedItem === 'object' &&
                   returnedItem.Name
                     ? returnedItem
-                    : newProp;
-                this.availableProperties = [
-                  ...this.availableProperties.filter(
-                    p => p.Name?.toLowerCase() !== propName.toLowerCase()
+                    : newVar;
+                this.availableVariables = [
+                  ...this.availableVariables.filter(
+                    p => p.Name?.toLowerCase() !== varName.toLowerCase()
                   ),
-                  persistedProp
+                  persistedVar
                 ].sort((a, b) =>
                   String(a.Name ?? '').localeCompare(String(b.Name ?? ''))
                 );
@@ -1327,15 +1327,15 @@ export class DeploymentDefinitionEditor extends LitElement {
                   returnedItem &&
                   typeof returnedItem === 'object' &&
                   typeof returnedItem.Secure === 'boolean' &&
-                  Boolean(returnedItem.Secure) !== Boolean(newProp.Secure)
+                  Boolean(returnedItem.Secure) !== Boolean(newVar.Secure)
                 ) {
                   this.inlineCreateSubmitting = false;
-                  this.inlineCreateFeedback = `Variable \${${persistedProp.Name ?? propName}} already exists as ${
+                  this.inlineCreateFeedback = `Variable \${${persistedVar.Name ?? varName}} already exists as ${
                     returnedItem.Secure ? 'secure' : 'non-secure'
                   }. Pick it from the parameter dropdown instead.`;
                   return;
                 }
-                this.inlineCreatedProperty = persistedProp;
+                this.inlineCreatedVariable = persistedVar;
                 if (seedVal) {
                   saveInitialSeedValue();
                 } else {
@@ -1387,7 +1387,7 @@ export class DeploymentDefinitionEditor extends LitElement {
       Boolean(paramKey) &&
       this.openPickerParamKey === paramKey;
     const filterLower = this.pickerFilterText.trim().toLowerCase();
-    const filteredProps = this.availableProperties
+    const filteredVars = this.availableVariables
       .filter(p =>
         !filterLower ? true : (p.Name ?? '').toLowerCase().includes(filterLower)
       )
@@ -1438,8 +1438,8 @@ export class DeploymentDefinitionEditor extends LitElement {
                 }}
               ></vaadin-text-field>
               <div class="param-picker-list">
-                ${filteredProps.map(
-                  prop =>
+                ${filteredVars.map(
+                  variable =>
                     html`<button
                       type="button"
                       class="param-picker-item"
@@ -1448,15 +1448,15 @@ export class DeploymentDefinitionEditor extends LitElement {
                           baseScriptPath,
                           currentArgs,
                           paramKey,
-                          prop.Name ?? '',
+                          variable.Name ?? '',
                           isJsonPath
                         );
                         this.openPickerParamKey = '';
                       }}
                     >
-                      <span>\${${prop.Name}}</span>
+                      <span>\${${variable.Name}}</span>
                       <span style="opacity:0.7"
-                        >${prop.Secure ? 'Secure' : 'Variable'}</span
+                        >${variable.Secure ? 'Secure' : 'Variable'}</span
                       >
                     </button>`
                 )}
@@ -1497,7 +1497,7 @@ export class DeploymentDefinitionEditor extends LitElement {
   ) {
     const preview = evaluateParameterPreview(
       rawVal,
-      this.previewTracesByProperty
+      this.previewTracesByVariable
     );
     if (!preview) {
       return html`<span class="param-preview-placeholder"
@@ -1589,7 +1589,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     const isEditingRawJsonTextarea =
       this.shadowRoot?.activeElement?.tagName === 'VAADIN-TEXT-AREA';
     const helper =
-      'Existing paths and JSON argument definitions are preserved. Use secure property references for secrets.';
+      'Existing paths and JSON argument definitions are preserved. Use secure variable references for secrets.';
     if (!parsedPath.isJsonPath && !isEditingRawJsonTextarea) {
       return this.text('Script path or JSON path', 'ScriptPath', helper);
     }
@@ -1650,7 +1650,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     this.componentSelectionGeneration++;
     this.inlineCreateGeneration++;
     this.inlineCreateSubmitting = false;
-    this.inlineCreatedProperty = undefined;
+    this.inlineCreatedVariable = undefined;
     this.activeParameterKey = '';
     this.openPickerParamKey = '';
     this.pickerFilterText = '';
@@ -1877,44 +1877,44 @@ export class DeploymentDefinitionEditor extends LitElement {
                           aria-label="Create variable inline"
                         >
                           <vaadin-text-field
-                            id="inlineNewPropertyName"
+                            id="inlineNewVariableName"
                             label="New variable name (for ${this.inlineCreateParamKey})"
                             placeholder="e.g. STP_DAS_Paper_DestinationPath"
                             theme="small"
-                            .value=${live(this.inlineNewPropertyName)}
+                            .value=${live(this.inlineNewVariableName)}
                             @input=${(e: Event) => {
-                              this.inlineNewPropertyName = (
+                              this.inlineNewVariableName = (
                                 e.currentTarget as HTMLInputElement
                               ).value;
                             }}
                           ></vaadin-text-field>
                           ${
-                            this.inlineNewPropertySecure
+                            this.inlineNewVariableSecure
                               ? html`<vaadin-password-field
-                                  id="inlineNewPropertyValue"
+                                  id="inlineNewVariableValue"
                                   label="Initial secret value (${
                                     this.previewEnvironmentName || 'default'
                                   })"
                                   placeholder="Optional initial secret value..."
                                   theme="small"
                                   .value=${live(
-                                    this.inlineNewPropertyDefaultValue
+                                    this.inlineNewVariableDefaultValue
                                   )}
                                   @input=${(e: Event) => {
-                                    this.inlineNewPropertyDefaultValue = (
+                                    this.inlineNewVariableDefaultValue = (
                                       e.currentTarget as HTMLInputElement
                                     ).value;
                                   }}
                                 ></vaadin-password-field>`
                               : html`<vaadin-text-field
-                                  id="inlineNewPropertyValue"
+                                  id="inlineNewVariableValue"
                                   label="Initial value (${
                                     this.previewEnvironmentName || 'default'
                                   })"
                                   placeholder="Optional initial value (use $Variable$ or $$)..."
                                   theme="small"
                                   .value=${live(
-                                    this.inlineNewPropertyDefaultValue
+                                    this.inlineNewVariableDefaultValue
                                   )}
                                   @blur=${(e: Event) => {
                                     const target =
@@ -1935,7 +1935,7 @@ export class DeploymentDefinitionEditor extends LitElement {
                                         value: string;
                                         inputElement?: HTMLInputElement;
                                       };
-                                    this.inlineNewPropertyDefaultValue =
+                                    this.inlineNewVariableDefaultValue =
                                       target.value;
                                     const caret =
                                       target.inputElement?.selectionStart ??
@@ -1990,11 +1990,11 @@ export class DeploymentDefinitionEditor extends LitElement {
                           }
                           ${this.renderInlineValueDollarHint()}
                           <vaadin-checkbox
-                            id="inlineNewPropertySecure"
+                            id="inlineNewVariableSecure"
                             label="Secure"
-                            .checked=${this.inlineNewPropertySecure}
+                            .checked=${this.inlineNewVariableSecure}
                             @change=${(e: Event) => {
-                              this.inlineNewPropertySecure = (
+                              this.inlineNewVariableSecure = (
                                 e.currentTarget as HTMLInputElement
                               ).checked;
                             }}
@@ -2014,7 +2014,7 @@ export class DeploymentDefinitionEditor extends LitElement {
                               @click=${() => {
                                 this.inlineCreateGeneration++;
                                 this.inlineCreateSubmitting = false;
-                                this.inlineCreatedProperty = undefined;
+                                this.inlineCreatedVariable = undefined;
                                 this.inlineCreateParamKey = '';
                               }}
                               >Cancel</vaadin-button
@@ -2796,15 +2796,17 @@ export class DeploymentDefinitionEditor extends LitElement {
                     }
                   </div>
                   ${
-                    template?.requiredEnvironmentProperties?.length
+                    template?.requiredEnvironmentVariables?.length
                       ? html`<div
                           class="env-prop-pills"
-                          title="Environment properties consumed by this script"
+                          title="Environment variables consumed by this script"
                         >
-                          <span>Env properties:</span>
-                          ${template.requiredEnvironmentProperties.map(
-                            prop =>
-                              html`<code class="env-prop-pill">${prop}</code>`
+                          <span>Env variables:</span>
+                          ${template.requiredEnvironmentVariables.map(
+                            variable =>
+                              html`<code class="env-prop-pill"
+                                >${variable}</code
+                              >`
                           )}
                         </div>`
                       : nothing
@@ -3013,7 +3015,7 @@ export class DeploymentDefinitionEditor extends LitElement {
                     ? this.text(
                         'Shared folder path',
                         'ScriptPath',
-                        'Existing paths and JSON argument definitions are preserved. Use secure property references for secrets.'
+                        'Existing paths and JSON argument definitions are preserved. Use secure variable references for secrets.'
                       )
                     : this.renderScriptPathField(component)
                 }

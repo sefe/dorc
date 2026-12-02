@@ -12,21 +12,21 @@ import { classMap } from 'lit/directives/class-map.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import type { PropertyResolutionTraceApiModel } from '../apis/dorc-api';
 import {
-  defaultPropertyResolutionClientCache,
-  PropertyResolutionClientCache,
-  PropertyResolutionContext
-} from '../variable-resolution/property-resolution-client-cache';
+  defaultVariableResolutionClientCache,
+  VariableResolutionClientCache,
+  VariableResolutionContext
+} from '../variable-resolution/variable-resolution-client-cache';
 import {
   lookupTrace,
   presentTrace
 } from '../variable-resolution/resolution-presentation';
 import {
-  extractReferencedPropertyNames,
-  ParsedPropertyToken,
-  parsePropertyTokens,
-  PropertyTokenSyntaxProfile,
+  extractReferencedVariableNames,
+  ParsedVariableToken,
+  parseVariableTokens,
+  VariableTokenSyntaxProfile,
   resolveTokenSyntaxProfile
-} from '../variable-resolution/property-token-parser';
+} from '../variable-resolution/variable-token-parser';
 
 import '@vaadin/icon';
 import '../icons/dorc-icons.js';
@@ -89,13 +89,13 @@ function isPrimitiveOrNode(obj: unknown): boolean {
 export function evaluateStringWithTraces(
   raw: string,
   traces: Map<string, PropertyResolutionTraceApiModel>,
-  profile: PropertyTokenSyntaxProfile = 'standard'
+  profile: VariableTokenSyntaxProfile = 'standard'
 ): {
   status: 'resolved' | 'unresolved' | 'literal';
   resolvedValue: unknown;
   resolvedDisplayString: string;
 } {
-  const tokens = parsePropertyTokens(raw, profile);
+  const tokens = parseVariableTokens(raw, profile);
   if (tokens.some(t => t.kind === 'expression-prefix')) {
     return {
       status: 'unresolved',
@@ -105,12 +105,12 @@ export function evaluateStringWithTraces(
   }
 
   const propTokens = tokens.filter(
-    (t): t is Extract<ParsedPropertyToken, { kind: 'property' }> =>
-      t.kind === 'property'
+    (t): t is Extract<ParsedVariableToken, { kind: 'variable' }> =>
+      t.kind === 'variable'
   );
 
-  // If an unclosed $ coexists with $Property$ tokens, the backend PropertyEvaluator
-  // leaves the entire string unexpanded; only mark unresolved when property tokens are blocked.
+  // If an unclosed $ coexists with $Variable$ tokens, the backend PropertyEvaluator
+  // leaves the entire string unexpanded; only mark unresolved when variable tokens are blocked.
   if (tokens.some(t => t.kind === 'unclosed-token')) {
     if (propTokens.length > 0) {
       return {
@@ -138,7 +138,7 @@ export function evaluateStringWithTraces(
   }
 
   for (const pt of propTokens) {
-    const trace = lookupTrace(traces, pt.propertyName);
+    const trace = lookupTrace(traces, pt.variableName);
     if (!trace) {
       return {
         status: 'unresolved',
@@ -168,8 +168,8 @@ export function evaluateStringWithTraces(
     }
   }
 
-  if (tokens.length === 1 && tokens[0].kind === 'property') {
-    const singleTrace = lookupTrace(traces, tokens[0].propertyName)!;
+  if (tokens.length === 1 && tokens[0].kind === 'variable') {
+    const singleTrace = lookupTrace(traces, tokens[0].variableName)!;
     if (singleTrace.IsSecure || singleTrace.Diagnostic === 'Masked') {
       return {
         status: 'resolved',
@@ -189,8 +189,8 @@ export function evaluateStringWithTraces(
 
   let out = '';
   for (const token of tokens) {
-    if (token.kind === 'property') {
-      const trace = lookupTrace(traces, token.propertyName)!;
+    if (token.kind === 'variable') {
+      const trace = lookupTrace(traces, token.variableName)!;
       if (trace.IsSecure || trace.Diagnostic === 'Masked') {
         out += '•••••••• (Secure)';
         continue;
@@ -991,7 +991,7 @@ export class HegsJsonViewer extends LitElement {
   data?: unknown;
 
   @property({ type: Object })
-  resolutionContext?: PropertyResolutionContext;
+  resolutionContext?: VariableResolutionContext;
 
   @property({ type: String, attribute: 'display-mode' })
   displayMode: JsonViewerDisplayMode = 'inline';
@@ -1003,8 +1003,8 @@ export class HegsJsonViewer extends LitElement {
   compareEnvironmentOptions: string[] = [];
 
   @property({ attribute: false })
-  resolutionCache: PropertyResolutionClientCache =
-    defaultPropertyResolutionClientCache;
+  resolutionCache: VariableResolutionClientCache =
+    defaultVariableResolutionClientCache;
 
   @state() private state: JsonViewerState = {
     expanded: {},
@@ -1020,7 +1020,7 @@ export class HegsJsonViewer extends LitElement {
 
   @state() private referencedNames: string[] = [];
 
-  @state() private activeInspectedProperty: string | null = null;
+  @state() private activeInspectedVariable: string | null = null;
 
   @state() private activeInspectedRawToken: string | null = null;
 
@@ -1056,7 +1056,7 @@ export class HegsJsonViewer extends LitElement {
       changedProps.has('resolutionContext') ||
       changedProps.has('resolutionCache')
     ) {
-      this.refreshPropertyTraces();
+      this.refreshVariableTraces();
     } else if (
       changedProps.has('compareEnvironmentName') ||
       changedProps.has('compareEnvironmentOptions')
@@ -1085,14 +1085,14 @@ export class HegsJsonViewer extends LitElement {
     return trimmed;
   }
 
-  private async refreshPropertyTraces(): Promise<void> {
-    const names = extractReferencedPropertyNames(
+  private async refreshVariableTraces(): Promise<void> {
+    const names = extractReferencedVariableNames(
       this.data,
       this.resolutionContext?.locationKind
     );
     this.referencedNames = names;
     this.traces = new Map();
-    this.activeInspectedProperty = null;
+    this.activeInspectedVariable = null;
     const gen = ++this.fetchGeneration;
     this.refreshCompareTraces();
 
@@ -1101,7 +1101,7 @@ export class HegsJsonViewer extends LitElement {
     }
 
     try {
-      const resolvedMap = await this.resolutionCache.resolveProperties(
+      const resolvedMap = await this.resolutionCache.resolveVariables(
         this.resolutionContext,
         names
       );
@@ -1125,7 +1125,7 @@ export class HegsJsonViewer extends LitElement {
     }
 
     try {
-      const resolvedCompare = await this.resolutionCache.resolveProperties(
+      const resolvedCompare = await this.resolutionCache.resolveVariables(
         {
           ...this.resolutionContext,
           environmentName: compareEnv
@@ -1171,13 +1171,13 @@ export class HegsJsonViewer extends LitElement {
   };
 
   private handleInspectToken =
-    (propertyName: string, rawToken?: string) => (e: Event) => {
+    (variableName: string, rawToken?: string) => (e: Event) => {
       e.stopPropagation();
-      if (this.activeInspectedProperty === propertyName) {
-        this.activeInspectedProperty = null;
+      if (this.activeInspectedVariable === variableName) {
+        this.activeInspectedVariable = null;
         this.activeInspectedRawToken = null;
       } else {
-        this.activeInspectedProperty = propertyName;
+        this.activeInspectedVariable = variableName;
         this.activeInspectedRawToken = rawToken ?? null;
       }
     };
@@ -1235,12 +1235,18 @@ export class HegsJsonViewer extends LitElement {
   }
 
   renderObject(node: Record<string, unknown>, path: string): TemplateResult {
+    const isScriptArgumentObject =
+      (this.resolutionContext?.locationKind === 'script-arguments' ||
+        this.resolutionContext?.locationKind === 'deployment-definition') &&
+      /^(?:genericarguments|arguments)\.\d+$/i.test(path);
+
     return html`
       <ul part="object">
-        ${Object.keys(node).map(key => {
+        ${Object.keys(node).map((key, keyIndex) => {
           const nodeData = node[key];
           const nodePath = path ? `${path}.${key}` : key;
           const isPrimitive = isPrimitiveOrNode(nodeData);
+          const forceLiteralValue = isScriptArgumentObject && keyIndex > 0;
 
           return html`
             <li
@@ -1281,7 +1287,7 @@ export class HegsJsonViewer extends LitElement {
                     : nothing
                 }${key}:
               </span>
-              ${this.renderNode(nodeData, nodePath)}
+              ${this.renderNode(nodeData, nodePath, forceLiteralValue)}
             </li>
           `;
         })}
@@ -1289,13 +1295,13 @@ export class HegsJsonViewer extends LitElement {
     `;
   }
 
-  renderNode(node: unknown, path = '') {
+  renderNode(node: unknown, path = '', forceLiteral = false) {
     const isPrimitive = isPrimitiveOrNode(node);
     const isExpanded = !path || this.state.expanded[path] || isPrimitive;
 
     if (isExpanded) {
       return isPrimitive
-        ? this.renderPrimitive(node, path)
+        ? this.renderPrimitive(node, path, forceLiteral)
         : this.renderObject(node as Record<string, unknown>, path);
     } else {
       return this.renderNodePreview(
@@ -1310,15 +1316,18 @@ export class HegsJsonViewer extends LitElement {
     `;
   }
 
-  private renderContextualString(raw: string, path: string): TemplateResult {
-    const profile = resolveTokenSyntaxProfile(
-      this.resolutionContext?.locationKind,
-      path
-    );
-    const tokens = parsePropertyTokens(raw, profile);
+  private renderContextualString(
+    raw: string,
+    path: string,
+    forceLiteral = false
+  ): TemplateResult {
+    const profile = forceLiteral
+      ? 'literal'
+      : resolveTokenSyntaxProfile(this.resolutionContext?.locationKind, path);
+    const tokens = parseVariableTokens(raw, profile);
     const hasSpecial = tokens.some(
       t =>
-        t.kind === 'property' ||
+        t.kind === 'variable' ||
         t.kind === 'escaped-dollar' ||
         t.kind === 'expression-prefix' ||
         t.kind === 'unclosed-token'
@@ -1333,9 +1342,9 @@ export class HegsJsonViewer extends LitElement {
       >`;
     }
 
-    const hasBlockedPropertyTokens =
+    const hasBlockedVariableTokens =
       tokens.some(t => t.kind === 'unclosed-token') &&
-      tokens.some(t => t.kind === 'property');
+      tokens.some(t => t.kind === 'variable');
 
     if (this.displayMode === 'raw') {
       return html`<span
@@ -1343,7 +1352,7 @@ export class HegsJsonViewer extends LitElement {
         tabindex="0"
         class="string"
         >"${tokens.map(token =>
-          this.renderTokenSegment(token, hasBlockedPropertyTokens)
+          this.renderTokenSegment(token, hasBlockedVariableTokens)
         )}"</span
       >`;
     }
@@ -1365,7 +1374,7 @@ export class HegsJsonViewer extends LitElement {
         tabindex="0"
         class="string"
         >"${tokens.map(token =>
-          this.renderTokenSegment(token, hasBlockedPropertyTokens)
+          this.renderTokenSegment(token, hasBlockedVariableTokens)
         )}"</span
       >`;
     }
@@ -1373,16 +1382,16 @@ export class HegsJsonViewer extends LitElement {
     // 'inline' mode: show tokenized raw value + resolved preview when resolved
     const compareEnv = this.getActiveCompareEnvironment();
     const propTokens = tokens.filter(
-      (t): t is Extract<ParsedPropertyToken, { kind: 'property' }> =>
-        t.kind === 'property'
+      (t): t is Extract<ParsedVariableToken, { kind: 'variable' }> =>
+        t.kind === 'variable'
     );
     const hasCompareDiff =
       Boolean(compareEnv) &&
       this.compareTraces.size > 0 &&
       propTokens.some(pt =>
         tracesDifferAcrossEnvironments(
-          lookupTrace(this.traces, pt.propertyName),
-          lookupTrace(this.compareTraces, pt.propertyName)
+          lookupTrace(this.traces, pt.variableName),
+          lookupTrace(this.compareTraces, pt.variableName)
         )
       );
     const compareEvaluated = hasCompareDiff
@@ -1394,7 +1403,7 @@ export class HegsJsonViewer extends LitElement {
       tabindex="0"
       class="string"
       >"${tokens.map(token =>
-        this.renderTokenSegment(token, hasBlockedPropertyTokens)
+        this.renderTokenSegment(token, hasBlockedVariableTokens)
       )}"${
         evaluated.status === 'resolved'
           ? html`<span class="inline-resolved-arrow">→</span
@@ -1421,19 +1430,19 @@ export class HegsJsonViewer extends LitElement {
   }
 
   private renderTokenSegment(
-    token: ParsedPropertyToken,
-    hasBlockedPropertyTokens = false
+    token: ParsedVariableToken,
+    hasBlockedVariableTokens = false
   ): TemplateResult {
-    if (token.kind === 'property') {
-      const trace = lookupTrace(this.traces, token.propertyName);
+    if (token.kind === 'variable') {
+      const trace = lookupTrace(this.traces, token.variableName);
       const badge = getTokenBadgeAppearance(trace);
       return html`<button
         type="button"
-        part="property-token"
+        part="variable-token"
         class="token-chip ${badge.cssClass}"
-        data-property-name="${token.propertyName}"
+        data-variable-name="${token.variableName}"
         title="${badge.badgeLabel}"
-        @click="${this.handleInspectToken(token.propertyName, token.rawText)}"
+        @click="${this.handleInspectToken(token.variableName, token.rawText)}"
       >
         ${escapeJsonStringSegment(token.rawText)}
       </button>`;
@@ -1461,10 +1470,10 @@ export class HegsJsonViewer extends LitElement {
       return html`<span
         part="unclosed-token"
         class="token-chip ${
-          hasBlockedPropertyTokens ? 'token-error' : 'token-default'
+          hasBlockedVariableTokens ? 'token-error' : 'token-default'
         }"
         title="${
-          hasBlockedPropertyTokens
+          hasBlockedVariableTokens
             ? 'Unescaped $ prevents $Variable$ expansion — escape as $$'
             : 'Literal $ (kept as-is unless combined with $Variable$ tokens)'
         }"
@@ -1532,7 +1541,7 @@ export class HegsJsonViewer extends LitElement {
           }
           <span class="context-counts-text" part="context-counts">
             ${this.referencedNames.length}
-            ${this.referencedNames.length === 1 ? 'property' : 'properties'}
+            ${this.referencedNames.length === 1 ? 'variable' : 'variables'}
             (${resolvedCount}
             resolved${
               missingCount > 0 ? `, ${missingCount} missing` : ''
@@ -1579,7 +1588,7 @@ export class HegsJsonViewer extends LitElement {
         <div
           class="mode-switcher"
           role="group"
-          aria-label="Property display mode"
+          aria-label="Variable display mode"
         >
           ${(['raw', 'inline', 'resolved'] as JsonViewerDisplayMode[]).map(
             mode => html`
@@ -1628,11 +1637,11 @@ export class HegsJsonViewer extends LitElement {
   }
 
   private renderInspectorCard(): TemplateResult | typeof nothing {
-    if (!this.activeInspectedProperty) {
+    if (!this.activeInspectedVariable) {
       return nothing;
     }
 
-    const propName = this.activeInspectedProperty;
+    const propName = this.activeInspectedVariable;
     const trace = lookupTrace(this.traces, propName);
     const badge = getTokenBadgeAppearance(trace);
     const presented = presentTrace(trace);
@@ -1719,13 +1728,13 @@ export class HegsJsonViewer extends LitElement {
     `;
   }
 
-  renderPrimitive(node: unknown, path: string) {
+  renderPrimitive(node: unknown, path: string, forceLiteral = false) {
     const highlight = this.state.highlight;
     const nodeType = getType(node);
     const value = isNode(node)
       ? node
       : typeof node === 'string'
-        ? this.renderContextualString(node, path)
+        ? this.renderContextualString(node, path, forceLiteral)
         : html`
             <span
               part="primitive primitive-${nodeType}"

@@ -1,8 +1,8 @@
-export type ParsedPropertyToken =
+export type ParsedVariableToken =
   | { kind: 'static'; value: string; rawText: string }
   | {
-      kind: 'property';
-      propertyName: string;
+      kind: 'variable';
+      variableName: string;
       rawText: string;
       syntax: 'dollar' | 'brace';
     }
@@ -10,7 +10,7 @@ export type ParsedPropertyToken =
   | { kind: 'expression-prefix'; rawText: 'fn:'; expressionBody: string }
   | { kind: 'unclosed-token'; rawText: string };
 
-export type PropertyTokenSyntaxLocationKind =
+export type VariableTokenSyntaxLocationKind =
   | 'deploy-request'
   | 'script-arguments'
   | 'bundle-request'
@@ -18,7 +18,7 @@ export type PropertyTokenSyntaxLocationKind =
   | 'ephemeral-wizard'
   | 'raw-json';
 
-export type PropertyTokenSyntaxProfile = 'standard' | 'brace-only' | 'literal';
+export type VariableTokenSyntaxProfile = 'standard' | 'brace-only' | 'literal';
 
 const BRACE_TOKEN_PATTERN = /^\$\{([A-Za-z0-9_.-]+)\}$/;
 
@@ -64,7 +64,7 @@ export function isAdminShareDollarAt(
   return false;
 }
 
-export function isValidPropertyTokenName(candidate: string): boolean {
+export function isValidVariableTokenName(candidate: string): boolean {
   if (!candidate || candidate.trim().length === 0) {
     return false;
   }
@@ -73,7 +73,6 @@ export function isValidPropertyTokenName(candidate: string): boolean {
     if (
       c === '$' ||
       c === '\\' ||
-      c === '/' ||
       c === '\r' ||
       c === '\n' ||
       c === '{' ||
@@ -85,7 +84,7 @@ export function isValidPropertyTokenName(candidate: string): boolean {
   return true;
 }
 
-function findClosingPropertyTokenDollar(
+export function findClosingVariableTokenDollar(
   value: string,
   startIndex: number
 ): number {
@@ -96,7 +95,6 @@ function findClosingPropertyTokenDollar(
     }
     if (
       c === '\\' ||
-      c === '/' ||
       c === '\r' ||
       c === '\n' ||
       c === '{' ||
@@ -109,9 +107,9 @@ function findClosingPropertyTokenDollar(
 }
 
 export function resolveTokenSyntaxProfile(
-  locationKind?: PropertyTokenSyntaxLocationKind,
+  locationKind?: VariableTokenSyntaxLocationKind,
   jsonPath = ''
-): PropertyTokenSyntaxProfile {
+): VariableTokenSyntaxProfile {
   if (
     locationKind === 'script-arguments' ||
     locationKind === 'deployment-definition'
@@ -130,10 +128,10 @@ export function resolveTokenSyntaxProfile(
   return 'standard';
 }
 
-export function parsePropertyTokens(
+export function parseVariableTokens(
   input: string,
-  profile: PropertyTokenSyntaxProfile = 'standard'
-): ParsedPropertyToken[] {
+  profile: VariableTokenSyntaxProfile = 'standard'
+): ParsedVariableToken[] {
   if (input.length === 0) {
     return [];
   }
@@ -147,8 +145,8 @@ export function parsePropertyTokens(
     if (braceMatch) {
       return [
         {
-          kind: 'property',
-          propertyName: braceMatch[1],
+          kind: 'variable',
+          variableName: braceMatch[1],
           rawText: input,
           syntax: 'brace'
         }
@@ -157,7 +155,7 @@ export function parsePropertyTokens(
     return [{ kind: 'static', value: input, rawText: input }];
   }
 
-  const tokens: ParsedPropertyToken[] = [];
+  const tokens: ParsedVariableToken[] = [];
   let cursor = 0;
 
   if (input.startsWith('fn:')) {
@@ -198,20 +196,20 @@ export function parsePropertyTokens(
       continue;
     }
 
-    // Standard $PropertyName$ token with valid characters
+    // Standard $VariableName$ token with valid characters
     if (nextIdx < input.length) {
-      const closingIdx = findClosingPropertyTokenDollar(input, nextIdx);
+      const closingIdx = findClosingVariableTokenDollar(input, nextIdx);
       if (closingIdx > nextIdx) {
-        const propName = input.slice(nextIdx, closingIdx);
-        if (isValidPropertyTokenName(propName)) {
+        const varName = input.slice(nextIdx, closingIdx);
+        if (isValidVariableTokenName(varName)) {
           if (cursor > staticStart) {
             const slice = input.slice(staticStart, cursor);
             tokens.push({ kind: 'static', value: slice, rawText: slice });
           }
           const rawToken = input.slice(cursor, closingIdx + 1);
           tokens.push({
-            kind: 'property',
-            propertyName: propName,
+            kind: 'variable',
+            variableName: varName,
             rawText: rawToken,
             syntax: 'dollar'
           });
@@ -239,9 +237,12 @@ export function parsePropertyTokens(
   return tokens;
 }
 
-export function extractReferencedPropertyNames(
+const SCRIPT_ARGUMENTS_ITEM_PATH_PATTERN =
+  /^(?:genericarguments|arguments)\.\d+$/i;
+
+export function extractReferencedVariableNames(
   data: unknown,
-  locationKind?: PropertyTokenSyntaxLocationKind
+  locationKind?: VariableTokenSyntaxLocationKind
 ): string[] {
   const seen = new Set<string>();
   const ordered: string[] = [];
@@ -257,12 +258,16 @@ export function extractReferencedPropertyNames(
     }
   };
 
+  const isScriptArgumentLocation =
+    locationKind === 'script-arguments' ||
+    locationKind === 'deployment-definition';
+
   const visit = (node: unknown, path: string) => {
     if (typeof node === 'string') {
       const profile = resolveTokenSyntaxProfile(locationKind, path);
-      for (const token of parsePropertyTokens(node, profile)) {
-        if (token.kind === 'property') {
-          addName(token.propertyName);
+      for (const token of parseVariableTokens(node, profile)) {
+        if (token.kind === 'variable') {
+          addName(token.variableName);
         }
       }
       return;
@@ -280,14 +285,18 @@ export function extractReferencedPropertyNames(
       if (typeof (node as Node).nodeType === 'number') {
         return;
       }
-      for (const [key, value] of Object.entries(
-        node as Record<string, unknown>
-      )) {
+      const allEntries = Object.entries(node as Record<string, unknown>);
+      const entries =
+        isScriptArgumentLocation &&
+        SCRIPT_ARGUMENTS_ITEM_PATH_PATTERN.test(path)
+          ? allEntries.slice(0, 1)
+          : allEntries;
+      for (const [key, value] of entries) {
         const childPath = path ? `${path}.${key}` : key;
         const keyProfile = resolveTokenSyntaxProfile(locationKind, childPath);
-        for (const token of parsePropertyTokens(key, keyProfile)) {
-          if (token.kind === 'property') {
-            addName(token.propertyName);
+        for (const token of parseVariableTokens(key, keyProfile)) {
+          if (token.kind === 'variable') {
+            addName(token.variableName);
           }
         }
         visit(value, childPath);

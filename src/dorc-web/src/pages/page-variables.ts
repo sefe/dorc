@@ -39,14 +39,14 @@ import {
 } from '../apis/dorc-api';
 import { RefDataEnvironmentsApi } from '../apis/dorc-api';
 import { PageElement } from '../helpers/page-element';
-import { PropertyValueDtoExtended } from '../components/model-extensions/PropertyValueDtoExtended';
+import { VariableValueDtoExtended } from '../components/model-extensions/VariableValueDtoExtended';
 import GlobalCache from '../global-cache';
 import '../icons/dorc-icons.js';
 import { navigate } from '../router/router';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
-import { defaultPropertyResolutionClientCache } from '../variable-resolution/property-resolution-client-cache';
-import { parsePropertyTokens } from '../variable-resolution/property-token-parser';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
+import { parseVariableTokens } from '../variable-resolution/variable-token-parser';
 import {
   applyDollarTokenCompletion,
   buildInsertableDollarTokens,
@@ -70,7 +70,7 @@ export class PageVariables extends PageElement {
   @property({ type: Boolean }) deletingVariable = false;
 
   @property({ type: Array })
-  propertyValueScopeOptions: PropertyValueScopeOptionApiModel[] = [];
+  variableValueScopeOptions: PropertyValueScopeOptionApiModel[] = [];
 
   @property({ type: Boolean }) loadingScopes = true;
 
@@ -78,26 +78,26 @@ export class PageVariables extends PageElement {
 
   @property({ type: Boolean }) addingVariableValue = false;
 
-  @property({ type: Boolean }) loadingProperties = true;
+  @property({ type: Boolean }) loadingVariables = true;
 
-  @property({ type: Boolean }) loadingPropertyValues = false;
+  @property({ type: Boolean }) loadingVariableValues = false;
 
-  @property({ type: Array }) properties: PropertyApiModel[] | undefined;
+  @property({ type: Array }) variables: PropertyApiModel[] | undefined;
 
   @property({ type: Array }) environments: string[] | undefined;
 
   @property({ type: Array }) filteredEnvironments: string[] | undefined;
 
-  @property({ type: Array }) propertyValues:
-    PropertyValueDtoExtended[] | undefined;
+  @property({ type: Array }) variableValues:
+    VariableValueDtoExtended[] | undefined;
 
-  private allPropertyValues: PropertyValueDtoExtended[] | undefined;
+  private allVariableValues: VariableValueDtoExtended[] | undefined;
 
   @state() private _editingValueId: number | undefined;
 
   @state() newArrayItems: string[] = [];
 
-  @state() selectedPropertyIsArray = false;
+  @state() selectedVariableIsArray = false;
 
   private scopeFilterValue = '';
 
@@ -106,7 +106,7 @@ export class PageVariables extends PageElement {
   @property({ type: Number })
   searchId = 0;
 
-  private propertyName = '';
+  private variableName = '';
 
   private newVariableScope = '';
 
@@ -141,7 +141,7 @@ export class PageVariables extends PageElement {
 
   @state() activeTokenCompletionIndex = 0;
 
-  @property({ type: Boolean }) existingPropertySelected = false;
+  @property({ type: Boolean }) existingVariableSelected = false;
 
   @property({ type: Boolean }) newVariableButtonDisabled = true;
 
@@ -707,18 +707,18 @@ export class PageVariables extends PageElement {
                 <div class="variable-selector-row">
                   <vaadin-combo-box
                     class="variable-selector-combo"
-                    id="properties"
-                    @value-changed="${this._propNameValueChanged}"
-                    .items="${this.properties}"
-                    ${comboBoxRenderer(this.propertyNameRenderer, [])}
+                    id="variables"
+                    @value-changed="${this._variableNameValueChanged}"
+                    .items="${this.variables}"
+                    ${comboBoxRenderer(this.variableNameRenderer, [])}
                     label="Existing Variable Name"
                     placeholder="Select Variable Name"
                     clear-button-visible
                     item-label-path="Name"
                     item-value-path="Name"
                     helper-text="${
-                      this.propertyValues
-                        ? `Property contains ${this.propertyValues?.length} value(s)`
+                      this.variableValues
+                        ? `Variable contains ${this.variableValues?.length} value(s)`
                         : 'Select Variable for info'
                     }"
                     ?disabled="${this.deletingVariable}"
@@ -727,32 +727,32 @@ export class PageVariables extends PageElement {
                     <vaadin-checkbox
                       id="is-variable-secure"
                       label="Secure"
-                      ?disabled="${!((this.isPowerUser || this.isAdmin) && this.existingPropertySelected)}"
-                      @click="${this.updatePropertySecure}"
+                      ?disabled="${!((this.isPowerUser || this.isAdmin) && this.existingVariableSelected)}"
+                      @click="${this.updateVariableSecure}"
                     ></vaadin-checkbox>
                     <vaadin-checkbox
                       id="is-variable-array"
                       label="is Array"
-                      .checked="${this.selectedPropertyIsArray}"
+                      .checked="${this.selectedVariableIsArray}"
                       ?disabled="${!(
                         (this.isPowerUser || this.isAdmin) &&
-                        this.existingPropertySelected &&
-                        (this.allPropertyValues?.length ?? 0) === 0
+                        this.existingVariableSelected &&
+                        (this.allVariableValues?.length ?? 0) === 0
                       )}"
-                      @click="${this.updatePropertyArray}"
+                      @click="${this.updateVariableArray}"
                     ></vaadin-checkbox>
                     <vaadin-button
                       theme="tertiary error"
                       ?disabled="${
                         !this.canDeleteSelectedVariable() ||
                         this.deletingVariable ||
-                        !this.existingPropertySelected
+                        !this.existingVariableSelected
                       }"
                       @click="${this.deleteVariable}"
                       >Delete Variable</vaadin-button
                     >
                     ${
-                      this.loadingProperties || this.deletingVariable
+                      this.loadingVariables || this.deletingVariable
                         ? html`<div class="small-loader"></div>`
                         : html``
                     }
@@ -770,7 +770,7 @@ export class PageVariables extends PageElement {
                       id="envScope"
                       @value-changed="${this._newVariableValueScopeChanged}"
                       .items="${this.filteredEnvironments}"
-                      ?disabled="${!this.existingPropertySelected}"
+                      ?disabled="${!this.existingVariableSelected}"
                       clear-button-visible
                       label="Scope"
                       placeholder="Default or environment scope..."
@@ -784,7 +784,7 @@ export class PageVariables extends PageElement {
                       <vaadin-button
                         id="addDefaultScopeBtn"
                         theme="small tertiary"
-                        ?disabled="${!this.existingPropertySelected || this.hasDefaultScopedValue()}"
+                        ?disabled="${!this.existingVariableSelected || this.hasDefaultScopedValue()}"
                         @click="${this.toggleDefaultScopeSelection}"
                       >
                         ${
@@ -796,7 +796,7 @@ export class PageVariables extends PageElement {
                       <vaadin-button
                         id="queueCurrentScopeBtn"
                         theme="small tertiary"
-                        ?disabled="${!this.existingPropertySelected || !this.newVariableScope}"
+                        ?disabled="${!this.existingVariableSelected || !this.newVariableScope}"
                         @click="${this.queueCurrentEnvironmentScope}"
                       >
                         + Queue selected scope
@@ -827,19 +827,19 @@ export class PageVariables extends PageElement {
                     <div class="value-resolver-stack">
                       <vaadin-text-field
                         id="newVariableValue"
-                        ?disabled="${!this.existingPropertySelected}"
+                        ?disabled="${!this.existingVariableSelected}"
                         clear-button-visible
-                        label="${this.selectedPropertyIsArray ? 'Array Item / Value' : 'Value'}"
+                        label="${this.selectedVariableIsArray ? 'Array Item / Value' : 'Value'}"
                         placeholder="Variable value (type $ or Ctrl+Space for tokens)..."
                         helper-text="${
-                          this.selectedPropertyIsArray
+                          this.selectedVariableIsArray
                             ? 'Add items one by one with \'+ Add Item\' or enter a JSON array ["a","b"]'
                             : 'Use $VariableName$ for references; $$ escapes a literal $'
                         }"
                         @keydown="${(e: KeyboardEvent) => {
                           if (
                             e.key === 'Enter' &&
-                            this.selectedPropertyIsArray &&
+                            this.selectedVariableIsArray &&
                             !this.tokenPopoverOpen
                           ) {
                             e.preventDefault();
@@ -886,7 +886,7 @@ export class PageVariables extends PageElement {
                           class="token-explorer-suffix-btn"
                           title="Explore $ tokens (or type $ / Ctrl+Space)"
                           aria-label="Explore $ tokens (or type $ / Ctrl+Space)"
-                          ?disabled="${!this.existingPropertySelected}"
+                          ?disabled="${!this.existingVariableSelected}"
                           @mousedown="${(e: MouseEvent) => e.preventDefault()}"
                           @click="${(e: MouseEvent) => {
                             e.stopPropagation();
@@ -902,10 +902,10 @@ export class PageVariables extends PageElement {
                   </div>
                   <div class="add-value-action-col">
                     ${
-                      this.selectedPropertyIsArray
+                      this.selectedVariableIsArray
                         ? html`<vaadin-button
                             id="add-array-item-btn"
-                            ?disabled="${!this.existingPropertySelected}"
+                            ?disabled="${!this.existingVariableSelected}"
                             @click="${this._addArrayItemClick}"
                             >+ Add Item</vaadin-button
                           >`
@@ -915,7 +915,7 @@ export class PageVariables extends PageElement {
                       id="add-variable-value-btn"
                       theme="primary"
                       ?disabled="${
-                        !this.existingPropertySelected ||
+                        !this.existingVariableSelected ||
                         this.addingVariableValue
                       }"
                       @click="${this._addVariableValueClick}"
@@ -929,7 +929,7 @@ export class PageVariables extends PageElement {
                   </div>
                 </div>
                 ${
-                  this.selectedPropertyIsArray
+                  this.selectedVariableIsArray
                     ? html`<div
                         id="new-array-items-list"
                         class="array-builder-bar"
@@ -979,20 +979,20 @@ export class PageVariables extends PageElement {
                 }
               </vaadin-details>
               ${
-                this.loadingPropertyValues
+                this.loadingVariableValues
                   ? html`<div
                       style="vertical-align: center"
                       class="small-loader"
                     ></div>`
                   : html`<vaadin-grid
                       id="grid"
-                      .items="${this.propertyValues}"
+                      .items="${this.variableValues}"
                       column-reordering-allowed
                       multi-sort
                       theme="compact row-stripes no-row-borders no-border"
                       all-rows-visible
                       ?disabled="${
-                        this.deletingVariable || !this.existingPropertySelected
+                        this.deletingVariable || !this.existingVariableSelected
                       }"
                       .cellPartNameGenerator="${this.cellPartNameGenerator}"
                     >
@@ -1089,7 +1089,7 @@ export class PageVariables extends PageElement {
       this.userRoles.find(p => p === 'PowerUser') !== undefined;
   }
 
-  cellPartNameGenerator: GridCellPartNameGenerator<PropertyValueDtoExtended> = (
+  cellPartNameGenerator: GridCellPartNameGenerator<VariableValueDtoExtended> = (
     _column,
     model
   ) => {
@@ -1103,7 +1103,7 @@ export class PageVariables extends PageElement {
     return parts;
   };
 
-  scopeValueRenderer(item: PropertyValueDtoExtended) {
+  scopeValueRenderer(item: VariableValueDtoExtended) {
     const scope = item.PropertyValueFilter;
     const isDefault = !scope;
     return html`<span
@@ -1153,11 +1153,11 @@ export class PageVariables extends PageElement {
     `;
   };
 
-  private propertyNameRenderer = (property: PropertyApiModel) =>
-    html`<div title="${property.Name}">
-      ${property.Name}
+  private variableNameRenderer = (variable: PropertyApiModel) =>
+    html`<div title="${variable.Name}">
+      ${variable.Name}
       ${
-        property.IsArray
+        variable.IsArray
           ? html`<span class="array-badge">[Array]</span>`
           : html``
       }
@@ -1167,9 +1167,7 @@ export class PageVariables extends PageElement {
     const textField = this.shadowRoot?.querySelector(
       '#newVariable'
     ) as unknown as TextField;
-    const found = this.properties?.find(
-      value => value.Name === textField.value
-    );
+    const found = this.variables?.find(value => value.Name === textField.value);
     if (found) {
       this.newVariableButtonDisabled = true;
       return;
@@ -1193,23 +1191,23 @@ export class PageVariables extends PageElement {
     if (this.isAdmin) return true;
     return (
       this.isPowerUser &&
-      !this.loadingPropertyValues &&
-      this.allPropertyValues !== undefined &&
-      this.allPropertyValues.length === 0
+      !this.loadingVariableValues &&
+      this.allVariableValues !== undefined &&
+      this.allVariableValues.length === 0
     );
   }
 
   async deleteVariable() {
-    const existingProps = this.shadowRoot?.querySelector(
-      '#properties'
+    const existingVars = this.shadowRoot?.querySelector(
+      '#variables'
     ) as unknown as ComboBox;
-    const selected = existingProps.selectedItem as PropertyApiModel;
+    const selected = existingVars.selectedItem as PropertyApiModel;
 
     const answer = await confirmPrompt(
-      `Are you sure you want to delete the variable ${selected.Name} and all of its ${this.propertyValues?.length} value(s)?`
+      `Are you sure you want to delete the variable ${selected.Name} and all of its ${this.variableValues?.length} value(s)?`
     );
 
-    if (existingProps && answer) {
+    if (existingVars && answer) {
       this.deletingVariable = true;
       const api = new PropertiesApi(dorcApiConfiguration);
       api
@@ -1220,7 +1218,7 @@ export class PageVariables extends PageElement {
           next: (data: Response[]) => {
             if (data.every(r => r.Status === 'success')) {
               this.getAllVariableNames();
-              existingProps.selectedItem = undefined;
+              existingVars.selectedItem = undefined;
 
               const msg = `Variable with name: ${selected.Name} deleted`;
               Notification.show(msg, {
@@ -1230,7 +1228,7 @@ export class PageVariables extends PageElement {
             } else if (data.some(r => r.Status === 'success')) {
               this.errorAlert(data);
               this.getAllVariableNames();
-              existingProps.selectedItem = undefined;
+              existingVars.selectedItem = undefined;
 
               const msg = `Variable with name: ${selected.Name} removed with errors`;
               const notification = new WarningNotification();
@@ -1269,17 +1267,17 @@ export class PageVariables extends PageElement {
     api.propertiesPost({ propertyApiModel: [prop] }).subscribe({
       next: (data: Response[]) => {
         if (data[0].Status === 'success') {
-          this.allPropertyValues = [];
-          this.propertyValues = [];
+          this.allVariableValues = [];
+          this.variableValues = [];
           this.newArrayItems = [];
           this.newVariableScope = '';
-          this.propertyValueScopeOptions = [];
+          this.variableValueScopeOptions = [];
           this.radioValue = 'existing';
 
           const newProp = data[0].Item as PropertyApiModel;
-          this.properties?.push(newProp);
-          this.properties = JSON.parse(
-            JSON.stringify(this.properties?.sort(this.sortProperties))
+          this.variables?.push(newProp);
+          this.variables = JSON.parse(
+            JSON.stringify(this.variables?.sort(this.sortVariables))
           );
 
           this.creatingVariable = false;
@@ -1306,7 +1304,7 @@ export class PageVariables extends PageElement {
       this.variableValueDeleted as EventListener
     );
     this.addEventListener('variable-value-updated', (() => {
-      defaultPropertyResolutionClientCache.clear();
+      defaultVariableResolutionClientCache.clear();
       this._editingValueId = undefined;
       void this.refreshDraftValuePreview();
     }) as EventListener);
@@ -1348,27 +1346,27 @@ export class PageVariables extends PageElement {
     const api = new PropertiesApi(dorcApiConfiguration);
     api.propertiesGet().subscribe({
       next: (data: PropertyApiModel[]) => {
-        this.properties = data.sort(this.sortProperties);
-        this.loadingProperties = false;
+        this.variables = data.sort(this.sortVariables);
+        this.loadingVariables = false;
       },
       error: (err: any) => {
-        this.loadingProperties = false;
+        this.loadingVariables = false;
         console.error(err);
       },
-      complete: () => console.log('done loading properties')
+      complete: () => console.log('done loading variables')
     });
   }
 
-  sortProperties(a: PropertyApiModel, b: PropertyApiModel): number {
+  sortVariables(a: PropertyApiModel, b: PropertyApiModel): number {
     if (String(a.Name) > String(b.Name)) return 1;
     return -1;
   }
 
-  _propNameValueChanged(data: CustomEvent) {
+  _variableNameValueChanged(data: CustomEvent) {
     if (data) {
       const combo = data.target as ComboBox;
-      this.propertyName = combo.value;
-      combo.title = this.propertyName;
+      this.variableName = combo.value;
+      combo.title = this.variableName;
 
       // Column filter text fields are recreated for the new grid instance and
       // appear empty, but the stale filter values would otherwise still be
@@ -1379,18 +1377,18 @@ export class PageVariables extends PageElement {
       if (this.newVariableName !== '') {
         const targetVariableName = this.newVariableName;
         this.newVariableName = '';
-        const newfoundProp = this.properties?.find(
+        const newfoundVar = this.variables?.find(
           value => value.Name === targetVariableName
         );
-        if (newfoundProp) {
-          combo.selectedItem = newfoundProp;
+        if (newfoundVar) {
+          combo.selectedItem = newfoundVar;
           combo.title = combo.value;
           return;
         }
       }
 
-      const existingProperty = this.properties?.find(
-        value => value.Name === this.propertyName
+      const existingVariable = this.variables?.find(
+        value => value.Name === this.variableName
       );
 
       const checkboxSecure = this.shadowRoot?.querySelector(
@@ -1401,33 +1399,33 @@ export class PageVariables extends PageElement {
       ) as unknown as Checkbox;
 
       this.newArrayItems = [];
-      this.allPropertyValues = [];
-      this.propertyValues = [];
+      this.allVariableValues = [];
+      this.variableValues = [];
       this.clearNewVariableValueInput();
 
-      if (existingProperty) {
-        this.existingPropertySelected = true;
+      if (existingVariable) {
+        this.existingVariableSelected = true;
         this.selectedVariableScopes = [];
         this.addingVariableValue = false;
         this.addValueGeneration++;
-        this.selectedPropertyIsArray = existingProperty?.IsArray ?? false;
+        this.selectedVariableIsArray = existingVariable?.IsArray ?? false;
         if (checkboxSecure)
-          checkboxSecure.checked = existingProperty?.Secure ?? false;
-        if (checkboxArray) checkboxArray.checked = this.selectedPropertyIsArray;
+          checkboxSecure.checked = existingVariable?.Secure ?? false;
+        if (checkboxArray) checkboxArray.checked = this.selectedVariableIsArray;
         this.loadVariableValues();
         this.loadScopeOptions(this.newVariableScope);
       } else {
         this.variableValuesGeneration++;
-        this.loadingPropertyValues = false;
+        this.loadingVariableValues = false;
         this.addingVariableValue = false;
         this.addValueGeneration++;
-        this.existingPropertySelected = false;
+        this.existingVariableSelected = false;
         this.selectedVariableScopes = [];
-        this.selectedPropertyIsArray = false;
+        this.selectedVariableIsArray = false;
         if (checkboxSecure) checkboxSecure.checked = false;
         if (checkboxArray) checkboxArray.checked = false;
-        this.propertyValues = [];
-        this.allPropertyValues = [];
+        this.variableValues = [];
+        this.allVariableValues = [];
       }
     }
   }
@@ -1441,28 +1439,28 @@ export class PageVariables extends PageElement {
     }
   }
 
-  public isSelectedPropertySecure(): boolean {
-    const existingProperty = this.properties?.find(
-      value => value.Name === this.propertyName
+  public isSelectedVariableSecure(): boolean {
+    const existingVariable = this.variables?.find(
+      value => value.Name === this.variableName
     );
-    return Boolean(existingProperty?.Secure);
+    return Boolean(existingVariable?.Secure);
   }
 
   public async refreshDraftValuePreview() {
     const generation = ++this.draftPreviewGeneration;
-    if (this.isSelectedPropertySecure() || !this.draftNewVariableValue) {
+    if (this.isSelectedVariableSecure() || !this.draftNewVariableValue) {
       this.draftPreviewTraces = new Map();
       return;
     }
-    const referenced = parsePropertyTokens(
+    const referenced = parseVariableTokens(
       this.draftNewVariableValue,
       'standard'
     )
       .filter(
-        (t): t is Extract<typeof t, { kind: 'property' }> =>
-          t.kind === 'property'
+        (t): t is Extract<typeof t, { kind: 'variable' }> =>
+          t.kind === 'variable'
       )
-      .map(t => t.propertyName);
+      .map(t => t.variableName);
     if (referenced.length === 0) {
       this.draftPreviewTraces = new Map();
       return;
@@ -1473,7 +1471,7 @@ export class PageVariables extends PageElement {
       undefined;
     try {
       const traces =
-        await defaultPropertyResolutionClientCache.resolveProperties(
+        await defaultVariableResolutionClientCache.resolveVariables(
           { environmentName: targetScope },
           referenced
         );
@@ -1490,7 +1488,7 @@ export class PageVariables extends PageElement {
   public loadScopeOptions(scope: string) {
     const generation = ++this.scopeOptionsGeneration;
     this.loadingScopeOptions = true;
-    this.propertyValueScopeOptions = [];
+    this.variableValueScopeOptions = [];
 
     const api = new PropertyValuesApi(dorcApiConfiguration);
     api
@@ -1500,7 +1498,7 @@ export class PageVariables extends PageElement {
       .subscribe({
         next: (value: PropertyValueScopeOptionApiModel[]) => {
           if (generation !== this.scopeOptionsGeneration) return;
-          this.propertyValueScopeOptions = value.sort((a, b) => {
+          this.variableValueScopeOptions = value.sort((a, b) => {
             if (String(a.ValueOption) > String(b.ValueOption)) return 1;
             return -1;
           });
@@ -1508,7 +1506,7 @@ export class PageVariables extends PageElement {
         },
         error: (err: any) => {
           if (generation !== this.scopeOptionsGeneration) return;
-          this.propertyValueScopeOptions = [];
+          this.variableValueScopeOptions = [];
           this.loadingScopeOptions = false;
           this.errorAlert(err);
         },
@@ -1583,7 +1581,7 @@ export class PageVariables extends PageElement {
   }
 
   private updateInlineDollarTriggerFromValue(rawValue: string, caret: number) {
-    if (this.isSelectedPropertySecure()) {
+    if (this.isSelectedVariableSecure()) {
       this.tokenPopoverOpen = false;
       this.inlineDollarQuery = '';
       return;
@@ -1601,7 +1599,7 @@ export class PageVariables extends PageElement {
   }
 
   public openInlineTokenIntelliSense() {
-    if (this.isSelectedPropertySecure()) return;
+    if (this.isSelectedVariableSecure()) return;
     const textField = this.shadowRoot?.querySelector(
       '#newVariableValue'
     ) as unknown as (TextField & { inputElement?: HTMLInputElement }) | null;
@@ -1615,7 +1613,7 @@ export class PageVariables extends PageElement {
   }
 
   public toggleTokenExplorerPopover() {
-    if (this.isSelectedPropertySecure()) return;
+    if (this.isSelectedVariableSecure()) return;
     if (this.tokenPopoverOpen && this.tokenExplorerMode) {
       this.closeTokenPopover();
       return;
@@ -1636,9 +1634,9 @@ export class PageVariables extends PageElement {
 
   public getFilteredCompletionTokens(): InsertableDollarTokenOption[] {
     const allTokens = buildInsertableDollarTokens(
-      this.propertyValueScopeOptions,
-      this.properties,
-      this.propertyName
+      this.variableValueScopeOptions,
+      this.variables,
+      this.variableName
     );
     const query = this.tokenExplorerMode
       ? this.tokenExplorerSearchQuery
@@ -1717,7 +1715,7 @@ export class PageVariables extends PageElement {
   }
 
   public escapeLiteralDollarsInValue() {
-    if (this.isSelectedPropertySecure()) return;
+    if (this.isSelectedVariableSecure()) return;
     const textField = this.shadowRoot?.querySelector(
       '#newVariableValue'
     ) as unknown as TextField | null;
@@ -1729,7 +1727,7 @@ export class PageVariables extends PageElement {
   }
 
   private renderTokenIntellisensePopover() {
-    if (!this.tokenPopoverOpen || this.isSelectedPropertySecure()) {
+    if (!this.tokenPopoverOpen || this.isSelectedVariableSecure()) {
       return html``;
     }
     const items = this.getFilteredCompletionTokens();
@@ -1879,7 +1877,7 @@ export class PageVariables extends PageElement {
   }
 
   public renderNewVariableValueHint() {
-    if (this.isSelectedPropertySecure()) return html``;
+    if (this.isSelectedVariableSecure()) return html``;
     const inspection = inspectUnescapedDollars(this.draftNewVariableValue);
     const targetScope =
       this.newVariableScope ||
@@ -1887,8 +1885,8 @@ export class PageVariables extends PageElement {
       'Default';
     const effectiveTraces = synthesizeScopePreviewTraces(
       this.draftPreviewTraces,
-      this.propertyValueScopeOptions,
-      this.properties,
+      this.variableValueScopeOptions,
+      this.variables,
       targetScope
     );
     const preview = evaluateDollarValuePreview(
@@ -1934,7 +1932,7 @@ export class PageVariables extends PageElement {
             ? html`<div class="dollar-lint-banner" role="status">
                 <span
                   >${
-                    inspection.hasOtherPropertyTokens
+                    inspection.hasOtherVariableTokens
                       ? 'Unescaped $ (such as E$) will prevent other $Variable$ tokens in this value from expanding.'
                       : 'Contains a single $ (such as E$). Escape as $$ if you combine this path with $Variable$ tokens.'
                   }</span
@@ -2019,9 +2017,9 @@ export class PageVariables extends PageElement {
   }
 
   private hasDefaultScopedValue(): boolean {
-    const sourceValues = this.allPropertyValues?.length
-      ? this.allPropertyValues
-      : this.propertyValues;
+    const sourceValues = this.allVariableValues?.length
+      ? this.allVariableValues
+      : this.variableValues;
     return Boolean(
       sourceValues?.some(
         pv =>
@@ -2084,16 +2082,16 @@ export class PageVariables extends PageElement {
   }
 
   private loadVariableValues() {
-    if (this.propertyName !== '') {
-      const requestedProperty = this.propertyName;
+    if (this.variableName !== '') {
+      const requestedVariable = this.variableName;
       const generation = ++this.variableValuesGeneration;
-      this.loadingPropertyValues = true;
+      this.loadingVariableValues = true;
       const api = new PropertyValuesApi(dorcApiConfiguration);
-      api.propertyValuesGet({ propertyName: requestedProperty }).subscribe({
+      api.propertyValuesGet({ propertyName: requestedVariable }).subscribe({
         next: (data: PropertyValueDto[]) => {
           if (
             generation !== this.variableValuesGeneration ||
-            this.propertyName !== requestedProperty
+            this.variableName !== requestedVariable
           ) {
             return;
           }
@@ -2102,7 +2100,7 @@ export class PageVariables extends PageElement {
         error: (err: any) => {
           if (
             generation !== this.variableValuesGeneration ||
-            this.propertyName !== requestedProperty
+            this.variableName !== requestedVariable
           ) {
             return;
           }
@@ -2116,30 +2114,30 @@ export class PageVariables extends PageElement {
     }
   }
 
-  async updatePropertySecure(event: Event) {
+  async updateVariableSecure(event: Event) {
     // currentTarget, not target: the click originates on the light-DOM <input>
     // inside vaadin-checkbox, so `event.target` is that input and writing
     // `.checked` to it leaves the host — and the visible tick — unchanged.
     const checkbox = event.currentTarget as Checkbox;
-    // Snapshot the property name: it is reassigned by the selector combo, and
+    // Snapshot the variable name: it is reassigned by the selector combo, and
     // the PUT below runs after the confirmation. Reading it again would key the
-    // request by whatever is selected then, not by the property the user was
+    // request by whatever is selected then, not by the variable the user was
     // asked about.
-    const propertyName = this.propertyName;
-    const existingProperty = this.properties?.find(
-      value => value.Name === propertyName
+    const variableName = this.variableName;
+    const existingVariable = this.variables?.find(
+      value => value.Name === variableName
     );
 
-    if (existingProperty && propertyName) {
+    if (existingVariable && variableName) {
       // Store the original state for proper reverting
-      const originallySecured = existingProperty.Secure ?? false;
+      const originallySecured = existingVariable.Secure ?? false;
 
       let confirmMessage = '';
 
       if (!originallySecured) {
-        confirmMessage = `Are you sure you want to mark property "${propertyName}" as secure?\n\nThis will automatically encrypt all existing property values for this property. This action cannot be undone.`;
+        confirmMessage = `Are you sure you want to mark variable "${variableName}" as secure?\n\nThis will automatically encrypt all existing variable values for this variable. This action cannot be undone.`;
       } else if (originallySecured) {
-        confirmMessage = `Are you sure you want to mark property "${propertyName}" as non-secure?\n\nThis will not decrypt existing values, but new values will be stored in plaintext.`;
+        confirmMessage = `Are you sure you want to mark variable "${variableName}" as non-secure?\n\nThis will not decrypt existing values, but new values will be stored in plaintext.`;
       }
 
       // preventDefault() is dropped: the dialog is awaited, so by the time this
@@ -2153,25 +2151,25 @@ export class PageVariables extends PageElement {
         return;
       }
 
-      const updatedProperty: PropertyApiModel = {
-        ...existingProperty,
+      const updatedVariable: PropertyApiModel = {
+        ...existingVariable,
         Secure: !originallySecured
       };
 
       const api = new PropertiesApi(dorcApiConfiguration);
-      const requestBody = { [propertyName]: updatedProperty };
+      const requestBody = { [variableName]: updatedVariable };
 
       api.propertiesPut({ requestBody }).subscribe({
         next: (data: Response[]) => {
           if (data[0].Status === 'success') {
-            // Update the local property object
-            existingProperty.Secure = !originallySecured;
+            // Update the local variable object
+            existingVariable.Secure = !originallySecured;
 
             let message: string;
             if (!originallySecured) {
-              message = `Property "${propertyName}" secured successfully. Existing property values have been automatically encrypted.`;
+              message = `Variable "${variableName}" secured successfully. Existing variable values have been automatically encrypted.`;
             } else {
-              message = `Property "${propertyName}" unsecured successfully.`;
+              message = `Variable "${variableName}" unsecured successfully.`;
             }
 
             Notification.show(message, {
@@ -2190,13 +2188,13 @@ export class PageVariables extends PageElement {
           revertCheckboxState();
           this.errorAlert(err);
         },
-        complete: () => console.log('done updating property security')
+        complete: () => console.log('done updating variable security')
       });
     }
   }
 
   private setVariableValues(data: PropertyValueDto[]) {
-    this.allPropertyValues = data.sort((a, b) => {
+    this.allVariableValues = data.sort((a, b) => {
       const aScope = a.PropertyValueFilter ?? '';
       const bScope = b.PropertyValueFilter ?? '';
       // Default (empty scope) values should appear first
@@ -2204,24 +2202,24 @@ export class PageVariables extends PageElement {
       if (aScope !== '' && bScope === '') return 1;
       return aScope.localeCompare(bScope);
     });
-    this.allPropertyValues.forEach(pv => {
+    this.allVariableValues.forEach(pv => {
       pv.IsDuplicate =
-        (this.allPropertyValues?.filter(
+        (this.allVariableValues?.filter(
           x => pv.PropertyValueFilter === x.PropertyValueFilter
         ).length ?? 0) > 1;
     });
     this.applyFilters();
     this.getEnvironments();
-    this.loadingPropertyValues = false;
+    this.loadingVariableValues = false;
   }
 
   private applyFilters() {
-    if (!this.allPropertyValues) {
-      this.propertyValues = undefined;
+    if (!this.allVariableValues) {
+      this.variableValues = undefined;
       return;
     }
 
-    this.propertyValues = this.allPropertyValues.filter(pv => {
+    this.variableValues = this.allVariableValues.filter(pv => {
       const scopeMatch =
         !this.scopeFilterValue ||
         (pv.PropertyValueFilter?.toLowerCase().includes(
@@ -2240,52 +2238,52 @@ export class PageVariables extends PageElement {
 
   private removeExistingScopesFromSelectable() {
     let envs: string[] = this.environments as string[];
-    this.propertyValues?.forEach(pv => {
+    this.variableValues?.forEach(pv => {
       envs = this.removeItem(envs, pv.PropertyValueFilter ?? '');
     });
     this.filteredEnvironments = envs;
   }
 
-  async updatePropertyArray(event: Event) {
+  async updateVariableArray(event: Event) {
     const checkbox = event.currentTarget as Checkbox;
-    const propertyName = this.propertyName;
-    const existingProperty = this.properties?.find(
-      value => value.Name === propertyName
+    const variableName = this.variableName;
+    const existingVariable = this.variables?.find(
+      value => value.Name === variableName
     );
 
-    if (existingProperty && propertyName) {
-      const originallyArray = existingProperty.IsArray ?? false;
+    if (existingVariable && variableName) {
+      const originallyArray = existingVariable.IsArray ?? false;
       const revertCheckboxState = () => {
         checkbox.checked = originallyArray;
-        this.selectedPropertyIsArray = originallyArray;
+        this.selectedVariableIsArray = originallyArray;
       };
 
       const confirmMessage = !originallyArray
-        ? `Are you sure you want to mark property "${propertyName}" as an Array variable?\n\nValues for this variable will be stored as JSON arrays and passed to PowerShell scripts as string[].`
-        : `Are you sure you want to mark property "${propertyName}" as a scalar (non-array) variable?`;
+        ? `Are you sure you want to mark variable "${variableName}" as an Array variable?\n\nValues for this variable will be stored as JSON arrays and passed to PowerShell scripts as string[].`
+        : `Are you sure you want to mark variable "${variableName}" as a scalar (non-array) variable?`;
 
       if (!(await confirmPrompt(confirmMessage))) {
         revertCheckboxState();
         return;
       }
 
-      const updatedProperty: PropertyApiModel = {
-        ...existingProperty,
+      const updatedVariable: PropertyApiModel = {
+        ...existingVariable,
         IsArray: !originallyArray
       };
 
       const api = new PropertiesApi(dorcApiConfiguration);
-      const requestBody = { [propertyName]: updatedProperty };
+      const requestBody = { [variableName]: updatedVariable };
 
       api.propertiesPut({ requestBody }).subscribe({
         next: (data: Response[]) => {
           if (data[0]?.Status === 'success') {
-            existingProperty.IsArray = !originallyArray;
-            this.selectedPropertyIsArray = !originallyArray;
+            existingVariable.IsArray = !originallyArray;
+            this.selectedVariableIsArray = !originallyArray;
             checkbox.checked = !originallyArray;
             this.loadVariableValues();
             Notification.show(
-              `Property "${propertyName}" updated to ${!originallyArray ? 'Array' : 'Scalar'} successfully.`,
+              `Variable "${variableName}" updated to ${!originallyArray ? 'Array' : 'Scalar'} successfully.`,
               {
                 position: 'bottom-start',
                 theme: 'success'
@@ -2369,10 +2367,10 @@ export class PageVariables extends PageElement {
     const textField = this.shadowRoot?.querySelector('#newVariableValue') as
       (TextField & { _inputElementValue?: string }) | null;
     const api = new PropertyValuesApi(dorcApiConfiguration);
-    const existingProperty = this.properties?.find(
-      value => value.Name === this.propertyName
+    const existingVariable = this.variables?.find(
+      value => value.Name === this.variableName
     );
-    if (existingProperty) {
+    if (existingVariable) {
       this.addingVariableValue = true;
       const targetScopes = Array.from(
         new Set(
@@ -2391,7 +2389,7 @@ export class PageVariables extends PageElement {
       let valueToSave = rawInput;
       const combinedItems = [...this.newArrayItems];
 
-      if (existingProperty.IsArray) {
+      if (existingVariable.IsArray) {
         if (rawInput !== '') {
           const parsedInput = PageVariables.tryParseJsonArray(rawInput);
           if (parsedInput) {
@@ -2405,9 +2403,9 @@ export class PageVariables extends PageElement {
 
       if (targetScopes.includes('') && this.hasDefaultScopedValue()) {
         const existingDefaultValue = (
-          this.allPropertyValues?.length
-            ? this.allPropertyValues
-            : this.propertyValues
+          this.allVariableValues?.length
+            ? this.allVariableValues
+            : this.variableValues
         )?.find(
           pv =>
             pv.PropertyValueFilter === '' ||
@@ -2417,8 +2415,8 @@ export class PageVariables extends PageElement {
         if (
           targetScopes.length === 1 &&
           existingDefaultValue &&
-          existingProperty.IsArray &&
-          !existingProperty.Secure &&
+          existingVariable.IsArray &&
+          !existingVariable.Secure &&
           combinedItems.length > 0
         ) {
           const existingItems = VariableValueControls.parseArrayItems(
@@ -2426,7 +2424,7 @@ export class PageVariables extends PageElement {
           );
           const updatedDefaultDto: PropertyValueDto = {
             ...existingDefaultValue,
-            Property: existingProperty,
+            Property: existingVariable,
             Value: JSON.stringify([...existingItems, ...combinedItems]),
             PropertyValueFilter: undefined
           };
@@ -2437,7 +2435,7 @@ export class PageVariables extends PageElement {
             .subscribe({
               next: (value: Response[]) => {
                 if (value[0].Status === 'success') {
-                  defaultPropertyResolutionClientCache.clear();
+                  defaultVariableResolutionClientCache.clear();
                   this.clearNewVariableValueInput();
                   this.newArrayItems = [];
                   this.loadVariableValues();
@@ -2464,10 +2462,10 @@ export class PageVariables extends PageElement {
         return;
       }
 
-      const submittedPropertyName = this.propertyName;
+      const submittedVariableName = this.variableName;
       const submittedGeneration = ++this.addValueGeneration;
       const dtos: PropertyValueDto[] = targetScopes.map(scope => ({
-        Property: existingProperty,
+        Property: existingVariable,
         Value: valueToSave,
         PropertyValueFilter: scope === '' ? undefined : scope
       }));
@@ -2487,7 +2485,7 @@ export class PageVariables extends PageElement {
                 console.log(repValue.Status);
                 succeededScopes.add(scopeKey);
                 if (
-                  this.propertyName === submittedPropertyName &&
+                  this.variableName === submittedVariableName &&
                   this.addValueGeneration === submittedGeneration
                 ) {
                   const pv = repValue.Item as PropertyValueDto | undefined;
@@ -2505,11 +2503,11 @@ export class PageVariables extends PageElement {
             });
 
             if (
-              this.propertyName === submittedPropertyName &&
+              this.variableName === submittedVariableName &&
               this.addValueGeneration === submittedGeneration
             ) {
               if (succeededScopes.size > 0) {
-                defaultPropertyResolutionClientCache.clear();
+                defaultVariableResolutionClientCache.clear();
                 if (this.filteredEnvironments) {
                   this.filteredEnvironments.sort();
                   this.filteredEnvironments = JSON.parse(
@@ -2552,7 +2550,7 @@ export class PageVariables extends PageElement {
           },
           error: (err: any) => {
             if (
-              this.propertyName === submittedPropertyName &&
+              this.variableName === submittedVariableName &&
               this.addValueGeneration === submittedGeneration
             ) {
               this.addingVariableValue = false;
@@ -2568,7 +2566,7 @@ export class PageVariables extends PageElement {
     if (e.detail.data) {
       const data = e.detail.data as Response[];
       if (data[0].Status === 'success') {
-        defaultPropertyResolutionClientCache.clear();
+        defaultVariableResolutionClientCache.clear();
         const pv = data[0].Item as PropertyValueDto;
         if (pv.PropertyValueFilter !== undefined) {
           this.filteredEnvironments?.push(pv.PropertyValueFilter ?? '');
@@ -2584,7 +2582,7 @@ export class PageVariables extends PageElement {
     }
   }
 
-  variableValueControlsRenderer = (item: PropertyValueDtoExtended) => {
+  variableValueControlsRenderer = (item: VariableValueDtoExtended) => {
     let dup = '';
     if (item.IsDuplicate) {
       dup = 'WARNING: duplicate value located!';

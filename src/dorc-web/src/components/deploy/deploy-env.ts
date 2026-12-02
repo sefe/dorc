@@ -25,6 +25,8 @@ import {
   GetDeploymentDefinitionsResponse,
   PropertiesApi,
   PropertyApiModel,
+  PropertyValueScopeOptionApiModel,
+  PropertyValuesApi,
   RequestApi,
   RequestProperty,
   RequestStatusDto
@@ -35,7 +37,7 @@ import type {
   RequestPostRequest
 } from '../../apis/dorc-api';
 import '../hegs-json-viewer';
-import './property-override-controls';
+import './variable-override-controls';
 import { ErrorNotification } from '../notifications/error-notification';
 import './component-tree/hegs-tree';
 import { HegsTree } from './component-tree/hegs-tree';
@@ -44,12 +46,25 @@ import { SuccessfulDeployNotification } from './notifications/successful-deploy-
 import { HegsJsonViewer } from '../hegs-json-viewer';
 import { parseScriptPathValue } from '../../helpers/generic-scripts';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
-import { defaultPropertyResolutionClientCache } from '../../variable-resolution/property-resolution-client-cache';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 import {
-  extractReferencedPropertyNames,
-  parsePropertyTokens
-} from '../../variable-resolution/property-token-parser';
-import { lookupTrace } from '../../variable-resolution/resolution-presentation';
+  extractReferencedVariableNames,
+  parseVariableTokens
+} from '../../variable-resolution/variable-token-parser';
+import {
+  applyDollarTokenCompletion,
+  buildInsertableDollarTokens,
+  detectActiveDollarCompletion,
+  evaluateDollarValuePreview,
+  filterInsertableDollarTokens,
+  FN_EXPRESSION_CAPABILITY_SUMMARY,
+  formatSampleResolvedPreview,
+  InsertableDollarTokenOption,
+  inspectUnescapedDollars,
+  lookupTrace,
+  segmentizeDollarValueWithTraces,
+  synthesizeScopePreviewTraces
+} from '../../variable-resolution/resolution-presentation';
 
 type ConfirmDialogWithOverlay = HTMLElement & {
   _overlayElement?: HTMLElement;
@@ -99,7 +114,7 @@ function hasDisabledDescendant(node: TreeNode): boolean {
 
 export function collectDeployReferencedVariables(
   requestDto: unknown,
-  propertyOverrides: RequestProperty[] | undefined,
+  variableOverrides: RequestProperty[] | undefined,
   componentNodes: TreeNode[] | undefined,
   componentDefinitionsById?: ReadonlyMap<number, ComponentApiModel>
 ): string[] {
@@ -116,7 +131,7 @@ export function collectDeployReferencedVariables(
   };
 
   if (requestDto !== undefined) {
-    for (const name of extractReferencedPropertyNames(
+    for (const name of extractReferencedVariableNames(
       requestDto,
       'deploy-request'
     )) {
@@ -124,21 +139,21 @@ export function collectDeployReferencedVariables(
     }
   }
 
-  for (const override of propertyOverrides ?? []) {
+  for (const override of variableOverrides ?? []) {
     if (typeof override.PropertyValue === 'string') {
-      for (const token of parsePropertyTokens(
+      for (const token of parseVariableTokens(
         override.PropertyValue,
         'standard'
       )) {
-        if (token.kind === 'property') {
-          addName(token.propertyName);
+        if (token.kind === 'variable') {
+          addName(token.variableName);
         }
       }
     }
   }
 
   if (componentNodes && componentNodes.length > 0) {
-    for (const name of extractReferencedPropertyNames(
+    for (const name of extractReferencedVariableNames(
       componentNodes,
       'deploy-request'
     )) {
@@ -154,9 +169,9 @@ export function collectDeployReferencedVariables(
         }
         const parsedScript = parseScriptPathValue(compDef.ScriptPath);
         for (const arg of parsedScript.arguments) {
-          for (const token of parsePropertyTokens(arg.value, 'brace-only')) {
-            if (token.kind === 'property') {
-              addName(token.propertyName);
+          for (const token of parseVariableTokens(arg.value, 'brace-only')) {
+            if (token.kind === 'variable') {
+              addName(token.variableName);
             }
           }
         }
@@ -169,14 +184,14 @@ export function collectDeployReferencedVariables(
 
 export function computePreflightResolutionSummary(
   referencedNames: string[],
-  tracesByProperty: Map<string, PropertyResolutionTraceApiModel>
+  tracesByVariable: Map<string, PropertyResolutionTraceApiModel>
 ): PreflightResolutionSummary {
   const unresolvedVariableNames: string[] = [];
   const fallbackToDefaultVariableNames: string[] = [];
   const resolvedInEnvironmentVariableNames: string[] = [];
 
   for (const name of referencedNames) {
-    const trace = lookupTrace(tracesByProperty, name);
+    const trace = lookupTrace(tracesByVariable, name);
     if (!trace || trace.Source === 'Unresolved') {
       unresolvedVariableNames.push(name);
       continue;
@@ -187,7 +202,8 @@ export function computePreflightResolutionSummary(
       diag === 'MissingInScope' ||
       diag === 'CircularReference' ||
       diag === 'ExpressionBlockedByOverride' ||
-      diag === 'ScopeResolutionError'
+      diag === 'ScopeResolutionError' ||
+      diag === 'UnclosedToken'
     ) {
       unresolvedVariableNames.push(name);
     } else if (
@@ -238,9 +254,9 @@ export class DeployEnv extends LitElement {
 
   @property({ type: Array }) data: TreeNode[];
 
-  @property({ type: Array }) propertyOverrides: RequestProperty[] = [];
+  @property({ type: Array }) variableOverrides: RequestProperty[] = [];
 
-  @property({ type: Array }) properties: PropertyApiModel[] | undefined;
+  @property({ type: Array }) variables: PropertyApiModel[] | undefined;
 
   @property({ type: Boolean }) buildDefsLoading = false;
 
@@ -464,7 +480,278 @@ export class DeployEnv extends LitElement {
         100% {
           transform: rotate(360deg);
         }
-
+      }
+      .override-input-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 12px;
+        width: 100%;
+      }
+      .override-variable-combo {
+        flex: 1 1 240px;
+        max-width: 320px;
+        min-width: 220px;
+      }
+      .override-value-col {
+        flex: 1 1 300px;
+        min-width: 260px;
+        display: flex;
+        flex-direction: column;
+      }
+      .override-value-stack {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+      }
+      .override-value-stack vaadin-text-field {
+        width: 100%;
+      }
+      .override-action-col {
+        display: flex;
+        align-items: center;
+        margin-top: 1.125rem;
+        min-height: var(--lumo-size-m, 2.25rem);
+      }
+      .token-explorer-suffix-btn {
+        border: 1px solid var(--dorc-border-color, rgba(128, 128, 128, 0.35));
+        background: var(--dorc-chip-bg, rgba(59, 130, 246, 0.14));
+        color: var(--dorc-link-color, #2563eb);
+        font-family: monospace;
+        font-size: 0.72rem;
+        font-weight: 700;
+        border-radius: 4px;
+        padding: 1px 5px;
+        cursor: pointer;
+        line-height: 1.3;
+        margin-right: 2px;
+      }
+      .token-explorer-suffix-btn:hover:not(:disabled) {
+        background: rgba(59, 130, 246, 0.24);
+      }
+      .token-explorer-suffix-btn:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .token-intellisense-popover {
+        position: absolute;
+        top: calc(100% + 2px);
+        left: 0;
+        z-index: 1200;
+        width: min(520px, 100%);
+        max-height: 300px;
+        display: flex;
+        flex-direction: column;
+        background: var(--lumo-base-color, #ffffff);
+        border: 1px solid var(--dorc-border-color, rgba(128, 128, 128, 0.35));
+        border-radius: 8px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+        overflow: hidden;
+      }
+      .token-intellisense-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 10px;
+        background: var(--dorc-bg-secondary, rgba(128, 128, 128, 0.08));
+        border-bottom: 1px solid
+          var(--dorc-border-color, rgba(128, 128, 128, 0.2));
+        font-size: var(--lumo-font-size-xxs, 0.72rem);
+        color: var(--lumo-secondary-text-color);
+      }
+      .token-intellisense-search {
+        flex: 1;
+        border: 1px solid var(--dorc-border-color, rgba(128, 128, 128, 0.35));
+        border-radius: 4px;
+        padding: 3px 8px;
+        font-size: var(--lumo-font-size-xs, 0.78rem);
+        background: var(--lumo-base-color, #ffffff);
+        color: var(--lumo-body-text-color, inherit);
+      }
+      .token-popover-close-btn {
+        border: none;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        padding: 0 2px;
+        font-size: 0.85rem;
+        line-height: 1;
+      }
+      .token-intellisense-list {
+        overflow-y: auto;
+        max-height: 240px;
+      }
+      .fn-capability-banner {
+        padding: 8px 10px;
+        background: rgba(124, 58, 237, 0.08);
+        border-bottom: 1px solid rgba(124, 58, 237, 0.25);
+        font-size: var(--lumo-font-size-xxs, 0.72rem);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .fn-capability-banner__title {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-weight: 700;
+        color: #6d28d9;
+      }
+      .fn-capability-banner__title vaadin-icon {
+        width: 13px;
+        height: 13px;
+        flex-shrink: 0;
+      }
+      .fn-capability-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 3px 8px;
+      }
+      .fn-capability-chip {
+        font-size: 0.69rem;
+        line-height: 1.3;
+        color: var(--lumo-body-text-color, inherit);
+      }
+      .fn-capability-chip strong {
+        color: #6d28d9;
+      }
+      .fn-capability-note {
+        font-size: 0.68rem;
+        color: var(--lumo-secondary-text-color);
+      }
+      .token-intellisense-item {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 6px 10px;
+        cursor: pointer;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+      }
+      .token-intellisense-item:hover,
+      .token-intellisense-item.active {
+        background: rgba(59, 130, 246, 0.14);
+      }
+      .token-intellisense-item-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .token-intellisense-name {
+        font-family: monospace;
+        font-size: var(--lumo-font-size-xs, 0.8rem);
+        font-weight: 600;
+        color: var(--lumo-body-text-color, inherit);
+      }
+      .token-intellisense-category {
+        font-size: 0.68rem;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(128, 128, 128, 0.14);
+        color: var(--lumo-secondary-text-color);
+        white-space: nowrap;
+      }
+      .token-intellisense-sample {
+        font-size: var(--lumo-font-size-xs, 0.75rem);
+        color: var(--lumo-secondary-text-color);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 380px;
+      }
+      .dollar-token-segment-strip {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-top: 4px;
+        padding: 5px 10px;
+        border-radius: 6px;
+        font-family: monospace;
+        font-size: var(--lumo-font-size-xs, 0.78rem);
+        background: rgba(59, 130, 246, 0.08);
+        border: 1px solid rgba(59, 130, 246, 0.28);
+      }
+      .dollar-segment-literal {
+        color: var(--lumo-body-text-color, inherit);
+        white-space: pre-wrap;
+      }
+      .dollar-token-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-family: monospace;
+        font-size: 0.75rem;
+        font-weight: 600;
+        border: 1px solid transparent;
+        cursor: help;
+      }
+      .dollar-token-pill-badge {
+        font-size: 0.66rem;
+        font-weight: 500;
+        opacity: 0.88;
+      }
+      .dollar-token-pill--resolved {
+        background: rgba(16, 185, 129, 0.16);
+        border-color: rgba(16, 185, 129, 0.45);
+        color: #047857;
+      }
+      .dollar-token-pill--fallback,
+      .dollar-token-pill--runtime,
+      .dollar-token-pill--warning {
+        background: rgba(245, 158, 11, 0.16);
+        border-color: rgba(245, 158, 11, 0.45);
+        color: #b45309;
+      }
+      .dollar-token-pill--unresolved {
+        background: rgba(239, 68, 68, 0.16);
+        border-color: rgba(239, 68, 68, 0.45);
+        color: #b91c1c;
+      }
+      .dollar-token-pill--masked {
+        background: rgba(139, 92, 246, 0.16);
+        border-color: rgba(139, 92, 246, 0.45);
+        color: #6d28d9;
+      }
+      .dollar-token-pill--escaped {
+        background: rgba(100, 116, 139, 0.16);
+        border-color: rgba(100, 116, 139, 0.4);
+        color: inherit;
+      }
+      .dollar-segment-arrow {
+        color: var(--lumo-secondary-text-color);
+        font-weight: 700;
+      }
+      .dollar-segment-resolved {
+        color: var(--lumo-body-text-color, inherit);
+      }
+      .dollar-lint-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 4px;
+        padding: 4px 10px;
+        border-radius: 6px;
+        font-size: var(--lumo-font-size-xs, 0.78rem);
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid rgba(245, 158, 11, 0.35);
+      }
+      .dollar-lint-btn {
+        border: none;
+        background: transparent;
+        color: var(--dorc-link-color);
+        font-size: var(--lumo-font-size-xs, 0.78rem);
+        font-weight: 600;
+        cursor: pointer;
+        text-decoration: underline;
+        padding: 0;
+      }
     `;
   }
 
@@ -472,9 +759,32 @@ export class DeployEnv extends LitElement {
 
   private lastProjectIdBuildDefs = 0;
 
-  private propertyName = '';
+  @state() private variableName = '';
 
-  private propertyValue = '';
+  @state() private variableValue = '';
+
+  @state()
+  public variableValueScopeOptions: PropertyValueScopeOptionApiModel[] = [];
+
+  @state() private tokenPopoverOpen = false;
+
+  @state() private tokenExplorerMode = false;
+
+  @state() private inlineDollarQuery = '';
+
+  @state() private tokenExplorerSearchQuery = '';
+
+  @state() private activeTokenCompletionIndex = 0;
+
+  @state()
+  private draftPreviewTraces: Map<string, PropertyResolutionTraceApiModel> =
+    new Map();
+
+  private valueSelectionStart: number | null = null;
+  private valueSelectionEnd: number | null = null;
+  private draftPreviewGeneration = 0;
+  private scopeOptionsGeneration = 0;
+  private lastLoadedScopeOptionsEnv = '__uninitialized__';
 
   private selectedBuild = '';
 
@@ -510,19 +820,24 @@ export class DeployEnv extends LitElement {
     const api = new PropertiesApi(dorcApiConfiguration);
     api.propertiesGet().subscribe({
       next: (data: PropertyApiModel[]) => {
-        this.properties = data;
+        this.variables = data;
       },
       error: (err: any) => console.error(err),
-      complete: () => console.log('done loading properties')
+      complete: () => console.log('done loading variables')
     });
+    this.loadScopeOptions(this.envName);
   }
 
   protected updated(changedProperties: PropertyValues) {
     super.updated(changedProperties);
+    if (changedProperties.has('envName')) {
+      this.loadScopeOptions(this.envName);
+      void this.refreshDraftValuePreview();
+    }
     if (
       changedProperties.has('envName') ||
       changedProperties.has('data') ||
-      changedProperties.has('propertyOverrides') ||
+      changedProperties.has('variableOverrides') ||
       changedProperties.has('req') ||
       changedProperties.has('project') ||
       changedProperties.has('dialogOpened') ||
@@ -538,7 +853,7 @@ export class DeployEnv extends LitElement {
       : undefined;
     const referencedNames = collectDeployReferencedVariables(
       activeRequestDto,
-      this.propertyOverrides,
+      this.variableOverrides,
       this.data,
       this.projectComponentDefinitions
     );
@@ -559,8 +874,8 @@ export class DeployEnv extends LitElement {
     }
 
     try {
-      const tracesByProperty =
-        await defaultPropertyResolutionClientCache.resolveProperties(
+      const tracesByVariable =
+        await defaultVariableResolutionClientCache.resolveVariables(
           {
             environmentName: currentEnvironment,
             projectName:
@@ -568,7 +883,7 @@ export class DeployEnv extends LitElement {
               this.project?.ProjectName ??
               undefined,
             requestOverrides:
-              activeRequestDto?.RequestProperties ?? this.propertyOverrides,
+              activeRequestDto?.RequestProperties ?? this.variableOverrides,
             locationKind: 'deploy-request'
           },
           referencedNames
@@ -578,7 +893,7 @@ export class DeployEnv extends LitElement {
       }
       this.preflightSummary = computePreflightResolutionSummary(
         referencedNames,
-        tracesByProperty
+        tracesByVariable
       );
     } catch (err) {
       console.error('Preflight variable resolution failed:', err);
@@ -779,54 +1094,105 @@ export class DeployEnv extends LitElement {
       </vaadin-details>
       <vaadin-details
         closed
-        summary="Property Overrides (Optional)"
+        summary="Variable Overrides (Optional)"
         style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; padding-left: 10px"
       >
         <vaadin-vertical-layout style="align-items: stretch">
-          <vaadin-combo-box
-            @value-changed="${this._propNameValueChanged}"
-            .items="${this.properties}"
-            placeholder="Select Property"
-            clear-button-visible
-            item-label-path="Name"
-            item-value-path="Name"
-            style="width: 100%; max-width: 600px"
-          ></vaadin-combo-box>
-          <vaadin-text-field
-            required
-            placeholder="Property Value"
-            @value-changed="${this._propValueChanged}"
-            style="width: 100%; max-width: 500px"
-          ></vaadin-text-field>
-          <vaadin-button
-            @click="${this.AddOverrideProperty}"
-            style="width: 96px"
-            theme="primary"
-            >Add
-          </vaadin-button>
+          <div class="override-input-row">
+            <vaadin-combo-box
+              id="override-variable-combo"
+              class="override-variable-combo"
+              label="Variable"
+              @value-changed="${this._varNameValueChanged}"
+              .items="${this.variables}"
+              .value="${this.variableName}"
+              placeholder="Select Variable"
+              clear-button-visible
+              item-label-path="Name"
+              item-value-path="Name"
+            ></vaadin-combo-box>
+            <div class="override-value-col">
+              <div class="override-value-stack">
+                <vaadin-text-field
+                  id="override-variable-value"
+                  required
+                  clear-button-visible
+                  label="Override Value"
+                  placeholder="Variable Value (type $ or Ctrl+Space for tokens)"
+                  helper-text="Use $VariableName$ for references; $$ escapes a literal $"
+                  .value="${this.variableValue}"
+                  @keydown="${this._onOverrideValueKeyDown}"
+                  @blur="${(e: Event) => {
+                    const target = e.currentTarget as TextField & {
+                      inputElement?: HTMLInputElement;
+                    };
+                    if (target?.inputElement) {
+                      this.valueSelectionStart =
+                        target.inputElement.selectionStart;
+                      this.valueSelectionEnd = target.inputElement.selectionEnd;
+                    }
+                  }}"
+                  @input="${(e: Event) => {
+                    const target = e.currentTarget as TextField & {
+                      inputElement?: HTMLInputElement;
+                    };
+                    this.handleOverrideValueInput(target);
+                  }}"
+                  @value-changed="${this._varValueChanged}"
+                >
+                  <button
+                    type="button"
+                    id="exploreDollarTokensBtn"
+                    slot="suffix"
+                    class="token-explorer-suffix-btn"
+                    title="Explore $ tokens (or type $ / Ctrl+Space)"
+                    aria-label="Explore $ tokens (or type $ / Ctrl+Space)"
+                    ?disabled="${this.isSelectedVariableSecure()}"
+                    @mousedown="${(e: MouseEvent) => e.preventDefault()}"
+                    @click="${(e: MouseEvent) => {
+                      e.stopPropagation();
+                      this.toggleTokenExplorerPopover();
+                    }}"
+                  >
+                    $x$
+                  </button>
+                </vaadin-text-field>
+                ${this.renderTokenIntellisensePopover()}
+              </div>
+              ${this.renderOverrideValueHint()}
+            </div>
+            <div class="override-action-col">
+              <vaadin-button
+                @click="${this.AddOverrideVariable}"
+                style="width: 96px"
+                theme="primary"
+                >Add
+              </vaadin-button>
+            </div>
+          </div>
           <vaadin-grid
             id="grid"
-            .items="${this.propertyOverrides}"
+            .items="${this.variableOverrides}"
             column-reordering-allowed
             multi-sort
             theme="compact row-stripes no-row-borders no-border"
           >
             <vaadin-grid-sort-column
-              header="Property Name"
+              header="Variable Name"
               path="PropertyName"
               width="300px"
               flex-grow="0"
               resizable
             ></vaadin-grid-sort-column>
             <vaadin-grid-sort-column
-              header="Property Value"
+              header="Variable Value"
               path="PropertyValue"
               flex-grow="0"
               width="300px"
               resizable
             ></vaadin-grid-sort-column>
             <vaadin-grid-column
-              ${columnBodyRenderer(this._boundPropOverridesButtonsRenderer, [])}
+              ${columnBodyRenderer(this._boundVarOverridesButtonsRenderer, [])}
               resizable
             ></vaadin-grid-column>
           </vaadin-grid>
@@ -845,15 +1211,15 @@ export class DeployEnv extends LitElement {
     `;
   }
 
-  _boundPropOverridesButtonsRenderer(item: RequestProperty) {
-    const propertyOverride = item as RequestProperty;
+  _boundVarOverridesButtonsRenderer(item: RequestProperty) {
+    const variableOverride = item as RequestProperty;
 
-    return html`<property-override-controls
-      .propertyOverride="${propertyOverride}"
-      @property-override-removed="${(e: CustomEvent) => {
-        this.removePropertyOverride(e.detail.propertyOverride);
+    return html`<variable-override-controls
+      .variableOverride="${variableOverride}"
+      @variable-override-removed="${(e: CustomEvent) => {
+        this.removeVariableOverride(e.detail.variableOverride);
       }}"
-    ></property-override-controls>`;
+    ></variable-override-controls>`;
   }
 
   _buildRenderer(item: DeployArtefactDto) {
@@ -1127,40 +1493,615 @@ export class DeployEnv extends LitElement {
     return child;
   }
 
-  private AddOverrideProperty() {
-    const find = this.properties?.find(
-      value => value.Name === this.propertyName
+  private AddOverrideVariable() {
+    const find = this.variables?.find(
+      value => value.Name === this.variableName
     );
 
     if (find === undefined) {
-      alert('Please select a property from the list!');
+      alert('Please select a variable from the list!');
       return;
     }
 
-    if (this.propertyValue === '') {
-      alert('The property must contain a value!');
+    if (this.variableValue === '') {
+      alert('The variable must contain a value!');
       return;
     }
 
-    this.propertyOverrides.push({
+    this.variableOverrides.push({
       PropertyName: find.Name,
-      PropertyValue: this.propertyValue
+      PropertyValue: this.variableValue
     });
-    this.propertyOverrides = JSON.parse(JSON.stringify(this.propertyOverrides));
+    this.variableOverrides = JSON.parse(JSON.stringify(this.variableOverrides));
   }
 
-  _propNameValueChanged(data: any) {
+  _varNameValueChanged(data: any) {
     if (data) {
       const combo = data.target as ComboBox;
-      this.propertyName = combo.value;
+      this.variableName = combo.value;
+      if (this.isSelectedVariableSecure()) {
+        this.closeTokenPopover();
+        this.draftPreviewTraces = new Map();
+      } else {
+        void this.refreshDraftValuePreview();
+      }
     }
   }
 
-  private _propValueChanged(data: any) {
+  private _varValueChanged(data: any) {
     if (data) {
-      const field = data.target as TextField;
-      this.propertyValue = field.value as string;
+      const field = data.target as TextField | undefined;
+      const nextVal =
+        (data as CustomEvent<{ value?: string }>).detail?.value ??
+        (field?.value as string) ??
+        '';
+      if (nextVal !== this.variableValue) {
+        this.variableValue = nextVal;
+        this.updateInlineDollarTriggerFromValue(nextVal, nextVal.length);
+        void this.refreshDraftValuePreview();
+      }
     }
+  }
+
+  public isSelectedVariableSecure(): boolean {
+    const existingVariable = this.variables?.find(
+      value => value.Name === this.variableName
+    );
+    return Boolean(existingVariable?.Secure);
+  }
+
+  public loadScopeOptions(scope: string) {
+    const normalizedScope = (scope ?? '').trim();
+    if (this.lastLoadedScopeOptionsEnv === normalizedScope) {
+      return;
+    }
+    this.lastLoadedScopeOptionsEnv = normalizedScope;
+    const generation = ++this.scopeOptionsGeneration;
+    this.variableValueScopeOptions = [];
+
+    const api = new PropertyValuesApi(dorcApiConfiguration);
+    api
+      .propertyValuesScopeOptionsGet({
+        propertyValueScope: normalizedScope || undefined
+      })
+      .subscribe({
+        next: (value: PropertyValueScopeOptionApiModel[]) => {
+          if (generation !== this.scopeOptionsGeneration) return;
+          this.variableValueScopeOptions = [...(value ?? [])].sort((a, b) =>
+            String(a.ValueOption).localeCompare(String(b.ValueOption))
+          );
+        },
+        error: () => {
+          if (generation !== this.scopeOptionsGeneration) return;
+          this.variableValueScopeOptions = [];
+        }
+      });
+  }
+
+  public async refreshDraftValuePreview() {
+    const generation = ++this.draftPreviewGeneration;
+    if (this.isSelectedVariableSecure() || !this.variableValue) {
+      this.draftPreviewTraces = new Map();
+      return;
+    }
+    const referenced = parseVariableTokens(this.variableValue, 'standard')
+      .filter(
+        (t): t is Extract<typeof t, { kind: 'variable' }> =>
+          t.kind === 'variable'
+      )
+      .map(t => t.variableName);
+    if (referenced.length === 0) {
+      this.draftPreviewTraces = new Map();
+      return;
+    }
+    const targetScope = this.envName.trim() || undefined;
+    try {
+      const traces =
+        await defaultVariableResolutionClientCache.resolveVariables(
+          {
+            environmentName: targetScope,
+            projectName: this.project?.ProjectName ?? undefined,
+            requestOverrides: this.variableOverrides,
+            locationKind: 'deploy-request'
+          },
+          referenced
+        );
+      if (generation === this.draftPreviewGeneration) {
+        this.draftPreviewTraces = traces;
+      }
+    } catch {
+      if (generation === this.draftPreviewGeneration) {
+        this.draftPreviewTraces = new Map();
+      }
+    }
+  }
+
+  private readCaretPosition(
+    textField: (TextField & { inputElement?: HTMLInputElement }) | null
+  ): { start: number; end: number } {
+    const current = textField?.value ?? '';
+    const innerInput =
+      textField?.inputElement ??
+      (textField?.querySelector('input') as HTMLInputElement | null) ??
+      (textField?.shadowRoot?.querySelector(
+        'input'
+      ) as HTMLInputElement | null);
+    if (
+      innerInput &&
+      innerInput.value === current &&
+      typeof innerInput.selectionStart === 'number'
+    ) {
+      return {
+        start: innerInput.selectionStart,
+        end:
+          typeof innerInput.selectionEnd === 'number'
+            ? innerInput.selectionEnd
+            : innerInput.selectionStart
+      };
+    }
+    if (
+      current === this.variableValue &&
+      typeof this.valueSelectionStart === 'number' &&
+      this.valueSelectionStart <= current.length
+    ) {
+      return {
+        start: this.valueSelectionStart,
+        end:
+          typeof this.valueSelectionEnd === 'number'
+            ? Math.min(this.valueSelectionEnd, current.length)
+            : this.valueSelectionStart
+      };
+    }
+    return { start: current.length, end: current.length };
+  }
+
+  private handleOverrideValueInput(
+    target: (TextField & { inputElement?: HTMLInputElement }) | null
+  ) {
+    if (!target) return;
+    const nextVal = target.value ?? '';
+    const innerInput =
+      target.inputElement ??
+      (target.querySelector('input') as HTMLInputElement | null) ??
+      (target.shadowRoot?.querySelector('input') as HTMLInputElement | null);
+    const caret =
+      innerInput &&
+      innerInput.value === nextVal &&
+      typeof innerInput.selectionStart === 'number'
+        ? innerInput.selectionStart
+        : nextVal.length;
+    this.valueSelectionStart = caret;
+    this.valueSelectionEnd =
+      innerInput &&
+      innerInput.value === nextVal &&
+      typeof innerInput.selectionEnd === 'number'
+        ? innerInput.selectionEnd
+        : caret;
+    this.variableValue = nextVal;
+    this.updateInlineDollarTriggerFromValue(nextVal, caret);
+    void this.refreshDraftValuePreview();
+  }
+
+  private updateInlineDollarTriggerFromValue(rawValue: string, caret: number) {
+    if (this.isSelectedVariableSecure()) {
+      this.tokenPopoverOpen = false;
+      this.inlineDollarQuery = '';
+      return;
+    }
+    const trigger = detectActiveDollarCompletion(rawValue, caret);
+    if (trigger) {
+      this.tokenPopoverOpen = true;
+      this.tokenExplorerMode = false;
+      this.inlineDollarQuery = trigger.queryText;
+      this.activeTokenCompletionIndex = 0;
+    } else if (!this.tokenExplorerMode) {
+      this.tokenPopoverOpen = false;
+      this.inlineDollarQuery = '';
+    }
+  }
+
+  public openInlineTokenIntelliSense() {
+    if (this.isSelectedVariableSecure()) return;
+    const textField = this.shadowRoot?.querySelector(
+      '#override-variable-value'
+    ) as unknown as (TextField & { inputElement?: HTMLInputElement }) | null;
+    const { start } = this.readCaretPosition(textField);
+    const current = textField?.value ?? this.variableValue;
+    const trigger = detectActiveDollarCompletion(current, start);
+    this.tokenPopoverOpen = true;
+    this.tokenExplorerMode = false;
+    this.inlineDollarQuery = trigger?.queryText ?? '';
+    this.activeTokenCompletionIndex = 0;
+  }
+
+  public toggleTokenExplorerPopover() {
+    if (this.isSelectedVariableSecure()) return;
+    if (this.tokenPopoverOpen && this.tokenExplorerMode) {
+      this.closeTokenPopover();
+      return;
+    }
+    this.tokenPopoverOpen = true;
+    this.tokenExplorerMode = true;
+    this.tokenExplorerSearchQuery = '';
+    this.activeTokenCompletionIndex = 0;
+  }
+
+  public closeTokenPopover() {
+    this.tokenPopoverOpen = false;
+    this.tokenExplorerMode = false;
+    this.inlineDollarQuery = '';
+    this.tokenExplorerSearchQuery = '';
+    this.activeTokenCompletionIndex = 0;
+  }
+
+  public getFilteredCompletionTokens(): InsertableDollarTokenOption[] {
+    const allTokens = buildInsertableDollarTokens(
+      this.variableValueScopeOptions,
+      this.variables,
+      this.variableName
+    );
+    const query = this.tokenExplorerMode
+      ? this.tokenExplorerSearchQuery
+      : this.inlineDollarQuery;
+    return filterInsertableDollarTokens(allTokens, query);
+  }
+
+  private _onOverrideValueKeyDown = (e: KeyboardEvent) => {
+    if (e.ctrlKey && (e.key === ' ' || e.code === 'Space')) {
+      e.preventDefault();
+      this.openInlineTokenIntelliSense();
+      return;
+    }
+    if (!this.tokenPopoverOpen) return;
+    const items = this.getFilteredCompletionTokens();
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (items.length > 0) {
+        this.activeTokenCompletionIndex =
+          (this.activeTokenCompletionIndex + 1) % items.length;
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (items.length > 0) {
+        this.activeTokenCompletionIndex =
+          (this.activeTokenCompletionIndex - 1 + items.length) % items.length;
+      }
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      const chosen = items[this.activeTokenCompletionIndex] ?? items[0];
+      if (chosen) {
+        e.preventDefault();
+        this.insertTokenIntoValue(chosen.ValueOption);
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this.closeTokenPopover();
+    }
+  };
+
+  public insertTokenIntoValue(token: string) {
+    if (!token) return;
+    const textField = this.shadowRoot?.querySelector(
+      '#override-variable-value'
+    ) as unknown as (TextField & { inputElement?: HTMLInputElement }) | null;
+    if (!textField) return;
+    const current = textField.value ?? '';
+    const innerInput =
+      textField.inputElement ??
+      (textField.querySelector('input') as HTMLInputElement | null) ??
+      (textField.shadowRoot?.querySelector('input') as HTMLInputElement | null);
+    const { start, end } = this.readCaretPosition(textField);
+    const activeTrigger = detectActiveDollarCompletion(current, start);
+    const { nextValue: nextVal, nextCaretIndex: nextPos } =
+      applyDollarTokenCompletion(current, token, activeTrigger, start, end);
+    textField.value = nextVal;
+    this.valueSelectionStart = nextPos;
+    this.valueSelectionEnd = nextPos;
+    this.closeTokenPopover();
+    if (innerInput) {
+      innerInput.value = nextVal;
+      innerInput.focus();
+      if (typeof innerInput.setSelectionRange === 'function') {
+        innerInput.setSelectionRange(nextPos, nextPos);
+      }
+    } else if (typeof textField.focus === 'function') {
+      textField.focus();
+    }
+    this.variableValue = textField.value;
+    void this.refreshDraftValuePreview();
+  }
+
+  public escapeLiteralDollarsInValue() {
+    if (this.isSelectedVariableSecure()) return;
+    const textField = this.shadowRoot?.querySelector(
+      '#override-variable-value'
+    ) as unknown as TextField | null;
+    const inspection = inspectUnescapedDollars(
+      textField?.value ?? this.variableValue
+    );
+    if (textField) {
+      textField.value = inspection.escapedSuggestion;
+    }
+    this.variableValue = inspection.escapedSuggestion;
+    void this.refreshDraftValuePreview();
+  }
+
+  private renderTokenIntellisensePopover() {
+    if (!this.tokenPopoverOpen || this.isSelectedVariableSecure()) {
+      return html``;
+    }
+    const items = this.getFilteredCompletionTokens();
+    const activeQuery = (
+      this.tokenExplorerMode
+        ? this.tokenExplorerSearchQuery
+        : this.inlineDollarQuery
+    )
+      .trim()
+      .toLowerCase();
+    const showFnCapabilityBanner = activeQuery.startsWith('fn');
+    return html`
+      <div
+        id="dollarTokenIntellisensePopover"
+        class="token-intellisense-popover"
+        role="listbox"
+        aria-label="$ Token IntelliSense"
+      >
+        <div class="token-intellisense-header">
+          ${
+            this.tokenExplorerMode
+              ? html`
+                  <input
+                    id="tokenExplorerSearchInput"
+                    class="token-intellisense-search"
+                    type="text"
+                    placeholder="Explore $ tokens or fn: C# expressions by name, value, or category..."
+                    .value="${this.tokenExplorerSearchQuery}"
+                    @input="${(e: Event) => {
+                      const input = e.currentTarget as HTMLInputElement;
+                      this.tokenExplorerSearchQuery = input.value ?? '';
+                      this.activeTokenCompletionIndex = 0;
+                    }}"
+                    @keydown="${this._onOverrideValueKeyDown}"
+                  />
+                `
+              : html`
+                  <span
+                    ><strong>$ Token IntelliSense</strong> ${
+                      this.inlineDollarQuery
+                        ? html`matching
+                            <code
+                              >${
+                                this.inlineDollarQuery
+                                  .toLowerCase()
+                                  .startsWith('fn:')
+                                  ? this.inlineDollarQuery
+                                  : `$${this.inlineDollarQuery}`
+                              }</code
+                            >`
+                        : html``
+                    }</span
+                  >
+                  <span>↑↓ navigate · Tab/Enter insert · Esc close</span>
+                `
+          }
+          <button
+            type="button"
+            class="token-popover-close-btn"
+            aria-label="Close token popover"
+            @mousedown="${(e: MouseEvent) => e.preventDefault()}"
+            @click="${() => this.closeTokenPopover()}"
+          >
+            ×
+          </button>
+        </div>
+        ${
+          showFnCapabilityBanner
+            ? html`<div
+                class="fn-capability-banner"
+                role="note"
+                aria-label="fn: C# expression capabilities"
+              >
+                <div class="fn-capability-banner__title">
+                  <vaadin-icon
+                    icon="dorc:code"
+                    aria-hidden="true"
+                  ></vaadin-icon>
+                  <span>${FN_EXPRESSION_CAPABILITY_SUMMARY.title}</span>
+                </div>
+                <div class="fn-capability-grid">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.capabilities.map(
+                    cap =>
+                      html`<div class="fn-capability-chip">
+                        <strong>${cap.label}:</strong> ${cap.detail}
+                      </div>`
+                  )}
+                </div>
+                <div class="fn-capability-note">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.previewNote}
+                </div>
+              </div>`
+            : html``
+        }
+        <div class="token-intellisense-list">
+          ${
+            items.length === 0
+              ? html`<div
+                  style="padding: 8px 10px; font-size: var(--lumo-font-size-xs, 0.78rem); color: var(--lumo-secondary-text-color);"
+                >
+                  No matching $ tokens in scope
+                </div>`
+              : items.map((item, idx) => {
+                  const sampleText = formatSampleResolvedPreview(
+                    item.SampleResolvedValue
+                  );
+                  return html`
+                    <div
+                      class="token-intellisense-item ${
+                        idx === this.activeTokenCompletionIndex ? 'active' : ''
+                      }"
+                      role="option"
+                      tabindex="-1"
+                      aria-selected="${idx === this.activeTokenCompletionIndex}"
+                      data-token="${item.ValueOption}"
+                      @mousedown="${(e: MouseEvent) => e.preventDefault()}"
+                      @click="${() =>
+                        this.insertTokenIntoValue(item.ValueOption)}"
+                      @keydown="${(e: KeyboardEvent) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          this.insertTokenIntoValue(item.ValueOption);
+                        }
+                      }}"
+                    >
+                      <div class="token-intellisense-item-top">
+                        <code class="token-intellisense-name"
+                          >${item.ValueOption}</code
+                        >
+                        <span class="token-intellisense-category"
+                          >${item.CategoryLabel}</span
+                        >
+                      </div>
+                      <div
+                        class="token-intellisense-sample"
+                        title="${sampleText}"
+                      >
+                        ${sampleText}
+                      </div>
+                    </div>
+                  `;
+                })
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  public renderOverrideValueHint() {
+    if (this.isSelectedVariableSecure()) return html``;
+    const inspection = inspectUnescapedDollars(this.variableValue);
+    const targetScope = this.envName.trim() || 'Default';
+    const effectiveTraces = synthesizeScopePreviewTraces(
+      this.draftPreviewTraces,
+      this.variableValueScopeOptions,
+      this.variables,
+      targetScope
+    );
+    const preview = evaluateDollarValuePreview(
+      this.variableValue,
+      effectiveTraces,
+      targetScope
+    );
+    const segments = preview
+      ? segmentizeDollarValueWithTraces(this.variableValue, effectiveTraces)
+      : [];
+
+    return html`
+      ${
+        inspection.hasBraceSyntax
+          ? html`<div class="dollar-lint-banner" role="status">
+              <span
+                >Variable overrides use <code>$VariableName$</code> rather than
+                <code>\${VariableName}</code>.</span
+              >
+              <button
+                type="button"
+                id="convertBraceBtn"
+                class="dollar-lint-btn"
+                @click="${() => {
+                  const textField = this.shadowRoot?.querySelector(
+                    '#override-variable-value'
+                  ) as unknown as TextField | null;
+                  if (textField) {
+                    textField.value = inspection.braceConvertedSuggestion;
+                  }
+                  this.variableValue = inspection.braceConvertedSuggestion;
+                  void this.refreshDraftValuePreview();
+                }}"
+              >
+                Convert to $Variable$
+              </button>
+            </div>`
+          : inspection.hasUnclosedDollar
+            ? html`<div class="dollar-lint-banner" role="status">
+                <span
+                  >${
+                    inspection.hasOtherVariableTokens
+                      ? 'Unescaped $ (such as E$) will prevent other $Variable$ tokens in this value from expanding.'
+                      : 'Contains a single $ (such as E$). Escape as $$ if you combine this path with $Variable$ tokens.'
+                  }</span
+                >
+                <button
+                  type="button"
+                  id="escapeDollarBtn"
+                  class="dollar-lint-btn"
+                  @click="${() => this.escapeLiteralDollarsInValue()}"
+                >
+                  Escape literal $ as $$
+                </button>
+              </div>`
+            : html``
+      }
+      ${
+        preview
+          ? html`<div
+              id="dollarTokenSegmentStrip"
+              class="dollar-token-segment-strip"
+              title="${preview.scopeSummary}"
+            >
+              ${segments.map(seg => {
+                if (seg.kind === 'literal') {
+                  return html`<span class="dollar-segment-literal"
+                    >${seg.displayText}</span
+                  >`;
+                }
+                if (seg.kind === 'expression-prefix') {
+                  return html`<span
+                    class="dollar-token-pill dollar-token-pill--runtime"
+                    data-token-status="expression-prefix"
+                    title="${seg.tooltip}"
+                    >${seg.displayText}</span
+                  >`;
+                }
+                if (seg.kind === 'escaped-dollar') {
+                  return html`<span
+                    class="dollar-token-pill dollar-token-pill--escaped"
+                    data-token-status="escaped-dollar"
+                    title="${seg.tooltip}"
+                    >$$ → $</span
+                  >`;
+                }
+                if (seg.kind === 'unclosed-dollar') {
+                  return html`<span
+                    class="dollar-token-pill dollar-token-pill--warning"
+                    data-token-status="unclosed-dollar"
+                    title="${seg.tooltip}"
+                    >${seg.displayText}</span
+                  >`;
+                }
+                return html`<span
+                  class="dollar-token-pill dollar-token-pill--${seg.status}"
+                  data-token="${seg.rawToken}"
+                  data-token-status="${seg.status}"
+                  title="${seg.tooltip}"
+                >
+                  <span class="dollar-token-pill-name">${seg.rawToken}</span>
+                  <span class="dollar-token-pill-badge">${seg.badgeLabel}</span>
+                </span>`;
+              })}
+              <span class="dollar-segment-arrow" aria-hidden="true">→</span>
+              <span class="dollar-segment-resolved"
+                >Resolves (${targetScope}):
+                <strong>${preview.resolvedText}</strong></span
+              >
+            </div>`
+          : html``
+      }
+    `;
   }
 
   removeItem<T>(arr: Array<T>, value: T): Array<T> {
@@ -1171,13 +2112,13 @@ export class DeployEnv extends LitElement {
     return arr;
   }
 
-  private removePropertyOverride(propertyOverride: RequestProperty) {
+  private removeVariableOverride(variableOverride: RequestProperty) {
     const splicedArray = this.removeItem(
-      this.propertyOverrides,
-      propertyOverride
+      this.variableOverrides,
+      variableOverride
     );
 
-    this.propertyOverrides = JSON.parse(JSON.stringify(splicedArray));
+    this.variableOverrides = JSON.parse(JSON.stringify(splicedArray));
   }
 
   private _buildValueChanged(data: Event) {
@@ -1347,7 +2288,7 @@ export class DeployEnv extends LitElement {
           : this.selectedBuildId,
         BuildText: this.buildDef,
         BuildNum: this.selectedBuild,
-        RequestProperties: this.propertyOverrides,
+        RequestProperties: this.variableOverrides,
         Components: components
       }
     };

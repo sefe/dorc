@@ -48,18 +48,15 @@ namespace Dorc.Core.VariableResolution
                 if (nextDollar > i + 1)
                 {
                     var candidate = value.Substring(i + 1, nextDollar - (i + 1));
-                    if (IsValidPropertyTokenName(candidate))
+                    if (currentValue.Length > 0)
                     {
-                        if (currentValue.Length > 0)
-                        {
-                            yield return new StaticToken(currentValue.ToString());
-                            currentValue.Clear();
-                        }
-
-                        yield return new PropertyToken(candidate);
-                        i = nextDollar + 1;
-                        continue;
+                        yield return new StaticToken(currentValue.ToString());
+                        currentValue.Clear();
                     }
+
+                    yield return new PropertyToken(candidate);
+                    i = nextDollar + 1;
+                    continue;
                 }
 
                 throw new InvalidOperationException($"Cannot parse property string '{value}'");
@@ -73,39 +70,21 @@ namespace Dorc.Core.VariableResolution
 
         private static int FindClosingPropertyTokenDollar(string value, int startIndex)
         {
-            for (var j = startIndex; j < value.Length; j++)
+            for (var idx = startIndex; idx < value.Length; idx++)
             {
-                var ch = value[j];
-                if (ch == '\\' || ch == '/' || ch == '\r' || ch == '\n' || ch == '{' || ch == '}')
+                var ch = value[idx];
+                if (ch == '\r' || ch == '\n')
                 {
                     return -1;
                 }
 
                 if (ch == EscapeCharacter)
                 {
-                    return j;
+                    return idx;
                 }
             }
 
             return -1;
-        }
-
-        private static bool IsValidPropertyTokenName(string candidate)
-        {
-            if (string.IsNullOrWhiteSpace(candidate))
-            {
-                return false;
-            }
-
-            foreach (var ch in candidate)
-            {
-                if (ch == '\\' || ch == '/' || ch == EscapeCharacter || ch == '\r' || ch == '\n' || ch == '{' || ch == '}')
-                {
-                    return false;
-                }
-            }
-
-            return true;
         }
 
         private static bool IsAdminShareDollarAt(string value, int dollarIndex)
