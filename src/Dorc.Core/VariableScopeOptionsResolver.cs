@@ -355,6 +355,117 @@ namespace Dorc.Core
 
             return environmentName;
         }
+
+        public void SetGlobalPropertyValues(IVariableResolver variableResolver, System.Security.Principal.IPrincipal user)
+        {
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentName, "Target environment name (select a Scope to preview)");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentShortName, "Short environment code (e.g. DV01, QA02)");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.AllServers, "Array of server names attached to the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentServers, "Server details & Windows services attached to the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurFileShare, "Environment file share path (from environment details)");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurConfigurationFile, "Endur configuration file path for the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurDatabaseName, "Database name tagged 'Endur' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurDatabaseServer, "Database server tagged 'Endur' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ReportingDatabaseName, "Database name tagged 'Endur Reporting' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ReportingDatabaseServer, "Database server tagged 'Endur Reporting' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.SsisPackageServer, "SSIS package server (database server tagged 'Endur Reporting')");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ExternalDatabaseName, "Database name tagged 'Endur External' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ExternalDatabaseServer, "Database server tagged 'Endur External' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.DatabasePermissions, "Database user & role permissions for the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvOwnerEmails, "Environment owner email addresses (semicolon-delimited)");
+
+            var servers = (_serversPersistentSource.GetServers(user) ?? Array.Empty<ServerApiModel>()).ToArray();
+            AddGlobalTagSamples(
+                variableResolver,
+                PropertyValueScopeOptionsFixed.ServerNames,
+                servers.Select(s => (s.Name, (IEnumerable<string>)(s.Tags ?? Array.Empty<string>()))));
+
+            var databases = (_databasesPersistentSource.GetDatabases() ?? Array.Empty<DatabaseApiModel>()).ToArray();
+            AddGlobalTagSamples(
+                variableResolver,
+                PropertyValueScopeOptionsFixed.DbServer,
+                databases.Select(d => (d.ServerName, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>()))));
+            AddGlobalTagSamples(
+                variableResolver,
+                PropertyValueScopeOptionsFixed.DbName,
+                databases.Select(d => (d.Name, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>()))));
+
+            var containers = (_containersPersistentSource.GetAll() ?? Array.Empty<ContainerApiModel>()).ToArray();
+            if (containers.Length > 0)
+            {
+                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentContainers, "Container details attached to the target environment");
+                AddGlobalTagSamples(
+                    variableResolver,
+                    PropertyValueScopeOptionsFixed.ContainerNames,
+                    containers.Select(c => (c.Name, (IEnumerable<string>)TagString.Split(c.Tags))));
+            }
+
+            var cloudResources = (_cloudResourcesPersistentSource.GetAll() ?? Array.Empty<CloudResourceApiModel>()).ToArray();
+            if (cloudResources.Length > 0)
+            {
+                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentCloudResources, "Cloud resource details attached to the target environment");
+                AddGlobalTagSamples(
+                    variableResolver,
+                    PropertyValueScopeOptionsFixed.CloudResourceNames,
+                    cloudResources.Select(c => (c.Name, (IEnumerable<string>)TagString.Split(c.Tags))));
+            }
+
+            var apiRegistrations = (_apiRegistrationsPersistentSource.GetAll() ?? Array.Empty<ApiRegistrationApiModel>()).ToArray();
+            if (apiRegistrations.Length > 0)
+            {
+                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentApiRegistrations, "API registration details attached to the target environment");
+                AddGlobalTagSamples(
+                    variableResolver,
+                    PropertyValueScopeOptionsFixed.ApiRegistrationNames,
+                    apiRegistrations.Select(a => (a.Name, (IEnumerable<string>)TagString.Split(a.Tags))));
+            }
+        }
+
+        private static void SetLiteralScopeSample(IVariableResolver variableResolver, string key, string sampleText)
+        {
+            variableResolver.SetRequestSuppliedPropertyValue(key, sampleText);
+        }
+
+        private static void AddGlobalTagSamples(
+            IVariableResolver variableResolver,
+            string prefix,
+            IEnumerable<(string? Name, IEnumerable<string> Tags)> taggedItems)
+        {
+            var byNormalizedToken = new Dictionary<string, string>(TagString.Comparer);
+            var emittedKeys = new Dictionary<string, string>(TagString.Comparer);
+            var collidedKeys = new HashSet<string>(TagString.Comparer);
+            foreach (var (name, tags) in taggedItems)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                    continue;
+
+                foreach (var tag in tags)
+                {
+                    var normalizedTag = tag.Replace(" ", "_");
+                    if (emittedKeys.TryGetValue(normalizedTag, out var conflictingTag) &&
+                        !string.Equals(conflictingTag, tag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        collidedKeys.Add(normalizedTag);
+                        byNormalizedToken.Remove(normalizedTag);
+                        continue;
+                    }
+                    if (collidedKeys.Contains(normalizedTag))
+                        continue;
+
+                    emittedKeys[normalizedTag] = tag;
+
+                    if (!byNormalizedToken.ContainsKey(normalizedTag))
+                    {
+                        byNormalizedToken[normalizedTag] = name;
+                    }
+                }
+            }
+
+            foreach (var kvp in byNormalizedToken)
+            {
+                SetLiteralScopeSample(variableResolver, $"{prefix}{kvp.Key}", kvp.Value);
+            }
+        }
     }
 
 }

@@ -1,6 +1,6 @@
 import { PropertyApiModel, PropertyValueDto } from '../../apis/dorc-api';
 
-export class PropertyValueDtoExtended implements PropertyValueDto {
+export class VariableValueDtoExtended implements PropertyValueDto {
   Id?: number;
 
   Value?: string | null;

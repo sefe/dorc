@@ -22,7 +22,7 @@ export interface GenericScriptTemplate {
     | 'Messaging & Certificates';
   description: string;
   parameters: GenericScriptParameter[];
-  requiredEnvironmentProperties?: string[];
+  requiredEnvironmentVariables?: string[];
 }
 
 export interface ParsedScriptPath {
@@ -66,14 +66,14 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
       },
       {
         name: 'productNamesEnvironment',
-        label: 'Environment suffix property (productNamesEnvironment)',
-        placeholder: 'Optional property name',
+        label: 'Environment suffix variable (productNamesEnvironment)',
+        placeholder: 'Optional variable name',
         required: false,
         helperText:
-          'Optional environment property appended to productNames when installed side-by-side.'
+          'Optional environment variable appended to productNames when installed side-by-side.'
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'DropFolder',
       'EnvMgtDBServer',
       'EnvMgtDBName',
@@ -132,7 +132,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         helperText: 'DACPAC filename located in the build drop folder.'
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'SQLPackagePath',
       'DACPACPublishProfile',
       'DACPACBlackList',
@@ -157,7 +157,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         helperText: 'DACPAC filename located in the build drop folder.'
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'SQLPackagePath',
       'DACPACPublishProfile',
       'DACPACBlackList',
@@ -183,7 +183,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
           'DACPAC filename identifying the target database permissions set.'
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'SQLPackagePath',
       'DACPACPublishProfile',
       'DACPACBlackList',
@@ -208,7 +208,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         helperText: 'DACPAC filename used to resolve the target database.'
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'DropFolder',
       'EnvMgtDBServer',
       'EnvMgtDBName',
@@ -234,7 +234,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: true
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'DropFolder',
       'EnvMgtDBServer',
       'EnvMgtDBName',
@@ -258,7 +258,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: true
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'DropFolder',
       'EnvMgtDBServer',
       'EnvMgtDBName',
@@ -299,7 +299,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
           'Optional child folder under the ActiveBatch application folder.'
       }
     ],
-    requiredEnvironmentProperties: ['ABDestinationPath']
+    requiredEnvironmentVariables: ['ABDestinationPath']
   },
   {
     id: 'deploy-activebatch-shared-objects',
@@ -323,7 +323,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: ['ABDestinationPath']
+    requiredEnvironmentVariables: ['ABDestinationPath']
   },
   {
     id: 'install-activebatch-v12-agent',
@@ -347,7 +347,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: true
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'AB_Agent_V12_InstallFolder',
       'AB_Agent_UserName',
       'EnvMgtDBServer',
@@ -427,10 +427,19 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         name: 'destinationFolder',
         label: 'Destination folder (destinationFolder)',
         placeholder: 'e.g. ConsoleApps\\MyService',
-        required: false
+        required: false,
+        helperText: 'Optional relative subfolder under DestinationToCopyPath.'
+      },
+      {
+        name: 'DestinationToCopyPath',
+        label: 'Destination copy path (DestinationToCopyPath)',
+        placeholder: 'e.g. ${STP_DAS_DestinationPath}',
+        required: false,
+        helperText:
+          'Target UNC or directory path (overrides environment DestinationToCopyPath).'
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'DropFolder',
       'DestinationToCopyPath',
       'DeploymentServiceAccount',
@@ -498,7 +507,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: true
       }
     ],
-    requiredEnvironmentProperties: ['IntuneAppSecret', 'DropFolder']
+    requiredEnvironmentVariables: ['IntuneAppSecret', 'DropFolder']
   },
   {
     id: 'install-chocolatey',
@@ -514,7 +523,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         label: 'Target server type (BaseBuildServerType)',
         placeholder: 'e.g. APP',
         required: false,
-        helperText: 'Can be supplied here or via environment properties.'
+        helperText: 'Can be supplied here or via environment variables.'
       }
     ]
   },
@@ -540,7 +549,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: ['Choco_PackageRepo', 'Choco_BinarySource']
+    requiredEnvironmentVariables: ['Choco_PackageRepo', 'Choco_BinarySource']
   },
   {
     id: 'windows-features',
@@ -558,7 +567,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'CoreCodeSxSFolder',
       'BaseBuildFeatures',
       'DeploymentServiceAccount',
@@ -581,7 +590,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'EnvMgtDBName',
       'EnvMgtDBServer',
       'BaseBuildDotNetVersion',
@@ -604,7 +613,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'RecycleEnv_Action',
       'EnvMgtDBServer',
       'EnvMgtDBName'
@@ -649,7 +658,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: ['SSIS_Server', 'SSIS_Db']
+    requiredEnvironmentVariables: ['SSIS_Server', 'SSIS_Db']
   },
   {
     id: 'deploy-ssis-packages-azure',
@@ -666,7 +675,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: true
       }
     ],
-    requiredEnvironmentProperties: ['SSIS_Server_Azure', 'SSIS_Db_Azure']
+    requiredEnvironmentVariables: ['SSIS_Server_Azure', 'SSIS_Db_Azure']
   },
   {
     id: 'configure-ssis-projects',
@@ -684,7 +693,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: ['SSIS_Server', 'SSIS_Db']
+    requiredEnvironmentVariables: ['SSIS_Server', 'SSIS_Db']
   },
   {
     id: 'deploy-ssrs-reports',
@@ -695,7 +704,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
     description:
       'Publishes SQL Server Reporting Services (SSRS) report definitions and data sources.',
     parameters: [],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'SSRS_RootFolder',
       'SSRS_ReportingServerURI'
     ]
@@ -728,7 +737,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
         required: false
       }
     ],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'CertTemplate',
       'CertSubjectName',
       'CertDnsNames',
@@ -744,7 +753,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
     description:
       'Configures RabbitMQ virtual hosts, exchanges, queues, and bindings via the management API.',
     parameters: [],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'DropFolder',
       'RMQConfigFileName',
       'RMQConfigUsername',
@@ -761,7 +770,7 @@ export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
     description:
       'Applies RabbitMQ broker definitions from the drop folder to the management API.',
     parameters: [],
-    requiredEnvironmentProperties: [
+    requiredEnvironmentVariables: [
       'DropFolder',
       'RMQManagementApiUrl',
       'RMQConfigUsername',
@@ -826,7 +835,9 @@ export function parseScriptPathValue(
         const args: Array<{ key: string; value: string }> = [];
         for (const entry of rawArgs) {
           if (entry && typeof entry === 'object') {
-            for (const [key, value] of Object.entries(entry)) {
+            const firstPair = Object.entries(entry)[0];
+            if (firstPair) {
+              const [key, value] = firstPair;
               args.push({
                 key,
                 value: value == null ? '' : String(value)

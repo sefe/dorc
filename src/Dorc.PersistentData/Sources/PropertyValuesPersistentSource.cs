@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
 using Dorc.ApiModel;
@@ -8,6 +9,8 @@ using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Environment = Dorc.PersistentData.Model.Environment;
 using Property = Dorc.PersistentData.Model.Property;
 
@@ -21,16 +24,19 @@ namespace Dorc.PersistentData.Sources
         private readonly IPropertyEncryptor _encrypt;
         private readonly Dictionary<PropertyFilter, string> _filters = new Dictionary<PropertyFilter, string>();
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly ILogger<PropertyValuesPersistentSource> _logger;
 
         public PropertyValuesPersistentSource(
             IDeploymentContextFactory contextFactory,
             IPropertyEncryptor propertyEncrypt,
-            IClaimsPrincipalReader claimsPrincipalReader
+            IClaimsPrincipalReader claimsPrincipalReader,
+            ILogger<PropertyValuesPersistentSource>? logger = null
             )
         {
             _contextFactory = contextFactory;
             _encrypt = propertyEncrypt;
             _claimsPrincipalReader = claimsPrincipalReader;
+            _logger = logger ?? NullLogger<PropertyValuesPersistentSource>.Instance;
         }
 
         public bool Remove(long? propertyValueId)
@@ -156,6 +162,25 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
+        public PropertyValueDto[] GetSecurePropertyValuesByPage(int limit, int page, bool decryptProperty = false)
+        {
+            using (var context = _contextFactory.GetContext())
+            {
+                var skip = (page - 1) * limit;
+                return context.PropertyValues
+                    .Include(pv => pv.Filters)
+                    .Include(pv => pv.Property)
+                    .Where(pv => pv.Property.Secure)
+                    .OrderBy(pv => pv.Id)
+                    .Skip(skip)
+                    .Take(limit)
+                    .AsNoTracking()
+                    .ToList()
+                    .SelectMany(pv => MapToScopedPropertyValueDtos(pv, decryptProperty))
+                    .ToArray();
+            }
+        }
+
         public void ReassignPropertyValues(IDeploymentContext context, Environment oldEnv, string newEnvName)
         {
             var propertyValueFilters = context.PropertyValueFilters.Where(pvf => pvf.Value == oldEnv.Name).ToList();
@@ -173,6 +198,11 @@ namespace Dorc.PersistentData.Sources
                 var property = context.Properties.First(p =>
                     EF.Functions.Collate(p.Name, DeploymentContext.CaseInsensitiveCollation)
                         == EF.Functions.Collate(propertyValueDto.Property.Name, DeploymentContext.CaseInsensitiveCollation));
+                if (propertyValueDto.Property.Secure && !property.Secure)
+                {
+                    throw new InvalidOperationException(
+                        "Error: property metadata - secure values don't match, and cannot be edited via this API");
+                }
                 var propertyValue = MapToPropertyValue(propertyValueDto, property);
                 if (property.Secure)
                 {
@@ -743,6 +773,85 @@ namespace Dorc.PersistentData.Sources
             }
 
             return properties;
+        }
+
+        private PropertyValueDto[] MapToScopedPropertyValueDtos(PropertyValue pv, bool decryptProperty)
+        {
+            string? resolvedValue;
+            if (decryptProperty)
+            {
+                try
+                {
+                    resolvedValue = GetPropertyValue(pv);
+                }
+                catch (CryptographicException ex)
+                {
+                    LogSecureValueDecryptionFailure(pv, ex);
+                    resolvedValue = null;
+                }
+                catch (FormatException ex)
+                {
+                    LogSecureValueDecryptionFailure(pv, ex);
+                    resolvedValue = null;
+                }
+                catch (JsonException ex)
+                {
+                    LogSecureValueDecryptionFailure(pv, ex);
+                    resolvedValue = null;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    LogSecureValueDecryptionFailure(pv, ex);
+                    resolvedValue = null;
+                }
+            }
+            else
+            {
+                resolvedValue = pv.Value;
+            }
+
+            var propertyModel = new PropertyApiModel
+            {
+                Id = pv.Property.Id,
+                Name = pv.Property.Name,
+                Secure = pv.Property.Secure,
+                IsArray = pv.Property.IsArray
+            };
+
+            if (pv.Filters == null || pv.Filters.Count == 0)
+            {
+                return new[]
+                {
+                    new PropertyValueDto
+                    {
+                        Id = pv.Id,
+                        Value = resolvedValue,
+                        Property = propertyModel,
+                        PropertyValueFilter = null,
+                        PropertyValueFilterId = null
+                    }
+                };
+            }
+
+            return pv.Filters
+                .Select(filter => new PropertyValueDto
+                {
+                    Id = pv.Id,
+                    Value = resolvedValue,
+                    Property = propertyModel,
+                    PropertyValueFilter = filter.Value,
+                    PropertyValueFilterId = filter.Id
+                })
+                .ToArray();
+        }
+
+        private void LogSecureValueDecryptionFailure(PropertyValue pv, Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to decrypt stored secure PropertyValue Id={PropertyValueId} for Property='{PropertyName}'.",
+                pv.Id,
+                pv.Property.Name);
         }
 
         private PropertyValueDto MapToPropertyValueDto(PropertyValue pv, bool decryptProperty = false)
