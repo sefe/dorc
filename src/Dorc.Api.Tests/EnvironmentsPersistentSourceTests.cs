@@ -1004,17 +1004,19 @@ namespace Dorc.Api.Tests
             Assert.IsTrue(secureDecrypted.All(p => p.Value.StartsWith("dec:", StringComparison.Ordinal)));
 
             // Verify per-value decryption failure handling logs without secret value and continues scanning remaining values
-            encryptor.DecryptValue("cipher-global").Returns(_ => throw new InvalidOperationException("Corrupted ciphertext"));
+            encryptor.DecryptValue("cipher-global").Returns(_ => throw new System.Security.Cryptography.CryptographicException("Corrupted ciphertext"));
+            encryptor.DecryptValue("cipher-env").Returns(_ => throw new FormatException("Invalid base64"));
+            encryptor.DecryptValue("cipher-parent").Returns(_ => throw new System.Text.Json.JsonException("Invalid json"));
+            encryptor.DecryptValue("cipher-global-null").Returns(_ => throw new InvalidOperationException("Corrupted state"));
             var propLogger = Substitute.For<ILogger<PropertyValuesPersistentSource>>();
             var propSourceWithLogger = new PropertyValuesPersistentSource(_contextFactory, encryptor, _claimsPrincipalReader, propLogger);
             var resilientPage = propSourceWithLogger.GetSecurePropertyValuesByPage(10, 1, true);
             Assert.AreEqual(5, resilientPage.Length);
-            Assert.IsNull(resilientPage.Single(p => p.Id == pvGlobalSec.Id).Value);
-            Assert.IsTrue(resilientPage.Where(p => p.Id != pvGlobalSec.Id).All(p => p.Value != null && p.Value.StartsWith("dec:", StringComparison.Ordinal)));
+            Assert.IsTrue(resilientPage.All(p => p.Value == null));
 
-            // Also exercise null logger branch on decryption failure
+            // Also exercise default NullLogger branch on decryption failure
             var resilientPageNoLogger = propSource.GetSecurePropertyValuesByPage(10, 1, true);
-            Assert.IsNull(resilientPageNoLogger.Single(p => p.Id == pvGlobalSec.Id).Value);
+            Assert.IsTrue(resilientPageNoLogger.All(p => p.Value == null));
         }
     }
 }

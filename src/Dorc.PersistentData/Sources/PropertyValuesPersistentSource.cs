@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
 using Dorc.ApiModel;
@@ -9,6 +10,7 @@ using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Environment = Dorc.PersistentData.Model.Environment;
 using Property = Dorc.PersistentData.Model.Property;
 
@@ -22,7 +24,7 @@ namespace Dorc.PersistentData.Sources
         private readonly IPropertyEncryptor _encrypt;
         private readonly Dictionary<PropertyFilter, string> _filters = new Dictionary<PropertyFilter, string>();
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
-        private readonly ILogger<PropertyValuesPersistentSource>? _logger;
+        private readonly ILogger<PropertyValuesPersistentSource> _logger;
 
         public PropertyValuesPersistentSource(
             IDeploymentContextFactory contextFactory,
@@ -34,7 +36,7 @@ namespace Dorc.PersistentData.Sources
             _contextFactory = contextFactory;
             _encrypt = propertyEncrypt;
             _claimsPrincipalReader = claimsPrincipalReader;
-            _logger = logger;
+            _logger = logger ?? NullLogger<PropertyValuesPersistentSource>.Instance;
         }
 
         public bool Remove(long? propertyValueId)
@@ -782,13 +784,24 @@ namespace Dorc.PersistentData.Sources
                 {
                     resolvedValue = GetPropertyValue(pv);
                 }
-                catch (Exception ex)
+                catch (CryptographicException ex)
                 {
-                    _logger.LogWarning(
-                        ex,
-                        "Failed to decrypt stored secure PropertyValue Id={PropertyValueId} for Property='{PropertyName}'.",
-                        pv.Id,
-                        pv.Property.Name);
+                    LogSecureValueDecryptionFailure(pv, ex);
+                    resolvedValue = null;
+                }
+                catch (FormatException ex)
+                {
+                    LogSecureValueDecryptionFailure(pv, ex);
+                    resolvedValue = null;
+                }
+                catch (JsonException ex)
+                {
+                    LogSecureValueDecryptionFailure(pv, ex);
+                    resolvedValue = null;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    LogSecureValueDecryptionFailure(pv, ex);
                     resolvedValue = null;
                 }
             }
@@ -830,6 +843,15 @@ namespace Dorc.PersistentData.Sources
                     PropertyValueFilterId = filter.Id
                 })
                 .ToArray();
+        }
+
+        private void LogSecureValueDecryptionFailure(PropertyValue pv, Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Failed to decrypt stored secure PropertyValue Id={PropertyValueId} for Property='{PropertyName}'.",
+                pv.Id,
+                pv.Property.Name);
         }
 
         private PropertyValueDto MapToPropertyValueDto(PropertyValue pv, bool decryptProperty = false)
