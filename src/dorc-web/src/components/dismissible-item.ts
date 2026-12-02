@@ -64,6 +64,11 @@ export class DismissibleItem extends LitElement {
         color: #b45309;
       }
 
+      .banner__badge vaadin-icon {
+        width: 13px;
+        height: 13px;
+      }
+
       .banner__text {
         flex: 1;
         min-width: 0;
@@ -77,12 +82,16 @@ export class DismissibleItem extends LitElement {
   }
 
   render() {
+    const isWarning = this.variant === 'warning';
     const badgeLabel =
-      this.title ||
-      (this.variant === 'warning' ? 'Secure Environment' : 'Standard Scope');
+      this.title || (isWarning ? 'Secure Environment' : 'Standard Scope');
+    const badgeIcon = isWarning ? 'dorc:secret' : 'dorc:info';
     return html`
       <div class="banner" role="status">
-        <span class="banner__badge">${badgeLabel}</span>
+        <span class="banner__badge"
+          ><vaadin-icon icon="${badgeIcon}" aria-hidden="true"></vaadin-icon
+          ><span>${badgeLabel}</span></span
+        >
         <div class="banner__text">${this.message}</div>
         ${
           this.message

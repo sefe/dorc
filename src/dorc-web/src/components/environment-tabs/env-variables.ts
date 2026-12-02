@@ -1,4 +1,6 @@
 import '@vaadin/checkbox';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import { columnBodyRenderer, columnHeaderRenderer } from '@vaadin/grid/lit';
 import { css, PropertyValues } from 'lit';
 import '../dorc-spinner';
@@ -291,8 +293,17 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       }
 
       .fn-capability-banner__title {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         font-weight: 700;
         color: #6d28d9;
+      }
+
+      .fn-capability-banner__title vaadin-icon {
+        width: 13px;
+        height: 13px;
+        flex-shrink: 0;
       }
 
       .fn-capability-grid {
@@ -1755,12 +1766,12 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                         ? html`matching
                             <code
                               >${
-                              this.inlineDollarQuery
-                                .toLowerCase()
-                                .startsWith('fn:')
-                                ? this.inlineDollarQuery
-                                : `$${this.inlineDollarQuery}`
-                            }</code
+                                this.inlineDollarQuery
+                                  .toLowerCase()
+                                  .startsWith('fn:')
+                                  ? this.inlineDollarQuery
+                                  : `$${this.inlineDollarQuery}`
+                              }</code
                             >`
                         : html``
                     }</span
@@ -1786,7 +1797,11 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                 aria-label="fn: C# expression capabilities"
               >
                 <div class="fn-capability-banner__title">
-                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.title}
+                  <vaadin-icon
+                    icon="dorc:code"
+                    aria-hidden="true"
+                  ></vaadin-icon>
+                  <span>${FN_EXPRESSION_CAPABILITY_SUMMARY.title}</span>
                 </div>
                 <div class="fn-capability-grid">
                   ${FN_EXPRESSION_CAPABILITY_SUMMARY.capabilities.map(

@@ -474,8 +474,17 @@ export class PageVariables extends PageElement {
       }
 
       .fn-capability-banner__title {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         font-weight: 700;
         color: #6d28d9;
+      }
+
+      .fn-capability-banner__title vaadin-icon {
+        width: 13px;
+        height: 13px;
+        flex-shrink: 0;
       }
 
       .fn-capability-grid {
@@ -1795,7 +1804,11 @@ export class PageVariables extends PageElement {
                 aria-label="fn: C# expression capabilities"
               >
                 <div class="fn-capability-banner__title">
-                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.title}
+                  <vaadin-icon
+                    icon="dorc:code"
+                    aria-hidden="true"
+                  ></vaadin-icon>
+                  <span>${FN_EXPRESSION_CAPABILITY_SUMMARY.title}</span>
                 </div>
                 <div class="fn-capability-grid">
                   ${FN_EXPRESSION_CAPABILITY_SUMMARY.capabilities.map(

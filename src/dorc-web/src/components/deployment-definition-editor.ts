@@ -1043,9 +1043,16 @@ export class DeploymentDefinitionEditor extends LitElement {
                       aria-label="fn: C# expression capabilities"
                       style="padding: 6px 8px; border-radius: 4px; background: rgba(124, 58, 237, 0.08); border: 1px solid rgba(124, 58, 237, 0.25); font-size: 0.72rem;"
                     >
-                      <strong style="color: #6d28d9;"
-                        >${FN_EXPRESSION_CAPABILITY_SUMMARY.title}</strong
+                      <strong
+                        style="color: #6d28d9; display: inline-flex; align-items: center; gap: 5px;"
                       >
+                        <vaadin-icon
+                          icon="dorc:code"
+                          aria-hidden="true"
+                          style="width: 13px; height: 13px; flex-shrink: 0;"
+                        ></vaadin-icon>
+                        <span>${FN_EXPRESSION_CAPABILITY_SUMMARY.title}</span>
+                      </strong>
                       <div style="font-size: 0.68rem; opacity: 0.85;">
                         ${FN_EXPRESSION_CAPABILITY_SUMMARY.previewNote}
                       </div>
