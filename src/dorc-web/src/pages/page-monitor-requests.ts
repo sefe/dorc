@@ -77,6 +77,8 @@ export class PageMonitorRequests
 
   private silentRefresh = new SilentGridRefresher(() => this.grid);
 
+  private activeMonitorRequests = 0;
+
   private hubConnection: HubConnection | undefined;
 
   @property({ type: Boolean }) isLoading = true;
@@ -158,6 +160,8 @@ export class PageMonitorRequests
 
     const api = new RequestStatusesApi(dorcApiConfiguration);
     this.silentRefresh.requestStarted();
+    this.activeMonitorRequests += 1;
+    this.isSearching = true;
     api
       .requestStatusesPut({
         pagedDataOperators: {
@@ -204,6 +208,7 @@ export class PageMonitorRequests
           console.error(errMessage, err);
           callback([], 0);
           this.silentRefresh.requestFinished();
+          this.monitorRequestFinished();
           this.dispatchEvent(
             new CustomEvent('searching-requests-finished', {
               detail: { TotalItems: 0 },
@@ -214,6 +219,7 @@ export class PageMonitorRequests
         },
         complete: () => {
           this.silentRefresh.requestFinished();
+          this.monitorRequestFinished();
           this.monitorRequestsLoaded();
         }
       });
@@ -252,7 +258,11 @@ export class PageMonitorRequests
   private startedTimeFilterChanged(event: CustomEvent) {
     this.startedTimeFilter = event.detail.value ?? '';
     this.grid?.clearCache();
-    this.isSearching = true;
+  }
+
+  private monitorRequestFinished() {
+    this.activeMonitorRequests = Math.max(0, this.activeMonitorRequests - 1);
+    this.isSearching = this.activeMonitorRequests > 0;
   }
 
   private stopHubConnection(): Promise<void> {
@@ -685,7 +695,6 @@ export class PageMonitorRequests
           break;
       }
       this.grid?.clearCache();
-      this.isSearching = true;
     },
     400 // debounce wait time
   );
@@ -705,8 +714,6 @@ export class PageMonitorRequests
   private searchingRequestsFinished(e: CustomEvent) {
     const data: GetRequestStatusesListResponseDto = e.detail;
     this.noResults = data.TotalItems === 0;
-
-    this.isSearching = false;
   }
 
   private monitorRequestsLoaded() {
