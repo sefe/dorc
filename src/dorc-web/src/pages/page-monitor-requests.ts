@@ -14,6 +14,7 @@ import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/grid/vaadin-grid-sorter';
 import '@vaadin/icon';
 import '../icons/dorc-icons.js';
+import '@vaadin/combo-box';
 import '@vaadin/text-field';
 import { css, PropertyValueMap } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
@@ -58,6 +59,14 @@ const project = 'Project';
 const environment = 'EnvironmentName';
 const buildNumber = 'BuildNumber';
 const id = 'Id';
+const startedTimeOptions = [
+  { label: 'Last 15 min', value: 'last15Minutes' },
+  { label: 'Last 30 min', value: 'last30Minutes' },
+  { label: 'Last 1 hour', value: 'lastHour' },
+  { label: 'Last 2 hours', value: 'last2Hours' },
+  { label: 'Today', value: 'today' },
+  { label: 'Yesterday', value: 'yesterday' }
+];
 
 @customElement('page-monitor-requests')
 export class PageMonitorRequests
@@ -92,6 +101,7 @@ export class PageMonitorRequests
   projectFilter: string = '';
   envFilter: string = '';
   buildFilter: string = '';
+  startedTimeFilter = '';
 
   private monitorDataProvider = (
     params: GridDataProviderParams<DeploymentRequestApiModel>,
@@ -131,6 +141,21 @@ export class PageMonitorRequests
         value: this.componentsFilter
       });
     }
+
+    const startedTimeRange = this.getStartedTimeRange();
+    if (startedTimeRange) {
+      params.filters.push({
+        path: 'StartedTimeFrom',
+        value: startedTimeRange.from.toISOString()
+      });
+      if (startedTimeRange.before) {
+        params.filters.push({
+          path: 'StartedTimeBefore',
+          value: startedTimeRange.before.toISOString()
+        });
+      }
+    }
+
     const api = new RequestStatusesApi(dorcApiConfiguration);
     this.silentRefresh.requestStarted();
     api
@@ -193,6 +218,42 @@ export class PageMonitorRequests
         }
       });
   };
+
+  private getStartedTimeRange(): { from: Date; before?: Date } | undefined {
+    const now = new Date();
+    switch (this.startedTimeFilter) {
+      case 'last15Minutes':
+        return { from: new Date(now.getTime() - 15 * 60 * 1000) };
+      case 'last30Minutes':
+        return { from: new Date(now.getTime() - 30 * 60 * 1000) };
+      case 'lastHour':
+        return { from: new Date(now.getTime() - 60 * 60 * 1000) };
+      case 'last2Hours':
+        return { from: new Date(now.getTime() - 2 * 60 * 60 * 1000) };
+      case 'today':
+        return {
+          from: new Date(now.getFullYear(), now.getMonth(), now.getDate())
+        };
+      case 'yesterday': {
+        const before = new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getDate()
+        );
+        const from = new Date(before);
+        from.setDate(from.getDate() - 1);
+        return { from, before };
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  private startedTimeFilterChanged(event: CustomEvent) {
+    this.startedTimeFilter = event.detail.value ?? '';
+    this.grid?.clearCache();
+    this.isSearching = true;
+  }
 
   private stopHubConnection(): Promise<void> {
     if (!this.hubConnection) {
@@ -407,8 +468,8 @@ export class PageMonitorRequests
         </vaadin-grid-column>
         <vaadin-grid-column
           resizable
+          ${columnHeaderRenderer(this.timingsHeaderRenderer, [])}
           ${columnBodyRenderer(this.timingsRenderer, [])}
-          header="Timings"
           auto-width
           ?hidden="${this._narrowScreen}"
         ></vaadin-grid-column>
@@ -856,6 +917,20 @@ export class PageMonitorRequests
       .canResume=${!!item.UserEditable && item.Status === 'Paused'}
     ></request-controls>`;
   }
+
+  timingsHeaderRenderer = () => html`
+    <vaadin-combo-box
+      placeholder="Timings"
+      clear-button-visible
+      .items="${startedTimeOptions}"
+      item-label-path="label"
+      item-value-path="value"
+      .value="${this.startedTimeFilter}"
+      @value-changed="${this.startedTimeFilterChanged}"
+      theme="small"
+      style="width: 150px;"
+    ></vaadin-combo-box>
+  `;
 
   idHeaderRenderer = () => html`
     <vaadin-horizontal-layout
