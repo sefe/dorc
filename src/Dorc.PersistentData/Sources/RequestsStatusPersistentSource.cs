@@ -1,6 +1,7 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using System.Linq.Expressions;
 using System.Security.Principal;
+using System.Globalization;
 using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Extensions;
@@ -66,6 +67,26 @@ namespace Dorc.PersistentData.Sources
                             var environmentName = pagedDataFilter.FilterValue;
                             if (!string.IsNullOrEmpty(environmentName))
                                 reqStatusesQueryable = reqStatusesQueryable.Where(req => req.EnvironmentName == environmentName);
+                            continue;
+                        }
+
+                        if (pagedDataFilter.Path == "StartedTimeFrom" ||
+                            pagedDataFilter.Path == "StartedTimeBefore")
+                        {
+                            if (DateTimeOffset.TryParse(
+                                    pagedDataFilter.FilterValue,
+                                    CultureInfo.InvariantCulture,
+                                    DateTimeStyles.None,
+                                    out var startedTime))
+                            {
+                                if (pagedDataFilter.Path == "StartedTimeFrom")
+                                    reqStatusesQueryable = reqStatusesQueryable.Where(req =>
+                                        req.StartedTime.HasValue && req.StartedTime.Value >= startedTime);
+                                else
+                                    reqStatusesQueryable = reqStatusesQueryable.Where(req =>
+                                        req.StartedTime.HasValue && req.StartedTime.Value < startedTime);
+                            }
+
                             continue;
                         }
 
