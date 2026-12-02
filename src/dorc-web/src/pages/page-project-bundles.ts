@@ -134,6 +134,11 @@ export class PageProjectBundles extends ResponsiveMixin(PageElement) {
         flex-wrap: wrap;
       }
 
+      .header vaadin-combo-box {
+        padding: 0;
+        margin: 0;
+      }
+
       h2 {
         margin: 0;
         color: #333;

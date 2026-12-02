@@ -158,8 +158,16 @@ export class PageScriptsList extends ResponsiveMixin(PageElement) {
         --indent-size: 1em;
       }
       .definitions-link {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
         padding: var(--lumo-space-s);
         color: var(--dorc-text-secondary-strong);
+      }
+      .definitions-link vaadin-text-field {
+        padding: 0;
+        margin: 0;
       }
       .definitions-link a {
         color: var(--dorc-link-color);

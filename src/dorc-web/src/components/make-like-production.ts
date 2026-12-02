@@ -231,6 +231,12 @@ export class MakeLikeProduction extends LitElement {
       }
       .override-value-stack vaadin-text-field {
         width: 100%;
+        padding: 0;
+        margin: 0;
+      }
+      .override-variable-combo {
+        padding: 0;
+        margin: 0;
       }
       .override-action-col {
         display: flex;

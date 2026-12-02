@@ -270,7 +270,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     }
     .generic-script-header {
       display: flex;
-      align-items: flex-end;
+      align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: var(--lumo-space-s) var(--lumo-space-m);
@@ -279,7 +279,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     }
     .generic-script-title-group {
       display: flex;
-      align-items: flex-end;
+      align-items: center;
       flex-wrap: wrap;
       gap: var(--lumo-space-s);
       flex: 1 1 340px;
@@ -288,25 +288,29 @@ export class DeploymentDefinitionEditor extends LitElement {
     .generic-script-title-group vaadin-combo-box {
       flex: 1 1 300px;
       max-width: 440px;
+      padding: 0;
+      margin: 0;
     }
     .generic-script-header strong {
       font-size: var(--lumo-font-size-s);
     }
     .generic-header-controls {
       display: flex;
-      align-items: flex-end;
+      align-items: center;
       gap: var(--lumo-space-xs);
       flex-wrap: wrap;
     }
     .generic-header-controls vaadin-combo-box {
       width: 210px;
       max-width: 100%;
+      padding: 0;
+      margin: 0;
     }
     .generic-category-badge {
       display: inline-flex;
       align-items: center;
       height: 24px;
-      margin-bottom: 4px;
+      margin-top: 1.125rem;
       padding: 0 9px;
       border-radius: 999px;
       font-size: 11px;
@@ -663,7 +667,12 @@ export class DeploymentDefinitionEditor extends LitElement {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: var(--lumo-space-xs);
-      align-items: end;
+      align-items: center;
+    }
+    .inline-create-box vaadin-text-field,
+    .inline-create-box vaadin-password-field {
+      padding: 0;
+      margin: 0;
     }
     @media (max-width: 768px) {
       .fields,
