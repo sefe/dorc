@@ -326,13 +326,8 @@ describe('deployment-definition-editor', () => {
     const inlineBox = editor.shadowRoot!.querySelector('.inline-create-box');
     expect(inlineBox).not.to.equal(null);
 
-    // Open inline value $x$ token picker and verify fn: capability banner toggles on filter
+    // Open inline value $x$ token picker and verify fn: capability banner toggles when filtering by fn:
     (editor as any).inlineValuePickerOpen = true;
-    await editor.updateComplete;
-    expect(
-      editor.shadowRoot!.querySelector('.fn-capability-banner')
-    ).not.to.equal(null);
-    (editor as any).inlineValuePickerFilter = '$Environment';
     await editor.updateComplete;
     expect(editor.shadowRoot!.querySelector('.fn-capability-banner')).to.equal(
       null

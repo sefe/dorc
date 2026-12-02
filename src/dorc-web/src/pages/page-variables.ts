@@ -945,7 +945,7 @@ export class PageVariables extends PageElement {
                                       class="remove-array-item-btn"
                                       aria-label="Remove array item ${item}"
                                       @click="${() =>
-                                      this._removeStagedArrayItem(idx)}"
+                                        this._removeStagedArrayItem(idx)}"
                                     >
                                       ×
                                     </button>
@@ -959,8 +959,8 @@ export class PageVariables extends PageElement {
                                 id="clear-array-items-btn"
                                 theme="small tertiary error"
                                 @click="${() => {
-                                this.newArrayItems = [];
-                              }}"
+                                  this.newArrayItems = [];
+                                }}"
                                 >Clear</vaadin-button
                               >`
                             : html``
@@ -1731,9 +1731,7 @@ export class PageVariables extends PageElement {
     )
       .trim()
       .toLowerCase();
-    const showFnCapabilityBanner =
-      activeQuery.startsWith('fn') ||
-      items.some(i => i.ValueOption.toLowerCase().startsWith('fn:'));
+    const showFnCapabilityBanner = activeQuery.startsWith('fn');
     return html`
       <div
         id="dollarTokenIntellisensePopover"
@@ -1766,12 +1764,12 @@ export class PageVariables extends PageElement {
                         ? html`matching
                             <code
                               >${
-                              this.inlineDollarQuery
-                                .toLowerCase()
-                                .startsWith('fn:')
-                                ? this.inlineDollarQuery
-                                : `$${this.inlineDollarQuery}`
-                            }</code
+                                this.inlineDollarQuery
+                                  .toLowerCase()
+                                  .startsWith('fn:')
+                                  ? this.inlineDollarQuery
+                                  : `$${this.inlineDollarQuery}`
+                              }</code
                             >`
                         : html``
                     }</span

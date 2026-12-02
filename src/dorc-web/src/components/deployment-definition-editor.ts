@@ -1014,9 +1014,7 @@ export class DeploymentDefinitionEditor extends LitElement {
       dollarTokens,
       this.inlineValuePickerFilter
     ).slice(0, 30);
-    const showFnCapabilityBanner =
-      filterLower.startsWith('fn') ||
-      filteredTokens.some(i => i.ValueOption.toLowerCase().startsWith('fn:'));
+    const showFnCapabilityBanner = filterLower.startsWith('fn');
 
     return html`
       ${

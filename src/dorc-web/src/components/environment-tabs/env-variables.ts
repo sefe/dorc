@@ -1722,9 +1722,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     )
       .trim()
       .toLowerCase();
-    const showFnCapabilityBanner =
-      activeQuery.startsWith('fn') ||
-      items.some(i => i.ValueOption.toLowerCase().startsWith('fn:'));
+    const showFnCapabilityBanner = activeQuery.startsWith('fn');
     return html`
       <div
         id="dollarTokenIntellisensePopover"
@@ -1743,29 +1741,29 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                     placeholder="Explore $ tokens or fn: C# expressions by name, value, or category..."
                     .value="${this.tokenExplorerSearchQuery}"
                     @input="${(e: Event) => {
-                    const input = e.currentTarget as HTMLInputElement;
-                    this.tokenExplorerSearchQuery = input.value ?? '';
-                    this.activeTokenCompletionIndex = 0;
-                  }}"
+                      const input = e.currentTarget as HTMLInputElement;
+                      this.tokenExplorerSearchQuery = input.value ?? '';
+                      this.activeTokenCompletionIndex = 0;
+                    }}"
                     @keydown="${this._onNewVariableValueKeyDown}"
                   />
                 `
               : html`
                   <span
                     ><strong>$ Token IntelliSense</strong> ${
-                    this.inlineDollarQuery
-                      ? html`matching
-                          <code
-                            >${
-                            this.inlineDollarQuery
-                              .toLowerCase()
-                              .startsWith('fn:')
-                              ? this.inlineDollarQuery
-                              : `$${this.inlineDollarQuery}`
-                          }</code
-                          >`
-                      : html``
-                  }</span
+                      this.inlineDollarQuery
+                        ? html`matching
+                            <code
+                              >${
+                              this.inlineDollarQuery
+                                .toLowerCase()
+                                .startsWith('fn:')
+                                ? this.inlineDollarQuery
+                                : `$${this.inlineDollarQuery}`
+                            }</code
+                            >`
+                        : html``
+                    }</span
                   >
                   <span>↑↓ navigate · Tab/Enter insert · Esc close</span>
                 `
@@ -1792,11 +1790,11 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                 </div>
                 <div class="fn-capability-grid">
                   ${FN_EXPRESSION_CAPABILITY_SUMMARY.capabilities.map(
-                  cap =>
-                    html`<div class="fn-capability-chip">
-                      <strong>${cap.label}:</strong> ${cap.detail}
-                    </div>`
-                )}
+                    cap =>
+                      html`<div class="fn-capability-chip">
+                        <strong>${cap.label}:</strong> ${cap.detail}
+                      </div>`
+                  )}
                 </div>
                 <div class="fn-capability-note">
                   ${FN_EXPRESSION_CAPABILITY_SUMMARY.previewNote}
@@ -1819,21 +1817,21 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                   return html`
                     <div
                       class="token-intellisense-item ${
-                      idx === this.activeTokenCompletionIndex ? 'active' : ''
-                    }"
+                        idx === this.activeTokenCompletionIndex ? 'active' : ''
+                      }"
                       role="option"
                       tabindex="-1"
                       aria-selected="${idx === this.activeTokenCompletionIndex}"
                       data-token="${item.ValueOption}"
                       @mousedown="${(e: MouseEvent) => e.preventDefault()}"
                       @click="${() =>
-                      this.insertTokenIntoValue(item.ValueOption)}"
+                        this.insertTokenIntoValue(item.ValueOption)}"
                       @keydown="${(e: KeyboardEvent) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        this.insertTokenIntoValue(item.ValueOption);
-                      }
-                    }}"
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          this.insertTokenIntoValue(item.ValueOption);
+                        }
+                      }}"
                     >
                       <div class="token-intellisense-item-top">
                         <code class="token-intellisense-name"

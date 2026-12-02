@@ -264,9 +264,7 @@ describe('grid data providers survive a host re-render', () => {
       '#dollarTokenIntellisensePopover'
     );
     expect(popoverEl).to.not.equal(null);
-    expect(
-      popoverEl?.querySelector('.fn-capability-banner__title')?.textContent
-    ).to.contain('fn: evaluates any C# expression');
+    expect(popoverEl?.querySelector('.fn-capability-banner')).to.equal(null);
 
     valInput.value = '$Serv';
     if (innerInput) {
