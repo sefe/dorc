@@ -139,12 +139,22 @@ describe('grid data providers survive a host re-render', () => {
     await settle();
 
     const dismissible = el.shadowRoot?.querySelector('dismissible-item') as
-      | (HTMLElement & { message?: string })
+      | (HTMLElement & {
+          message?: string;
+          variant?: string;
+          title?: string;
+          updateComplete?: Promise<unknown>;
+        })
       | null;
     expect(dismissible).to.not.equal(null);
+    expect(dismissible?.variant).to.equal('warning');
+    expect(dismissible?.title).to.equal('Secure Environment');
     expect(dismissible?.message).to.contain(
       'This environment is secure (Secure = true): global (default) variable values are excluded during deployments'
     );
+    expect(
+      dismissible?.shadowRoot?.querySelector('.banner__badge')?.textContent
+    ).to.equal('Secure Environment');
 
     el.environment = {
       EnvironmentName: 'STP UT 01',
@@ -152,9 +162,52 @@ describe('grid data providers survive a host re-render', () => {
     };
     await el.updateComplete;
     const nextDismissible = el.shadowRoot?.querySelector('dismissible-item') as
-      | (HTMLElement & { message?: string })
+      | (HTMLElement & {
+          message?: string;
+          variant?: string;
+          title?: string;
+          updateComplete?: Promise<unknown>;
+        })
       | null;
-    expect(nextDismissible?.message).to.contain('This environment is not secure');
+    expect(nextDismissible?.variant).to.equal('info');
+    expect(nextDismissible?.title).to.equal('Standard Scope');
+    expect(nextDismissible?.message).to.contain(
+      'This environment is not secure'
+    );
+    expect(
+      nextDismissible?.shadowRoot?.querySelector('.banner__badge')?.textContent
+    ).to.equal('Standard Scope');
+
+    // Verify DismissibleItem fallback title, empty message branch, and close button click
+    const standaloneBanner = document.createElement(
+      'dismissible-item'
+    ) as HTMLElement & {
+      message: string;
+      variant: 'info' | 'warning';
+      title: string;
+      updateComplete: Promise<unknown>;
+    };
+    document.body.appendChild(standaloneBanner);
+    await standaloneBanner.updateComplete;
+    expect(
+      standaloneBanner.shadowRoot?.querySelector('.banner__badge')?.textContent
+    ).to.equal('Standard Scope');
+    expect(
+      standaloneBanner.shadowRoot?.querySelector('.banner__close')
+    ).to.equal(null);
+    standaloneBanner.variant = 'warning';
+    standaloneBanner.message = 'Warning notice';
+    await standaloneBanner.updateComplete;
+    expect(
+      standaloneBanner.shadowRoot?.querySelector('.banner__badge')?.textContent
+    ).to.equal('Secure Environment');
+    const closeBtn = standaloneBanner.shadowRoot?.querySelector(
+      '.banner__close'
+    ) as HTMLElement | null;
+    expect(closeBtn).to.not.equal(null);
+    closeBtn?.click();
+    expect(standaloneBanner.style.display).to.equal('none');
+    standaloneBanner.remove();
 
     // Non-destructive built-in variable insertion + one-click lone $ escape on env-variables
     const valInput = el.shadowRoot?.querySelector(
@@ -207,9 +260,13 @@ describe('grid data providers survive a host re-render', () => {
     expect(exploreBtn).to.not.equal(null);
     exploreBtn?.click();
     await el.updateComplete;
+    const popoverEl = el.shadowRoot?.querySelector(
+      '#dollarTokenIntellisensePopover'
+    );
+    expect(popoverEl).to.not.equal(null);
     expect(
-      el.shadowRoot?.querySelector('#dollarTokenIntellisensePopover')
-    ).to.not.equal(null);
+      popoverEl?.querySelector('.fn-capability-banner__title')?.textContent
+    ).to.contain('fn: evaluates any C# expression');
 
     valInput.value = '$Serv';
     if (innerInput) {
@@ -219,6 +276,13 @@ describe('grid data providers survive a host re-render', () => {
     valInput.dispatchEvent(new Event('input', { bubbles: true }));
     await el.updateComplete;
 
+    // When filtering by $Serv (non-fn), fn capability banner hides
+    expect(
+      el.shadowRoot
+        ?.querySelector('#dollarTokenIntellisensePopover')
+        ?.querySelector('.fn-capability-banner')
+    ).to.equal(null);
+
     const optionEl = el.shadowRoot?.querySelector(
       '.token-intellisense-item[data-token="$ServerNames_STP_Strategies$"]'
     ) as HTMLElement | null;
@@ -226,6 +290,20 @@ describe('grid data providers survive a host re-render', () => {
     optionEl?.click();
     await el.updateComplete;
     expect(valInput.value).to.equal('$ServerNames_STP_Strategies$');
+
+    // Typing fn: in env-variables shows fn: C# templates and the capability banner
+    valInput.value = 'fn:';
+    if (innerInput) {
+      innerInput.value = 'fn:';
+      innerInput.setSelectionRange(3, 3);
+    }
+    valInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await el.updateComplete;
+    expect(
+      el.shadowRoot
+        ?.querySelector('#dollarTokenIntellisensePopover')
+        ?.querySelector('.fn-capability-banner')
+    ).to.not.equal(null);
 
     el.remove();
   });

@@ -229,9 +229,8 @@ describe('page-variables Secure toggle', () => {
   it('opens inline $ IntelliSense on typing $Serv, supports $x$ explorer, excludes semicolon tags, and renders live tokenised segment pills', async () => {
     const { of } = await import('rxjs');
     const { PropertyValuesApi } = await import('../../src/apis/dorc-api');
-    const { segmentizeDollarValueWithTraces } = await import(
-      '../../src/variable-resolution/resolution-presentation'
-    );
+    const { segmentizeDollarValueWithTraces } =
+      await import('../../src/variable-resolution/resolution-presentation');
 
     const scopeSpy = vi
       .spyOn(PropertyValuesApi.prototype, 'propertyValuesScopeOptionsGet')
@@ -396,10 +395,28 @@ describe('page-variables Secure toggle', () => {
       expect(popover).not.toBeNull();
       expect((page as any).inlineDollarQuery).toBe('fn:');
       expect(
+        popover?.querySelector('.fn-capability-banner__title')?.textContent
+      ).toContain('fn: evaluates any C# expression');
+      expect(
         (page as any)
           .getFilteredCompletionTokens()
           .every((t: { ValueOption: string }) =>
             t.ValueOption.startsWith('fn:')
+          )
+      ).toBe(true);
+      // Filtering fn: by category label (e.g. fn:conditional) returns conditional C# templates
+      valInput.value = 'fn:conditional';
+      if (innerInput) {
+        innerInput.value = 'fn:conditional';
+        innerInput.setSelectionRange(14, 14);
+      }
+      valInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+      expect(
+        (page as any)
+          .getFilteredCompletionTokens()
+          .every((t: { CategoryLabel: string }) =>
+            t.CategoryLabel.toLowerCase().includes('conditional')
           )
       ).toBe(true);
 

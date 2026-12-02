@@ -358,21 +358,21 @@ namespace Dorc.Core
 
         public void SetGlobalPropertyValues(IVariableResolver variableResolver, System.Security.Principal.IPrincipal user)
         {
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentName, "<EnvironmentName>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentShortName, "<EnvironmentShortName>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.AllServers, "<AllServers>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentServers, "<EnvironmentServers>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurFileShare, "<EndurFileShare>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurConfigurationFile, "<EndurConfigurationFile>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurDatabaseName, "<EndurDatabaseName>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurDatabaseServer, "<EndurDatabaseServer>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ReportingDatabaseName, "<ReportingDatabaseName>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ReportingDatabaseServer, "<ReportingDatabaseServer>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.SsisPackageServer, "<SsisPackageServer>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ExternalDatabaseName, "<ExternalDatabaseName>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ExternalDatabaseServer, "<ExternalDatabaseServer>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.DatabasePermissions, "<DatabasePermissions>");
-            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvOwnerEmails, "<EnvOwnerEmails>");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentName, "Target environment name (select a Scope to preview)");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentShortName, "Short environment code (e.g. DV01, QA02)");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.AllServers, "Array of server names attached to the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentServers, "Server details & Windows services attached to the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurFileShare, "Environment file share path (from environment details)");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurConfigurationFile, "Endur configuration file path for the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurDatabaseName, "Database name tagged 'Endur' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EndurDatabaseServer, "Database server tagged 'Endur' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ReportingDatabaseName, "Database name tagged 'Endur Reporting' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ReportingDatabaseServer, "Database server tagged 'Endur Reporting' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.SsisPackageServer, "SSIS package server (database server tagged 'Endur Reporting')");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ExternalDatabaseName, "Database name tagged 'Endur External' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.ExternalDatabaseServer, "Database server tagged 'Endur External' on the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.DatabasePermissions, "Database user & role permissions for the target environment");
+            SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvOwnerEmails, "Environment owner email addresses (semicolon-delimited)");
 
             var servers = (_serversPersistentSource.GetServers(user) ?? Array.Empty<ServerApiModel>()).ToArray();
             AddGlobalTagSamples(
@@ -393,7 +393,7 @@ namespace Dorc.Core
             var containers = (_containersPersistentSource.GetAll() ?? Array.Empty<ContainerApiModel>()).ToArray();
             if (containers.Length > 0)
             {
-                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentContainers, "<EnvironmentContainers>");
+                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentContainers, "Container details attached to the target environment");
                 AddGlobalTagSamples(
                     variableResolver,
                     PropertyValueScopeOptionsFixed.ContainerNames,
@@ -403,7 +403,7 @@ namespace Dorc.Core
             var cloudResources = (_cloudResourcesPersistentSource.GetAll() ?? Array.Empty<CloudResourceApiModel>()).ToArray();
             if (cloudResources.Length > 0)
             {
-                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentCloudResources, "<EnvironmentCloudResources>");
+                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentCloudResources, "Cloud resource details attached to the target environment");
                 AddGlobalTagSamples(
                     variableResolver,
                     PropertyValueScopeOptionsFixed.CloudResourceNames,
@@ -413,7 +413,7 @@ namespace Dorc.Core
             var apiRegistrations = (_apiRegistrationsPersistentSource.GetAll() ?? Array.Empty<ApiRegistrationApiModel>()).ToArray();
             if (apiRegistrations.Length > 0)
             {
-                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentApiRegistrations, "<EnvironmentApiRegistrations>");
+                SetLiteralScopeSample(variableResolver, PropertyValueScopeOptionsFixed.EnvironmentApiRegistrations, "API registration details attached to the target environment");
                 AddGlobalTagSamples(
                     variableResolver,
                     PropertyValueScopeOptionsFixed.ApiRegistrationNames,
@@ -431,7 +431,7 @@ namespace Dorc.Core
             string prefix,
             IEnumerable<(string? Name, IEnumerable<string> Tags)> taggedItems)
         {
-            var byNormalizedToken = new Dictionary<string, List<string>>(TagString.Comparer);
+            var byNormalizedToken = new Dictionary<string, string>(TagString.Comparer);
             var emittedKeys = new Dictionary<string, string>(TagString.Comparer);
             var collidedKeys = new HashSet<string>(TagString.Comparer);
             foreach (var (name, tags) in taggedItems)
@@ -454,29 +454,16 @@ namespace Dorc.Core
 
                     emittedKeys[normalizedTag] = tag;
 
-                    if (!byNormalizedToken.TryGetValue(normalizedTag, out var list))
+                    if (!byNormalizedToken.ContainsKey(normalizedTag))
                     {
-                        list = new List<string>();
-                        byNormalizedToken[normalizedTag] = list;
+                        byNormalizedToken[normalizedTag] = name;
                     }
-                    if (!list.Contains(name, StringComparer.OrdinalIgnoreCase))
-                        list.Add(name);
                 }
             }
 
             foreach (var kvp in byNormalizedToken)
             {
-                if (kvp.Value.Count > 1)
-                {
-                    var arr = kvp.Value.ToArray();
-                    variableResolver.SetPropertyValue(
-                        $"{prefix}{kvp.Key}",
-                        new VariableValue { Value = arr, Type = arr.GetType() });
-                }
-                else
-                {
-                    SetLiteralScopeSample(variableResolver, $"{prefix}{kvp.Key}", kvp.Value[0]);
-                }
+                SetLiteralScopeSample(variableResolver, $"{prefix}{kvp.Key}", kvp.Value);
             }
         }
     }

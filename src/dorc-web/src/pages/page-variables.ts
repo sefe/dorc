@@ -53,6 +53,7 @@ import {
   detectActiveDollarCompletion,
   evaluateDollarValuePreview,
   filterInsertableDollarTokens,
+  FN_EXPRESSION_CAPABILITY_SUMMARY,
   formatSampleResolvedPreview,
   InsertableDollarTokenOption,
   inspectUnescapedDollars,
@@ -259,7 +260,9 @@ export class PageVariables extends PageElement {
         display: inline-flex;
         align-items: center;
         gap: 12px;
-        padding-top: 25px;
+        margin-top: 1.125rem;
+        min-height: var(--lumo-size-m, 2.25rem);
+        padding-top: 0;
         white-space: nowrap;
       }
 
@@ -287,7 +290,9 @@ export class PageVariables extends PageElement {
         display: flex;
         align-items: center;
         gap: 8px;
-        padding-top: 25px;
+        margin-top: 1.125rem;
+        min-height: var(--lumo-size-m, 2.25rem);
+        padding-top: 0;
         white-space: nowrap;
       }
 
@@ -456,6 +461,42 @@ export class PageVariables extends PageElement {
       .token-intellisense-list {
         overflow-y: auto;
         max-height: 240px;
+      }
+
+      .fn-capability-banner {
+        padding: 8px 10px;
+        background: rgba(124, 58, 237, 0.08);
+        border-bottom: 1px solid rgba(124, 58, 237, 0.25);
+        font-size: var(--lumo-font-size-xxs, 0.72rem);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .fn-capability-banner__title {
+        font-weight: 700;
+        color: #6d28d9;
+      }
+
+      .fn-capability-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 3px 8px;
+      }
+
+      .fn-capability-chip {
+        font-size: 0.69rem;
+        line-height: 1.3;
+        color: var(--lumo-body-text-color, inherit);
+      }
+
+      .fn-capability-chip strong {
+        color: #6d28d9;
+      }
+
+      .fn-capability-note {
+        font-size: 0.68rem;
+        color: var(--lumo-secondary-text-color);
       }
 
       .token-intellisense-item {
@@ -783,7 +824,7 @@ export class PageVariables extends PageElement {
                         placeholder="Variable value (type $ or Ctrl+Space for tokens)..."
                         helper-text="${
                           this.selectedPropertyIsArray
-                            ? "Add items one by one with '+ Add Item' or enter a JSON array [\"a\",\"b\"]"
+                            ? 'Add items one by one with \'+ Add Item\' or enter a JSON array ["a","b"]'
                             : 'Use $VariableName$ for references; $$ escapes a literal $'
                         }"
                         @keydown="${(e: KeyboardEvent) => {
@@ -887,37 +928,43 @@ export class PageVariables extends PageElement {
                         <strong style="font-size: var(--lumo-font-size-xs);">
                           Array Items (${this.newArrayItems.length}):
                         </strong>
-                        ${this.newArrayItems.length === 0
-                          ? html`<span
-                              style="font-size: var(--lumo-font-size-xs); color: var(--lumo-secondary-text-color);"
-                              >No items staged yet — type an item and click "+ Add Item", or click "Add Variable Value" to save directly.</span
-                            >`
-                          : this.newArrayItems.map(
-                              (item, idx) => html`
-                                <span class="array-item-chip">
-                                  <span class="array-item-text">${item}</span>
-                                  <button
-                                    type="button"
-                                    class="remove-array-item-btn"
-                                    aria-label="Remove array item ${item}"
-                                    @click="${() =>
+                        ${
+                          this.newArrayItems.length === 0
+                            ? html`<span
+                                style="font-size: var(--lumo-font-size-xs); color: var(--lumo-secondary-text-color);"
+                                >No items staged yet — type an item and click "+
+                                Add Item", or click "Add Variable Value" to save
+                                directly.</span
+                              >`
+                            : this.newArrayItems.map(
+                                (item, idx) => html`
+                                  <span class="array-item-chip">
+                                    <span class="array-item-text">${item}</span>
+                                    <button
+                                      type="button"
+                                      class="remove-array-item-btn"
+                                      aria-label="Remove array item ${item}"
+                                      @click="${() =>
                                       this._removeStagedArrayItem(idx)}"
-                                  >
-                                    ×
-                                  </button>
-                                </span>
-                              `
-                            )}
-                        ${this.newArrayItems.length > 0
-                          ? html`<vaadin-button
-                              id="clear-array-items-btn"
-                              theme="small tertiary error"
-                              @click="${() => {
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                `
+                              )
+                        }
+                        ${
+                          this.newArrayItems.length > 0
+                            ? html`<vaadin-button
+                                id="clear-array-items-btn"
+                                theme="small tertiary error"
+                                @click="${() => {
                                 this.newArrayItems = [];
                               }}"
-                              >Clear</vaadin-button
-                            >`
-                          : html``}
+                                >Clear</vaadin-button
+                              >`
+                            : html``
+                        }
                       </div>`
                     : html``
                 }
@@ -1100,9 +1147,11 @@ export class PageVariables extends PageElement {
   private propertyNameRenderer = (property: PropertyApiModel) =>
     html`<div title="${property.Name}">
       ${property.Name}
-      ${property.IsArray
-        ? html`<span class="array-badge">[Array]</span>`
-        : html``}
+      ${
+        property.IsArray
+          ? html`<span class="array-badge">[Array]</span>`
+          : html``
+      }
     </div>`;
 
   validateNewVariable() {
@@ -1353,7 +1402,8 @@ export class PageVariables extends PageElement {
         this.addingVariableValue = false;
         this.addValueGeneration++;
         this.selectedPropertyIsArray = existingProperty?.IsArray ?? false;
-        if (checkboxSecure) checkboxSecure.checked = existingProperty?.Secure ?? false;
+        if (checkboxSecure)
+          checkboxSecure.checked = existingProperty?.Secure ?? false;
         if (checkboxArray) checkboxArray.checked = this.selectedPropertyIsArray;
         this.loadVariableValues();
         this.loadScopeOptions(this.newVariableScope);
@@ -1674,6 +1724,16 @@ export class PageVariables extends PageElement {
       return html``;
     }
     const items = this.getFilteredCompletionTokens();
+    const activeQuery = (
+      this.tokenExplorerMode
+        ? this.tokenExplorerSearchQuery
+        : this.inlineDollarQuery
+    )
+      .trim()
+      .toLowerCase();
+    const showFnCapabilityBanner =
+      activeQuery.startsWith('fn') ||
+      items.some(i => i.ValueOption.toLowerCase().startsWith('fn:'));
     return html`
       <div
         id="dollarTokenIntellisensePopover"
@@ -1689,32 +1749,32 @@ export class PageVariables extends PageElement {
                     id="tokenExplorerSearchInput"
                     class="token-intellisense-search"
                     type="text"
-                    placeholder="Explore $ tokens by name, value, or category..."
+                    placeholder="Explore $ tokens or fn: C# expressions by name, value, or category..."
                     .value="${this.tokenExplorerSearchQuery}"
                     @input="${(e: Event) => {
-                    const input = e.currentTarget as HTMLInputElement;
-                    this.tokenExplorerSearchQuery = input.value ?? '';
-                    this.activeTokenCompletionIndex = 0;
-                  }}"
+                      const input = e.currentTarget as HTMLInputElement;
+                      this.tokenExplorerSearchQuery = input.value ?? '';
+                      this.activeTokenCompletionIndex = 0;
+                    }}"
                     @keydown="${this._onNewVariableValueKeyDown}"
                   />
                 `
               : html`
                   <span
                     ><strong>$ Token IntelliSense</strong> ${
-                    this.inlineDollarQuery
-                      ? html`matching
-                          <code
-                            >${
-                            this.inlineDollarQuery
-                              .toLowerCase()
-                              .startsWith('fn:')
-                              ? this.inlineDollarQuery
-                              : `$${this.inlineDollarQuery}`
-                          }</code
-                          >`
-                      : html``
-                  }</span
+                      this.inlineDollarQuery
+                        ? html`matching
+                            <code
+                              >${
+                              this.inlineDollarQuery
+                                .toLowerCase()
+                                .startsWith('fn:')
+                                ? this.inlineDollarQuery
+                                : `$${this.inlineDollarQuery}`
+                            }</code
+                            >`
+                        : html``
+                    }</span
                   >
                   <span>↑↓ navigate · Tab/Enter insert · Esc close</span>
                 `
@@ -1729,6 +1789,30 @@ export class PageVariables extends PageElement {
             ×
           </button>
         </div>
+        ${
+          showFnCapabilityBanner
+            ? html`<div
+                class="fn-capability-banner"
+                role="note"
+                aria-label="fn: C# expression capabilities"
+              >
+                <div class="fn-capability-banner__title">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.title}
+                </div>
+                <div class="fn-capability-grid">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.capabilities.map(
+                    cap =>
+                      html`<div class="fn-capability-chip">
+                        <strong>${cap.label}:</strong> ${cap.detail}
+                      </div>`
+                  )}
+                </div>
+                <div class="fn-capability-note">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.previewNote}
+                </div>
+              </div>`
+            : html``
+        }
         <div class="token-intellisense-list">
           ${
             items.length === 0
@@ -1744,21 +1828,21 @@ export class PageVariables extends PageElement {
                   return html`
                     <div
                       class="token-intellisense-item ${
-                      idx === this.activeTokenCompletionIndex ? 'active' : ''
-                    }"
+                        idx === this.activeTokenCompletionIndex ? 'active' : ''
+                      }"
                       role="option"
                       tabindex="-1"
                       aria-selected="${idx === this.activeTokenCompletionIndex}"
                       data-token="${item.ValueOption}"
                       @mousedown="${(e: MouseEvent) => e.preventDefault()}"
                       @click="${() =>
-                      this.insertTokenIntoValue(item.ValueOption)}"
+                        this.insertTokenIntoValue(item.ValueOption)}"
                       @keydown="${(e: KeyboardEvent) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        this.insertTokenIntoValue(item.ValueOption);
-                      }
-                    }}"
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          this.insertTokenIntoValue(item.ValueOption);
+                        }
+                      }}"
                     >
                       <div class="token-intellisense-item-top">
                         <code class="token-intellisense-name"
@@ -2210,20 +2294,19 @@ export class PageVariables extends PageElement {
   }
 
   private getNewVariableValueInputText(): string {
-    const input = this.shadowRoot?.querySelector(
-      '#newVariableValue'
-    ) as (TextField & { _inputElementValue?: string }) | null;
+    const input = this.shadowRoot?.querySelector('#newVariableValue') as
+      (TextField & { _inputElementValue?: string }) | null;
     const value = input?.value || input?._inputElementValue || '';
     return value.trim();
   }
 
   private clearNewVariableValueInput(): void {
-    const input = this.shadowRoot?.querySelector(
-      '#newVariableValue'
-    ) as (TextField & {
-      _inputElementValue?: string;
-      _lastCustomValue?: string;
-    }) | null;
+    const input = this.shadowRoot?.querySelector('#newVariableValue') as
+      | (TextField & {
+          _inputElementValue?: string;
+          _lastCustomValue?: string;
+        })
+      | null;
     if (input) {
       input.value = '';
       input._inputElementValue = '';
@@ -2272,9 +2355,8 @@ export class PageVariables extends PageElement {
 
   _addVariableValueClick() {
     if (this.addingVariableValue) return;
-    const textField = this.shadowRoot?.querySelector(
-      '#newVariableValue'
-    ) as (TextField & { _inputElementValue?: string }) | null;
+    const textField = this.shadowRoot?.querySelector('#newVariableValue') as
+      (TextField & { _inputElementValue?: string }) | null;
     const api = new PropertyValuesApi(dorcApiConfiguration);
     const existingProperty = this.properties?.find(
       value => value.Name === this.propertyName

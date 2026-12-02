@@ -171,21 +171,94 @@ const RUNTIME_DOLLAR_TOKENS: Array<{ name: string; description: string }> = [
   }
 ];
 
+export const FN_EXPRESSION_CAPABILITY_SUMMARY = {
+  title:
+    'fn: evaluates any C# expression via Roslyn after $Variable$ expansion',
+  capabilities: [
+    {
+      label: 'String & Interpolation',
+      detail:
+        'ToLowerInvariant, ToUpperInvariant, Replace, Trim, Substring, Split, Join, $"..."'
+    },
+    {
+      label: 'Conditional & Null-Coalescing',
+      detail: 'condition ? a : b, a ?? b, ==, !=, &&, ||, string.IsNullOrEmpty'
+    },
+    {
+      label: 'Paths, Math & Indexing',
+      detail:
+        'System.IO.Path.Combine, Math.Max/Min/Round, int.Parse, + - * / %, array[0]'
+    },
+    {
+      label: 'Dates & GUIDs (Deploy-Time)',
+      detail:
+        'System.DateTime.UtcNow.ToString(...), System.Guid.NewGuid().ToString()'
+    }
+  ],
+  previewNote:
+    'Deterministic expressions (strings, math, ternary ?:) preview live; Path / DateTime / Guid evaluate at deploy time. Typing $ inside fn: autocompletes $Variable$ tokens.'
+};
+
 const FN_EXPRESSION_SNIPPETS: Array<{
   snippet: string;
   description: string;
+  categoryLabel: string;
 }> = [
   {
-    snippet: 'fn:System.IO.Path.Combine("$DropFolder$", "app")',
-    description: 'C# Path.Combine with $Variable$ expansion'
+    snippet: 'fn:"$EnvironmentShortName$".ToLowerInvariant()',
+    description:
+      'String transform — lowercase / uppercase (ToLowerInvariant, ToUpperInvariant, Trim)',
+    categoryLabel: 'fn: C# String'
   },
   {
-    snippet: 'fn:"$EnvironmentShortName$".ToLowerInvariant()',
-    description: 'C# string transformation on a $Variable$ token'
+    snippet: 'fn:"$EnvironmentName$".Replace(" ", "-")',
+    description:
+      'String replace / substring — e.g. normalize spaces or strip prefixes',
+    categoryLabel: 'fn: C# String'
+  },
+  {
+    snippet:
+      'fn:$"{$EnvironmentShortName$.ToLowerInvariant()}-{$BuildNumber$}"',
+    description:
+      'C# string interpolation ($"...") combining multiple $Variable$ tokens',
+    categoryLabel: 'fn: C# Interpolation'
+  },
+  {
+    snippet: 'fn:"$IsProd$" == "True" ? "Production" : "NonProd"',
+    description:
+      'Conditional ternary (?:) — branch value by environment or flag',
+    categoryLabel: 'fn: C# Conditional'
+  },
+  {
+    snippet:
+      'fn:string.IsNullOrEmpty("$CustomPort$") ? "8080" : "$CustomPort$"',
+    description:
+      'Fallback when a variable is empty (string.IsNullOrEmpty / ?? coalescing)',
+    categoryLabel: 'fn: C# Conditional'
+  },
+  {
+    snippet: 'fn:System.IO.Path.Combine("$DropFolder$", "app")',
+    description:
+      'Path manipulation (Path.Combine, GetFileName, GetDirectoryName)',
+    categoryLabel: 'fn: C# Path'
+  },
+  {
+    snippet: 'fn:int.Parse("$BasePort$") + 100',
+    description:
+      'Numeric & Math arithmetic (+, -, *, /, Math.Max, Math.Min, Convert.ToInt32)',
+    categoryLabel: 'fn: C# Math'
+  },
+  {
+    snippet: 'fn:string.Join(",", $AllServers$)',
+    description:
+      'Join or index array tokens (string.Join, $AllServers$[0], .Split)',
+    categoryLabel: 'fn: C# Array'
   },
   {
     snippet: 'fn:System.DateTime.UtcNow.ToString("yyyyMMdd")',
-    description: 'Dynamic UTC date string evaluated at deploy time'
+    description:
+      'Dynamic UTC timestamp or GUID evaluated at deploy time (DateTime.UtcNow, Guid.NewGuid)',
+    categoryLabel: 'fn: C# Deploy-Time'
   }
 ];
 
@@ -247,7 +320,7 @@ export function buildInsertableDollarTokens(
     result.push({
       ValueOption: expr.snippet,
       SampleResolvedValue: expr.description,
-      CategoryLabel: 'fn: C# Expression'
+      CategoryLabel: expr.categoryLabel
     });
   }
 
@@ -770,13 +843,15 @@ export function filterInsertableDollarTokens(
       const sample = formatSampleResolvedPreview(
         opt.SampleResolvedValue
       ).toLowerCase();
+      const category = opt.CategoryLabel.toLowerCase();
       if (!tokenName.startsWith(EXPRESSION_PREFIX)) {
         return false;
       }
       return (
         !fnSubQuery ||
         tokenName.includes(fnSubQuery) ||
-        sample.includes(fnSubQuery)
+        sample.includes(fnSubQuery) ||
+        category.includes(fnSubQuery)
       );
     });
     if (fnMatches.length > 0) {

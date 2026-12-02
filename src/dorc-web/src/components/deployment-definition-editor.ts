@@ -40,6 +40,8 @@ import {
   buildInsertableDollarTokens,
   detectActiveDollarCompletion,
   evaluateDollarValuePreview,
+  filterInsertableDollarTokens,
+  FN_EXPRESSION_CAPABILITY_SUMMARY,
   inspectParameterBindingSyntax,
   inspectUnescapedDollars,
   lookupTrace,
@@ -1008,16 +1010,13 @@ export class DeploymentDefinitionEditor extends LitElement {
       this.inlineNewPropertyName
     );
     const filterLower = this.inlineValuePickerFilter.trim().toLowerCase();
-    const filteredTokens = dollarTokens
-      .filter(t =>
-        !filterLower
-          ? true
-          : t.ValueOption.toLowerCase().includes(filterLower) ||
-            String(t.SampleResolvedValue ?? '')
-              .toLowerCase()
-              .includes(filterLower)
-      )
-      .slice(0, 30);
+    const filteredTokens = filterInsertableDollarTokens(
+      dollarTokens,
+      this.inlineValuePickerFilter
+    ).slice(0, 30);
+    const showFnCapabilityBanner =
+      filterLower.startsWith('fn') ||
+      filteredTokens.some(i => i.ValueOption.toLowerCase().startsWith('fn:'));
 
     return html`
       ${
@@ -1028,7 +1027,7 @@ export class DeploymentDefinitionEditor extends LitElement {
               aria-label="Insert $Variable$ token into initial value"
             >
               <vaadin-text-field
-                placeholder="Search $ServerNames_&lt;Tag&gt;$, $EnvironmentName$, or $Variable$..."
+                placeholder="Search $ServerNames_&lt;Tag&gt;$, $EnvironmentName$, fn:, or $Variable$..."
                 clear-button-visible
                 theme="small"
                 .value=${live(this.inlineValuePickerFilter)}
@@ -1038,6 +1037,23 @@ export class DeploymentDefinitionEditor extends LitElement {
                   ).value;
                 }}
               ></vaadin-text-field>
+              ${
+                showFnCapabilityBanner
+                  ? html`<div
+                      class="fn-capability-banner"
+                      role="note"
+                      aria-label="fn: C# expression capabilities"
+                      style="padding: 6px 8px; border-radius: 4px; background: rgba(124, 58, 237, 0.08); border: 1px solid rgba(124, 58, 237, 0.25); font-size: 0.72rem;"
+                    >
+                      <strong style="color: #6d28d9;"
+                        >${FN_EXPRESSION_CAPABILITY_SUMMARY.title}</strong
+                      >
+                      <div style="font-size: 0.68rem; opacity: 0.85;">
+                        ${FN_EXPRESSION_CAPABILITY_SUMMARY.previewNote}
+                      </div>
+                    </div>`
+                  : nothing
+              }
               <div class="param-picker-list">
                 ${filteredTokens.map(
                   opt =>
@@ -2095,50 +2111,50 @@ export class DeploymentDefinitionEditor extends LitElement {
                                         aria-label=${param.label}
                                         theme="small"
                                         .items=${
-                                        currentVal &&
-                                        !param.options.includes(currentVal)
-                                          ? [...param.options, currentVal]
-                                          : param.options
-                                      }
+                                          currentVal &&
+                                          !param.options.includes(currentVal)
+                                            ? [...param.options, currentVal]
+                                            : param.options
+                                        }
                                         allow-custom-value
                                         .value=${live(currentVal)}
                                         .readonly=${this.readonly}
                                         ?required=${Boolean(param.required)}
                                         @focus=${() => {
-                                        this.activeParameterKey = param.name;
-                                      }}
+                                          this.activeParameterKey = param.name;
+                                        }}
                                         @custom-value-set=${(
-                                        event: CustomEvent<string>
-                                      ) => {
-                                        const customVal = event.detail ?? '';
-                                        if (customVal !== currentVal) {
-                                          this.setGenericArgument(
-                                            template!.scriptPath,
-                                            parsed.arguments,
-                                            param.name,
-                                            customVal,
-                                            parsed.isJsonPath
-                                          );
-                                        }
-                                      }}
+                                          event: CustomEvent<string>
+                                        ) => {
+                                          const customVal = event.detail ?? '';
+                                          if (customVal !== currentVal) {
+                                            this.setGenericArgument(
+                                              template!.scriptPath,
+                                              parsed.arguments,
+                                              param.name,
+                                              customVal,
+                                              parsed.isJsonPath
+                                            );
+                                          }
+                                        }}
                                         @value-changed=${(
-                                        event: CustomEvent<{ value: string }>
-                                      ) => {
-                                        const nextVal =
-                                          event.detail?.value ??
-                                          (
-                                            event.currentTarget as HTMLInputElement
-                                          ).value;
-                                        if (nextVal !== currentVal) {
-                                          this.setGenericArgument(
-                                            template!.scriptPath,
-                                            parsed.arguments,
-                                            param.name,
-                                            nextVal,
-                                            parsed.isJsonPath
-                                          );
-                                        }
-                                      }}
+                                          event: CustomEvent<{ value: string }>
+                                        ) => {
+                                          const nextVal =
+                                            event.detail?.value ??
+                                            (
+                                              event.currentTarget as HTMLInputElement
+                                            ).value;
+                                          if (nextVal !== currentVal) {
+                                            this.setGenericArgument(
+                                              template!.scriptPath,
+                                              parsed.arguments,
+                                              param.name,
+                                              nextVal,
+                                              parsed.isJsonPath
+                                            );
+                                          }
+                                        }}
                                         @input=${updateParam}
                                         @change=${updateParam}
                                         >${suffixBtn}</vaadin-combo-box
@@ -2151,8 +2167,8 @@ export class DeploymentDefinitionEditor extends LitElement {
                                         .readonly=${this.readonly}
                                         ?required=${Boolean(param.required)}
                                         @focus=${() => {
-                                        this.activeParameterKey = param.name;
-                                      }}
+                                          this.activeParameterKey = param.name;
+                                        }}
                                         @input=${updateParam}
                                         @change=${updateParam}
                                         >${suffixBtn}</vaadin-text-field
@@ -2180,39 +2196,40 @@ export class DeploymentDefinitionEditor extends LitElement {
                                       theme="small tertiary"
                                       aria-label="Clear ${param.name}"
                                       @click=${() => {
-                                      const removedIndices: number[] = [];
-                                      parsed.arguments.forEach((a, idx) => {
-                                        if (
-                                          a.key.toLowerCase() ===
+                                        const removedIndices: number[] = [];
+                                        parsed.arguments.forEach((a, idx) => {
+                                          if (
+                                            a.key.toLowerCase() ===
+                                            param.name.toLowerCase()
+                                          ) {
+                                            removedIndices.push(idx);
+                                          }
+                                        });
+                                        this.removeRawArgumentIndices(
+                                          removedIndices
+                                        );
+                                        const nextRevealed = new Set(
+                                          this.revealedOptionalParams
+                                        );
+                                        nextRevealed.delete(
                                           param.name.toLowerCase()
-                                        ) {
-                                          removedIndices.push(idx);
-                                        }
-                                      });
-                                      this.removeRawArgumentIndices(
-                                        removedIndices
-                                      );
-                                      const nextRevealed = new Set(
-                                        this.revealedOptionalParams
-                                      );
-                                      nextRevealed.delete(
-                                        param.name.toLowerCase()
-                                      );
-                                      this.revealedOptionalParams =
-                                        nextRevealed;
-                                      const nextArgs = parsed.arguments.filter(
-                                        a =>
-                                          a.key.toLowerCase() !==
-                                          param.name.toLowerCase()
-                                      );
-                                      this.change({
-                                        ScriptPath: serializeScriptPathValue(
-                                          template!.scriptPath,
-                                          nextArgs,
-                                          parsed.isJsonPath
-                                        )
-                                      });
-                                    }}
+                                        );
+                                        this.revealedOptionalParams =
+                                          nextRevealed;
+                                        const nextArgs =
+                                          parsed.arguments.filter(
+                                            a =>
+                                              a.key.toLowerCase() !==
+                                              param.name.toLowerCase()
+                                          );
+                                        this.change({
+                                          ScriptPath: serializeScriptPathValue(
+                                            template!.scriptPath,
+                                            nextArgs,
+                                            parsed.isJsonPath
+                                          )
+                                        });
+                                      }}
                                       >Clear</vaadin-button
                                     >`
                                   : nothing

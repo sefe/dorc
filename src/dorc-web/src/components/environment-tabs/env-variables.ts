@@ -55,6 +55,7 @@ import {
   detectActiveDollarCompletion,
   evaluateDollarValuePreview,
   filterInsertableDollarTokens,
+  FN_EXPRESSION_CAPABILITY_SUMMARY,
   formatSampleResolvedPreview,
   InsertableDollarTokenOption,
   inspectUnescapedDollars,
@@ -194,7 +195,13 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       }
 
       .env-variable-add-actions {
-        padding-top: 16px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 1.125rem;
+        min-height: var(--lumo-size-m, 2.25rem);
+        padding-top: 0;
+        white-space: nowrap;
       }
 
       .value-resolver-stack {
@@ -271,6 +278,42 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       .token-intellisense-list {
         overflow-y: auto;
         max-height: 240px;
+      }
+
+      .fn-capability-banner {
+        padding: 8px 10px;
+        background: rgba(124, 58, 237, 0.08);
+        border-bottom: 1px solid rgba(124, 58, 237, 0.25);
+        font-size: var(--lumo-font-size-xxs, 0.72rem);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .fn-capability-banner__title {
+        font-weight: 700;
+        color: #6d28d9;
+      }
+
+      .fn-capability-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 3px 8px;
+      }
+
+      .fn-capability-chip {
+        font-size: 0.69rem;
+        line-height: 1.3;
+        color: var(--lumo-body-text-color, inherit);
+      }
+
+      .fn-capability-chip strong {
+        color: #6d28d9;
+      }
+
+      .fn-capability-note {
+        font-size: 0.68rem;
+        color: var(--lumo-secondary-text-color);
       }
 
       .token-intellisense-item {
@@ -739,11 +782,15 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                   this.environment?.EnvironmentSecure
                     ? html`<dismissible-item
                         key="secure-env-banner"
+                        variant="warning"
+                        title="Secure Environment"
                         style="flex: 0 1 auto; width: 100%;"
                         .message="${this.secureEnvironmentMessage}"
                       ></dismissible-item>`
                     : html`<dismissible-item
                         key="non-secure-env-banner"
+                        variant="info"
+                        title="Standard Scope"
                         style="flex: 0 1 auto; width: 100%;"
                         .message="${this.secureMessage}"
                       ></dismissible-item>`
@@ -1426,10 +1473,11 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       return;
     }
     try {
-      const traces = await defaultPropertyResolutionClientCache.resolveProperties(
-        { environmentName: this.environmentName || undefined },
-        referenced
-      );
+      const traces =
+        await defaultPropertyResolutionClientCache.resolveProperties(
+          { environmentName: this.environmentName || undefined },
+          referenced
+        );
       if (generation === this.draftPreviewGeneration) {
         this.draftPreviewTraces = traces;
       }
@@ -1447,7 +1495,9 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     const innerInput =
       textField?.inputElement ??
       (textField?.querySelector('input') as HTMLInputElement | null) ??
-      (textField?.shadowRoot?.querySelector('input') as HTMLInputElement | null);
+      (textField?.shadowRoot?.querySelector(
+        'input'
+      ) as HTMLInputElement | null);
     if (
       innerInput &&
       innerInput.value === current &&
@@ -1665,6 +1715,16 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       return html``;
     }
     const items = this.getFilteredCompletionTokens();
+    const activeQuery = (
+      this.tokenExplorerMode
+        ? this.tokenExplorerSearchQuery
+        : this.inlineDollarQuery
+    )
+      .trim()
+      .toLowerCase();
+    const showFnCapabilityBanner =
+      activeQuery.startsWith('fn') ||
+      items.some(i => i.ValueOption.toLowerCase().startsWith('fn:'));
     return html`
       <div
         id="dollarTokenIntellisensePopover"
@@ -1673,38 +1733,43 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         aria-label="$ Token IntelliSense"
       >
         <div class="token-intellisense-header">
-          ${this.tokenExplorerMode
-            ? html`
-                <input
-                  id="tokenExplorerSearchInput"
-                  class="token-intellisense-search"
-                  type="text"
-                  placeholder="Explore $ tokens by name, value, or category..."
-                  .value="${this.tokenExplorerSearchQuery}"
-                  @input="${(e: Event) => {
+          ${
+            this.tokenExplorerMode
+              ? html`
+                  <input
+                    id="tokenExplorerSearchInput"
+                    class="token-intellisense-search"
+                    type="text"
+                    placeholder="Explore $ tokens or fn: C# expressions by name, value, or category..."
+                    .value="${this.tokenExplorerSearchQuery}"
+                    @input="${(e: Event) => {
                     const input = e.currentTarget as HTMLInputElement;
                     this.tokenExplorerSearchQuery = input.value ?? '';
                     this.activeTokenCompletionIndex = 0;
                   }}"
-                  @keydown="${this._onNewVariableValueKeyDown}"
-                />
-              `
-            : html`
-                <span
-                  ><strong>$ Token IntelliSense</strong>
-                  ${this.inlineDollarQuery
-                    ? html`matching
-                        <code
-                          >${this.inlineDollarQuery
-                            .toLowerCase()
-                            .startsWith('fn:')
-                            ? this.inlineDollarQuery
-                            : `$${this.inlineDollarQuery}`}</code
-                        >`
-                    : html``}</span
-                >
-                <span>↑↓ navigate · Tab/Enter insert · Esc close</span>
-              `}
+                    @keydown="${this._onNewVariableValueKeyDown}"
+                  />
+                `
+              : html`
+                  <span
+                    ><strong>$ Token IntelliSense</strong> ${
+                    this.inlineDollarQuery
+                      ? html`matching
+                          <code
+                            >${
+                            this.inlineDollarQuery
+                              .toLowerCase()
+                              .startsWith('fn:')
+                              ? this.inlineDollarQuery
+                              : `$${this.inlineDollarQuery}`
+                          }</code
+                          >`
+                      : html``
+                  }</span
+                  >
+                  <span>↑↓ navigate · Tab/Enter insert · Esc close</span>
+                `
+          }
           <button
             type="button"
             class="scope-chip-remove"
@@ -1715,54 +1780,79 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
             ×
           </button>
         </div>
-        <div class="token-intellisense-list">
-          ${items.length === 0
+        ${
+          showFnCapabilityBanner
             ? html`<div
-                style="padding: 8px 10px; font-size: var(--lumo-font-size-xs, 0.78rem); color: var(--lumo-secondary-text-color);"
+                class="fn-capability-banner"
+                role="note"
+                aria-label="fn: C# expression capabilities"
               >
-                No matching $ tokens in scope
+                <div class="fn-capability-banner__title">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.title}
+                </div>
+                <div class="fn-capability-grid">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.capabilities.map(
+                  cap =>
+                    html`<div class="fn-capability-chip">
+                      <strong>${cap.label}:</strong> ${cap.detail}
+                    </div>`
+                )}
+                </div>
+                <div class="fn-capability-note">
+                  ${FN_EXPRESSION_CAPABILITY_SUMMARY.previewNote}
+                </div>
               </div>`
-            : items.map((item, idx) => {
-                const sampleText = formatSampleResolvedPreview(
-                  item.SampleResolvedValue
-                );
-                return html`
-                  <div
-                    class="token-intellisense-item ${idx ===
-                    this.activeTokenCompletionIndex
-                      ? 'active'
-                      : ''}"
-                    role="option"
-                    tabindex="-1"
-                    aria-selected="${idx === this.activeTokenCompletionIndex}"
-                    data-token="${item.ValueOption}"
-                    @mousedown="${(e: MouseEvent) => e.preventDefault()}"
-                    @click="${() =>
+            : html``
+        }
+        <div class="token-intellisense-list">
+          ${
+            items.length === 0
+              ? html`<div
+                  style="padding: 8px 10px; font-size: var(--lumo-font-size-xs, 0.78rem); color: var(--lumo-secondary-text-color);"
+                >
+                  No matching $ tokens in scope
+                </div>`
+              : items.map((item, idx) => {
+                  const sampleText = formatSampleResolvedPreview(
+                    item.SampleResolvedValue
+                  );
+                  return html`
+                    <div
+                      class="token-intellisense-item ${
+                      idx === this.activeTokenCompletionIndex ? 'active' : ''
+                    }"
+                      role="option"
+                      tabindex="-1"
+                      aria-selected="${idx === this.activeTokenCompletionIndex}"
+                      data-token="${item.ValueOption}"
+                      @mousedown="${(e: MouseEvent) => e.preventDefault()}"
+                      @click="${() =>
                       this.insertTokenIntoValue(item.ValueOption)}"
-                    @keydown="${(e: KeyboardEvent) => {
+                      @keydown="${(e: KeyboardEvent) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         this.insertTokenIntoValue(item.ValueOption);
                       }
                     }}"
-                  >
-                    <div class="token-intellisense-item-top">
-                      <code class="token-intellisense-name"
-                        >${item.ValueOption}</code
-                      >
-                      <span class="token-intellisense-category"
-                        >${item.CategoryLabel}</span
-                      >
-                    </div>
-                    <div
-                      class="token-intellisense-sample"
-                      title="${sampleText}"
                     >
-                      ${sampleText}
+                      <div class="token-intellisense-item-top">
+                        <code class="token-intellisense-name"
+                          >${item.ValueOption}</code
+                        >
+                        <span class="token-intellisense-category"
+                          >${item.CategoryLabel}</span
+                        >
+                      </div>
+                      <div
+                        class="token-intellisense-sample"
+                        title="${sampleText}"
+                      >
+                        ${sampleText}
+                      </div>
                     </div>
-                  </div>
-                `;
-              })}
+                  `;
+                })
+          }
         </div>
       </div>
     `;

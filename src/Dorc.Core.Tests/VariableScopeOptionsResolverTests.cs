@@ -75,18 +75,44 @@ namespace Dorc.Core.Tests
 
             resolver.SetGlobalPropertyValues(variableResolver, user);
 
-            Assert.AreEqual("<EnvironmentName>", stored["EnvironmentName"].Value);
+            Assert.AreEqual("Target environment name (select a Scope to preview)", stored["EnvironmentName"].Value);
+            Assert.AreEqual("Array of server names attached to the target environment", stored["AllServers"].Value);
+            Assert.AreEqual("Database user & role permissions for the target environment", stored["DatabasePermissions"].Value);
             Assert.AreEqual("SRV-STRAT-01", stored["ServerNames_STP_Strategies"].Value);
-            CollectionAssert.AreEqual(new[] { "SRV-WEB-01", "SRV-WEB-02" }, (string[])stored["ServerNames_Web_Tier"].Value);
+            Assert.AreEqual("SRV-WEB-01", stored["ServerNames_Web_Tier"].Value);
             Assert.AreEqual("SQL-01", stored["DbServer_Endur_Core"].Value);
             Assert.AreEqual("DB_ENDUR_01", stored["DbName_Endur_Core"].Value);
-            CollectionAssert.AreEqual(new[] { "SQL-REP-01", "SQL-REP-02" }, (string[])stored["DbServer_Reporting"].Value);
-            CollectionAssert.AreEqual(new[] { "DB_REP_01", "DB_REP_02" }, (string[])stored["DbName_Reporting"].Value);
+            Assert.AreEqual("SQL-REP-01", stored["DbServer_Reporting"].Value);
+            Assert.AreEqual("DB_REP_01", stored["DbName_Reporting"].Value);
 
             // Null return branch from sources
             serversSource.GetServers(user).Returns((IEnumerable<Dorc.ApiModel.ServerApiModel>)null!);
             dbsSource.GetDatabases().Returns((IEnumerable<Dorc.ApiModel.DatabaseApiModel>)null!);
+            containersSource.GetAll().Returns((IEnumerable<Dorc.ApiModel.ContainerApiModel>)null!);
+            cloudSource.GetAll().Returns((IEnumerable<Dorc.ApiModel.CloudResourceApiModel>)null!);
+            apiSource.GetAll().Returns((IEnumerable<Dorc.ApiModel.ApiRegistrationApiModel>)null!);
             resolver.SetGlobalPropertyValues(variableResolver, user);
+
+            // Populated containers, cloud resources, and API registrations branches
+            containersSource.GetAll().Returns(new[]
+            {
+                new Dorc.ApiModel.ContainerApiModel { Name = "cnt-worker-01", Tags = "Worker;Batch" }
+            });
+            cloudSource.GetAll().Returns(new[]
+            {
+                new Dorc.ApiModel.CloudResourceApiModel { Name = "kv-dorc-01", Tags = "KeyVault" }
+            });
+            apiSource.GetAll().Returns(new[]
+            {
+                new Dorc.ApiModel.ApiRegistrationApiModel { Name = "api-trade-01", Tags = "TradeApi" }
+            });
+            resolver.SetGlobalPropertyValues(variableResolver, user);
+            Assert.AreEqual("Container details attached to the target environment", stored["EnvironmentContainers"].Value);
+            Assert.AreEqual("cnt-worker-01", stored["ContainerNames_Worker"].Value);
+            Assert.AreEqual("Cloud resource details attached to the target environment", stored["EnvironmentCloudResources"].Value);
+            Assert.AreEqual("kv-dorc-01", stored["CloudResourceNames_KeyVault"].Value);
+            Assert.AreEqual("API registration details attached to the target environment", stored["EnvironmentApiRegistrations"].Value);
+            Assert.AreEqual("api-trade-01", stored["ApiRegistrationNames_TradeApi"].Value);
 
             // Duplicate server name for same tag (deduplication branch) and collision branch ("A B" vs "A_B")
             serversSource.GetServers(user).Returns(new[]
@@ -105,7 +131,7 @@ namespace Dorc.Core.Tests
             resolver.SetGlobalPropertyValues(variableResolver, user);
             Assert.IsFalse(stored.ContainsKey("ServerNames_A_B"));
             Assert.AreEqual("SRV-3", stored["ServerNames_SafeTag"].Value);
-            Assert.AreEqual("<EnvironmentName>", stored["EnvironmentName"].Value);
+            Assert.AreEqual("Target environment name (select a Scope to preview)", stored["EnvironmentName"].Value);
         }
     }
 }

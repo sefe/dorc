@@ -326,6 +326,26 @@ describe('deployment-definition-editor', () => {
     const inlineBox = editor.shadowRoot!.querySelector('.inline-create-box');
     expect(inlineBox).not.to.equal(null);
 
+    // Open inline value $x$ token picker and verify fn: capability banner toggles on filter
+    (editor as any).inlineValuePickerOpen = true;
+    await editor.updateComplete;
+    expect(
+      editor.shadowRoot!.querySelector('.fn-capability-banner')
+    ).not.to.equal(null);
+    (editor as any).inlineValuePickerFilter = '$Environment';
+    await editor.updateComplete;
+    expect(editor.shadowRoot!.querySelector('.fn-capability-banner')).to.equal(
+      null
+    );
+    (editor as any).inlineValuePickerFilter = 'fn:';
+    await editor.updateComplete;
+    expect(
+      editor.shadowRoot!.querySelector('.fn-capability-banner')
+    ).not.to.equal(null);
+    (editor as any).inlineValuePickerOpen = false;
+    (editor as any).inlineValuePickerFilter = '';
+    await editor.updateComplete;
+
     (editor as any).inlineNewPropertyDefaultValue = '\\\\stp-ut-01\\Backup';
     editor.createInlineVariableForParameter();
     await settle();
