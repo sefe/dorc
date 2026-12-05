@@ -66,28 +66,24 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = instance.DefinitionsListWithHttpInfoAsync(coll, project, ApiVersion, continuationToken: continuationToken).GetAwaiter().GetResult();
-                    if (response.Data == null)
+                    var response = instance.DefinitionsListWithHttpInfoAsync(coll, project, ApiVersion, continuationToken: continuationToken, includeLatestBuilds: true);
+
+                    foreach (var header in response.Result.Headers)
                     {
-                        throw new InvalidOperationException(
-                            $"Failed to retrieve Azure DevOps build definitions for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
+                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continuationToken = header.Value.First();
+                            break;
+                        }
                     }
 
-                    continuationToken = ExtractContinuationToken(response.Headers);
-
-                    buildDefinitions.AddRange(response.Data);
+                    buildDefinitions.AddRange(response.Result.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
 
-                if (string.IsNullOrWhiteSpace(projectRegex))
-                {
-                    output.AddRange(buildDefinitions);
-                }
-                else
-                {
-                    var regexs = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
-                    output.AddRange(buildDefinitions.Where(x => x?.Name != null && regexs.IsMatch(x.Name)));
-                }
+                var regexs = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
+
+                output.AddRange(buildDefinitions.Where(x => regexs.IsMatch(x.Name)));
                 buildDefinitions.Clear();
             }
 
@@ -160,18 +156,20 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = await instance.BuildsListWithHttpInfoAsync(coll, project, ApiVersion,
+                    var response = instance.BuildsListWithHttpInfoAsync(coll, project, ApiVersion,
                         definitions: string.Join(",", defIds),
                         continuationToken: continuationToken);
-                    if (response.Data == null)
+
+                    foreach (var header in response.Result.Headers)
                     {
-                        throw new InvalidOperationException(
-                            $"Failed to retrieve Azure DevOps builds for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
+                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continuationToken = header.Value.First();
+                            break;
+                        }
                     }
 
-                    continuationToken = ExtractContinuationToken(response.Headers);
-
-                    builds.AddRange(response.Data);
+                    builds.AddRange(response.Result.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
             }
@@ -200,42 +198,26 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = await instance.BuildsListWithHttpInfoAsync(coll, projectName, ApiVersion,
+                    var response = instance.BuildsListWithHttpInfoAsync(coll, projectName, ApiVersion,
                         buildNumber: buildNumber + "*",
                         statusFilter: filter.Status != null ? filter.Status.ToString() : null,
                         resultFilter: filter.Result != null ? filter.Result.ToString() : null,
                         continuationToken: continuationToken);
-                    if (response.Data == null)
+
+                    foreach (var header in response.Result.Headers)
                     {
-                        throw new InvalidOperationException(
-                            $"Failed to retrieve Azure DevOps builds for '{buildNumber}' in project '{projectName}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
+                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continuationToken = header.Value.First();
+                            break;
+                        }
                     }
 
-                    continuationToken = ExtractContinuationToken(response.Headers);
-
-                    builds.AddRange(response.Data);
+                    builds.AddRange(response.Result.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
             }
             return builds;
-        }
-
-        internal static string? ExtractContinuationToken(Org.OpenAPITools.Client.Multimap<string, string>? headers)
-        {
-            if (headers == null)
-            {
-                return null;
-            }
-
-            foreach (var header in headers)
-            {
-                if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                {
-                    return header.Value.FirstOrDefault();
-                }
-            }
-
-            return null;
         }
 
         public List<Build> FilterBuildsByRegex(List<string> regexList, List<Build> buildsForProject)
