@@ -460,8 +460,8 @@ namespace Dorc.Core.Tests
                 Substitute.For<IPropertyEvaluator>());
             rawResolver.SetPropertyValue("DangerousFn", new Dorc.ApiModel.MonitorRunnerApi.VariableValue { Value = "fn:System.Environment.Exit(1)", Type = typeof(string) });
             var rawProps = rawResolver.RawLocalProperties();
-            Assert.IsTrue(rawProps.ContainsKey("DangerousFn"));
-            Assert.AreEqual("fn:System.Environment.Exit(1)", rawProps["DangerousFn"].Value);
+            Assert.IsTrue(rawProps.TryGetValue("DangerousFn", out var dangerousFnValue));
+            Assert.AreEqual("fn:System.Environment.Exit(1)", dangerousFnValue.Value);
 
             // 3. PropertyResolutionTracer: prod config first-match wins, EnvOwnerEmails overlay
             //    doesn't poison cache, and per-request expression cap defers after 32 distinct expressions.

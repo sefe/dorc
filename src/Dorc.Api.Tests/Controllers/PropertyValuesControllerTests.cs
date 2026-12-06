@@ -647,9 +647,8 @@ namespace Dorc.Api.Tests.Controllers
             filterCache.Received(1).InvalidateAll();
 
             // Newly added daemon & permission controllers invalidate cache on 2xx mutation
-            foreach (var ctrlName in new[] { "ServerDaemons", "RefDataDaemons", "RefDataUserPermissions", "RefDataPermission" })
-            {
-                var ctx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+            var extraContexts = new[] { "ServerDaemons", "RefDataDaemons", "RefDataUserPermissions", "RefDataPermission" }
+                .Select(ctrlName => new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
                     new ActionContext(
                         new DefaultHttpContext { Request = { Method = HttpMethods.Post } },
                         new Microsoft.AspNetCore.Routing.RouteData(),
@@ -662,7 +661,9 @@ namespace Dorc.Api.Tests.Controllers
                     controller: new object())
                 {
                     Result = new OkResult()
-                };
+                });
+            foreach (var ctx in extraContexts)
+            {
                 filter.OnActionExecuted(ctx);
             }
             filterCache.Received(5).InvalidateAll();
