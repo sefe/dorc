@@ -22,6 +22,7 @@ namespace Dorc.Api.Services
 
             For<IPropertyDefinitionEditor>().Use<PropertyDefinitionEditor>();
             For<IScopedPropertyValueEditor>().Use<ScopedPropertyValueEditor>();
+            For<IVariablePreviewAuthorizer>().Use<VariablePreviewAuthorizer>().Singleton();
                 
             For<IRequestService>().Use<RequestService>();
 

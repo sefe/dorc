@@ -142,13 +142,13 @@ describe('grid data providers survive a host re-render', () => {
       | (HTMLElement & {
           message?: string;
           variant?: string;
-          title?: string;
+          heading?: string;
           updateComplete?: Promise<unknown>;
         })
       | null;
     expect(dismissible).to.not.equal(null);
     expect(dismissible?.variant).to.equal('warning');
-    expect(dismissible?.title).to.equal('Secure Environment');
+    expect(dismissible?.heading).to.equal('Secure Environment');
     expect(dismissible?.message).to.contain(
       'This environment is secure (Secure = true): global (default) variable values are excluded during deployments'
     );
@@ -165,12 +165,12 @@ describe('grid data providers survive a host re-render', () => {
       | (HTMLElement & {
           message?: string;
           variant?: string;
-          title?: string;
+          heading?: string;
           updateComplete?: Promise<unknown>;
         })
       | null;
     expect(nextDismissible?.variant).to.equal('info');
-    expect(nextDismissible?.title).to.equal('Standard Scope');
+    expect(nextDismissible?.heading).to.equal('Standard Scope');
     expect(nextDismissible?.message).to.contain(
       'This environment is not secure'
     );

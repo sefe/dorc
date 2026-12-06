@@ -298,7 +298,10 @@ describe('page-variables Secure toggle', () => {
       expect((page as any).inlineDollarQuery).toBe('Serv');
 
       valInput.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+      );
+      valInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
       );
       await settle();
 
@@ -431,7 +434,10 @@ describe('page-variables Secure toggle', () => {
 
       expect((page as any).inlineDollarQuery).toBe('Serv');
       valInput.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })
+      );
+      valInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
       );
       await settle();
 

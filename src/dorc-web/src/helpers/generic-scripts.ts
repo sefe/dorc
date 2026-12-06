@@ -25,10 +25,19 @@ export interface GenericScriptTemplate {
   requiredEnvironmentVariables?: string[];
 }
 
+export interface ParsedScriptArgument {
+  key: string;
+  value: string;
+  /** Preserves additional keys when a GenericArguments element has multiple keys (S4). */
+  extraEntries?: Record<string, unknown>;
+  /** Preserves non-object / empty-object elements losslessly (S4). */
+  rawEntry?: unknown;
+}
+
 export interface ParsedScriptPath {
   scriptPath: string;
   isJsonPath: boolean;
-  arguments: Array<{ key: string; value: string }>;
+  arguments: ParsedScriptArgument[];
 }
 
 export const GENERIC_SCRIPT_TEMPLATES: GenericScriptTemplate[] = [
@@ -832,17 +841,30 @@ export function parseScriptPathValue(
           ? parsed.genericArguments
           : [];
       if (scriptPath || rawArgs.length > 0) {
-        const args: Array<{ key: string; value: string }> = [];
+        const args: ParsedScriptArgument[] = [];
         for (const entry of rawArgs) {
-          if (entry && typeof entry === 'object') {
-            const firstPair = Object.entries(entry)[0];
-            if (firstPair) {
-              const [key, value] = firstPair;
+          if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const pairs = Object.entries(entry);
+            if (pairs.length > 0) {
+              const [key, value] = pairs[0];
+              const extraEntries: Record<string, unknown> = {};
+              for (let i = 1; i < pairs.length; i++) {
+                extraEntries[pairs[i][0]] = pairs[i][1];
+              }
               args.push({
                 key,
-                value: value == null ? '' : String(value)
+                value: value == null ? '' : String(value),
+                ...(Object.keys(extraEntries).length > 0 ? { extraEntries } : {})
               });
+            } else {
+              args.push({ key: '', value: '', rawEntry: entry });
             }
+          } else {
+            args.push({
+              key: '',
+              value: entry == null ? '' : String(entry),
+              rawEntry: entry
+            });
           }
         }
         return {
@@ -864,7 +886,7 @@ export function parseScriptPathValue(
 
 export function serializeScriptPathValue(
   scriptPath: string,
-  args: Array<{ key: string; value: string }>,
+  args: ParsedScriptArgument[],
   forceJson = false
 ): string {
   const cleanPath = scriptPath.trim();
@@ -872,14 +894,29 @@ export function serializeScriptPathValue(
   // as a script property (overriding the environment property of the same
   // name), so an explicit "" differs from "absent". Callers that pre-populate
   // parameters the user never filled must drop them before serializing.
-  const nonEmptyArgs = args.filter(arg => arg.key.trim().length > 0);
+  const nonEmptyArgs = args.filter(
+    arg => arg.rawEntry !== undefined || arg.key.trim().length > 0
+  );
   if (!forceJson && nonEmptyArgs.length === 0) {
     return cleanPath;
   }
   return JSON.stringify({
     ScriptPath: cleanPath,
-    GenericArguments: nonEmptyArgs.map(arg => ({
-      [arg.key.trim()]: arg.value
-    }))
+    GenericArguments: nonEmptyArgs.map(arg => {
+      if (arg.rawEntry !== undefined && arg.key.trim().length === 0) {
+        return arg.rawEntry;
+      }
+      const obj: Record<string, unknown> = {
+        [arg.key.trim()]: arg.value
+      };
+      if (arg.extraEntries) {
+        for (const [k, v] of Object.entries(arg.extraEntries)) {
+          if (!(k in obj)) {
+            obj[k] = v;
+          }
+        }
+      }
+      return obj;
+    })
   });
 }

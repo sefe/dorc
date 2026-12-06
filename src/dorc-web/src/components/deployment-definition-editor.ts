@@ -12,6 +12,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
 import { ref } from 'lit/directives/ref.js';
 import { repeat } from 'lit/directives/repeat.js';
+import { confirmPrompt } from './confirm-prompt';
 import type { HegsJsonViewer } from './hegs-json-viewer';
 import {
   ComponentType,
@@ -34,7 +35,10 @@ import {
 } from '../helpers/generic-scripts';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
-import { parseVariableTokens } from '../variable-resolution/variable-token-parser';
+import {
+  parseVariableTokens,
+  validateVariableName
+} from '../variable-resolution/variable-token-parser';
 import {
   applyDollarTokenCompletion,
   buildInsertableDollarTokens,
@@ -1156,32 +1160,77 @@ export class DeploymentDefinitionEditor extends LitElement {
     `;
   }
 
-  public createInlineVariableForParameter() {
+  public async createInlineVariableForParameter() {
     if (this.inlineCreateSubmitting) return;
     const varName = this.inlineNewVariableName.trim();
     const targetParam = this.inlineCreateParamKey || this.activeParameterKey;
     if (!varName || !targetParam) return;
-    if (!/^[A-Za-z0-9_.-]+$/.test(varName)) {
-      this.inlineCreateFeedback =
-        'Variable name may only contain letters, digits, _, ., and -.';
+    const nameValidationError = validateVariableName(varName);
+    if (nameValidationError) {
+      this.inlineCreateFeedback = nameValidationError;
       return;
     }
 
+    const seedVal = this.inlineNewVariableDefaultValue.trim();
+    const targetScope = this.previewEnvironmentName?.trim() || undefined;
+    if (seedVal && !targetScope) {
+      this.inlineCreateFeedback =
+        'Select a target preview environment before saving an initial value.';
+      return;
+    }
+
+    const scopeDescription = targetScope
+      ? `environment "${targetScope}"`
+      : 'global definition (no initial value)';
     const originatingGeneration = this.componentSelectionGeneration;
+    const initialScriptPath = this.component?.ScriptPath;
+    const inlineCreatedSnapshot = this.inlineCreatedVariable;
+    const availableVariablesSnapshot = [...this.availableVariables];
+    const isSecureSnapshot = this.inlineNewVariableSecure;
+
+    const confirmed = await confirmPrompt(
+      `Create variable "${varName}"${seedVal ? ` with an initial value in ${scopeDescription}` : ` (${scopeDescription})`} and insert it into "${targetParam}"?`
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    this.executeInlineVariableCreation(
+      varName,
+      targetParam,
+      seedVal,
+      targetScope,
+      originatingGeneration,
+      initialScriptPath,
+      inlineCreatedSnapshot,
+      availableVariablesSnapshot,
+      isSecureSnapshot
+    );
+  }
+
+  private executeInlineVariableCreation(
+    varName: string,
+    targetParam: string,
+    seedVal: string,
+    targetScope: string | undefined,
+    originatingGeneration: number,
+    initialScriptPath: string | null | undefined,
+    inlineCreatedSnapshot: PropertyApiModel | undefined,
+    availableVariablesSnapshot: PropertyApiModel[],
+    isSecureSnapshot: boolean
+  ) {
     const originatingInlineGeneration = ++this.inlineCreateGeneration;
-    const initialParsed = parseScriptPathValue(this.component?.ScriptPath);
+    const initialParsed = parseScriptPathValue(initialScriptPath);
     const initialTargetValue =
       initialParsed.arguments.find(
         a => a.key.toLowerCase() === targetParam.toLowerCase()
       )?.value ?? '';
-    const seedVal = this.inlineNewVariableDefaultValue.trim();
-    const targetScope = this.previewEnvironmentName || undefined;
     const createdByForm =
-      this.inlineCreatedVariable?.Name?.toLowerCase() === varName.toLowerCase()
-        ? this.inlineCreatedVariable
+      inlineCreatedSnapshot?.Name?.toLowerCase() === varName.toLowerCase()
+        ? inlineCreatedSnapshot
         : undefined;
     const preExistingCatalogVar = !createdByForm
-      ? this.availableVariables.find(
+      ? availableVariablesSnapshot.find(
           p => p.Name?.toLowerCase() === varName.toLowerCase()
         )
       : undefined;
@@ -1193,7 +1242,7 @@ export class DeploymentDefinitionEditor extends LitElement {
 
     if (
       createdByForm &&
-      Boolean(createdByForm.Secure) !== Boolean(this.inlineNewVariableSecure)
+      Boolean(createdByForm.Secure) !== Boolean(isSecureSnapshot)
     ) {
       this.inlineCreateFeedback = `Variable \${${createdByForm.Name}} was already created as ${
         createdByForm.Secure ? 'secure' : 'non-secure'
@@ -1203,7 +1252,7 @@ export class DeploymentDefinitionEditor extends LitElement {
 
     const newVar: PropertyApiModel = createdByForm ?? {
       Name: varName,
-      Secure: this.inlineNewVariableSecure,
+      Secure: isSecureSnapshot,
       IsArray: false
     };
 
@@ -1627,11 +1676,7 @@ export class DeploymentDefinitionEditor extends LitElement {
       <hegs-json-viewer
         class="json-preview"
         .data=${parsed}
-        .resolutionContext=${{
-          environmentName: this.previewEnvironmentName || undefined,
-          projectName: this.project?.ProjectName || undefined,
-          locationKind: 'deployment-definition' as const
-        }}
+        .resolutionContext=${this.getMemoizedResolutionContext()}
         ${ref(element => (element as HegsJsonViewer | undefined)?.expandAll())}
       ></hegs-json-viewer>
     </div>`;
@@ -1654,8 +1699,52 @@ export class DeploymentDefinitionEditor extends LitElement {
     </details>`;
   }
 
-  private selectGenericTemplate(templatePath: string) {
+  private memoizedResolutionContextKey = '';
+  private memoizedResolutionContext: {
+    environmentName?: string;
+    projectName?: string;
+    locationKind: 'deployment-definition';
+  } = { locationKind: 'deployment-definition' };
+
+  private getMemoizedResolutionContext() {
+    const env = this.previewEnvironmentName || undefined;
+    const proj = this.project?.ProjectName || undefined;
+    const key = `${env ?? ''}|${proj ?? ''}`;
+    if (key !== this.memoizedResolutionContextKey) {
+      this.memoizedResolutionContextKey = key;
+      this.memoizedResolutionContext = {
+        environmentName: env,
+        projectName: proj,
+        locationKind: 'deployment-definition'
+      };
+    }
+    return this.memoizedResolutionContext;
+  }
+
+  private async selectGenericTemplate(templatePath: string) {
     if (this.readonly || !this.component) return;
+    const componentSnapshot = this.component;
+    const parsedBefore = parseScriptPathValue(componentSnapshot.ScriptPath);
+    const isDestructiveReset =
+      (!templatePath || templatePath === CUSTOM_SCRIPT_OPTION) &&
+      Boolean(findGenericScriptTemplate(parsedBefore.scriptPath)) &&
+      parsedBefore.arguments.length > 0;
+    if (isDestructiveReset) {
+      const confirmed = await confirmPrompt(
+        `Switching away from "${parsedBefore.scriptPath}" will clear ${parsedBefore.arguments.length} configured argument(s). Continue?`
+      );
+      if (!confirmed) {
+        this.requestUpdate();
+        return;
+      }
+    }
+    this.applyGenericTemplateSelection(templatePath, componentSnapshot);
+  }
+
+  private applyGenericTemplateSelection(
+    templatePath: string,
+    componentSnapshot: ComponentApiModel
+  ) {
     this.componentSelectionGeneration++;
     this.inlineCreateGeneration++;
     this.inlineCreateSubmitting = false;
@@ -1673,7 +1762,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     this.renameErrorByRowId = new Map();
     this.customRowIdByRawIndex.clear();
     if (!templatePath || templatePath === CUSTOM_SCRIPT_OPTION) {
-      const parsed = parseScriptPathValue(this.component.ScriptPath);
+      const parsed = parseScriptPathValue(componentSnapshot.ScriptPath);
       if (findGenericScriptTemplate(parsed.scriptPath)) {
         this.change({ ScriptPath: '' });
       }
@@ -1681,7 +1770,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     }
     const template = findGenericScriptTemplate(templatePath);
     if (!template) return;
-    const parsed = parseScriptPathValue(this.component.ScriptPath);
+    const parsed = parseScriptPathValue(componentSnapshot.ScriptPath);
     const nextScriptPath = serializeScriptPathValue(
       template.scriptPath,
       parsed.arguments
@@ -1689,12 +1778,12 @@ export class DeploymentDefinitionEditor extends LitElement {
     this.revealedOptionalParams =
       this.computeInitialRevealedOptionalParams(nextScriptPath);
     const nextName =
-      !this.component.ComponentName ||
+      !componentSnapshot.ComponentName ||
       GENERIC_SCRIPT_TEMPLATES.some(
-        item => item.defaultStepName === this.component?.ComponentName
+        item => item.defaultStepName === componentSnapshot.ComponentName
       )
         ? template.defaultStepName
-        : this.component.ComponentName;
+        : componentSnapshot.ComponentName;
     this.change({
       ComponentName: nextName,
       ScriptPath: nextScriptPath
@@ -1797,22 +1886,12 @@ export class DeploymentDefinitionEditor extends LitElement {
         item-value-path="value"
         .value=${live(selectedTemplateValue)}
         .disabled=${this.readonly}
-        @value-changed=${(event: CustomEvent<{ value: string }>) => {
-          const value =
-            event.detail?.value ??
-            (event.currentTarget as HTMLInputElement).value;
-          if (value && value !== selectedTemplateValue) {
-            this.selectGenericTemplate(value);
+        @change=${(event: Event) => {
+          const value = (event.currentTarget as HTMLInputElement).value;
+          if (value !== selectedTemplateValue) {
+            void this.selectGenericTemplate(value);
           }
         }}
-        @input=${(event: Event) =>
-          this.selectGenericTemplate(
-            (event.currentTarget as HTMLInputElement).value
-          )}
-        @change=${(event: Event) =>
-          this.selectGenericTemplate(
-            (event.currentTarget as HTMLInputElement).value
-          )}
       ></vaadin-combo-box>
     `;
 

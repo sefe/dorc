@@ -23,6 +23,9 @@ new ApiConfigApi(dorcApiConfiguration).apiConfigGet().subscribe({
     appConfig.isProduction = Boolean(
       (apiConfig as Record<string, unknown>)['IsProduction']
     );
+    appConfig.variablePreviewEnabled =
+      apiConfig.VariablePreviewEnabled ?? true;
+    appConfig.whereUsedEnabled = apiConfig.WhereUsedEnabled ?? true;
     if (appConfig.authenticationScheme == OAUTH_SCHEME) {
       const settings: OAuthServiceSettings = {
         ...oauthSettings,

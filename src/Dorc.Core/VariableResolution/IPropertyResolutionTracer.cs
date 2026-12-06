@@ -8,6 +8,7 @@ namespace Dorc.Core.VariableResolution
         IReadOnlyList<PropertyResolutionTraceApiModel> TraceProperties(
             PropertyResolutionPreviewRequestApiModel request,
             EnvironmentApiModel? environment,
-            ClaimsPrincipal user);
+            ClaimsPrincipal user,
+            CancellationToken cancellationToken = default);
     }
 }

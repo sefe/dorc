@@ -20,41 +20,75 @@ export type VariableTokenSyntaxLocationKind =
 
 export type VariableTokenSyntaxProfile = 'standard' | 'brace-only' | 'literal';
 
+export const MAX_VARIABLE_NAME_LENGTH = 64;
+export const VARIABLE_TOKEN_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const BRACE_TOKEN_PATTERN = /^\$\{([A-Za-z0-9_.-]+)\}$/;
+const ADMIN_SHARE_NAMES = ['ADMIN', 'IPC'];
 
-export function isAdminShareDollarAt(
-  input: string,
-  dollarIndex: number
-): boolean {
-  if (dollarIndex + 1 < input.length) {
-    const next = input[dollarIndex + 1];
+function isAsciiLetter(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+export function isValidTokenNameChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    ch === '_' ||
+    ch === '.' ||
+    ch === '-'
+  );
+}
+
+export function isValidVariableTokenName(candidate: string): boolean {
+  return VARIABLE_TOKEN_NAME_PATTERN.test(candidate);
+}
+
+export function validateVariableName(name: string | null | undefined): string | null {
+  if (!name || name.trim().length === 0) {
+    return 'Please specify a Variable Name';
+  }
+  if (name.length > MAX_VARIABLE_NAME_LENGTH) {
+    return `Variable Name must be at most ${MAX_VARIABLE_NAME_LENGTH} characters`;
+  }
+  if (!VARIABLE_TOKEN_NAME_PATTERN.test(name)) {
+    return 'Variable Name may only contain letters, digits, underscores (_), dots (.), and hyphens (-)';
+  }
+  return null;
+}
+
+function isAdminShareDollarAt(value: string, dollarIndex: number): boolean {
+  if (dollarIndex + 1 < value.length) {
+    const next = value[dollarIndex + 1];
     if (next !== '\\' && next !== '/') {
       return false;
     }
   }
 
-  if (dollarIndex >= 1 && /^[A-Za-z]$/.test(input[dollarIndex - 1])) {
-    if (
-      dollarIndex === 1 ||
-      input[dollarIndex - 2] === '\\' ||
-      input[dollarIndex - 2] === '/'
-    ) {
-      return true;
-    }
+  if (
+    dollarIndex >= 1 &&
+    isAsciiLetter(value[dollarIndex - 1]) &&
+    (dollarIndex === 1 ||
+      value[dollarIndex - 2] === '\\' ||
+      value[dollarIndex - 2] === '/')
+  ) {
+    return true;
   }
 
-  for (const shareName of ['ADMIN', 'IPC']) {
+  for (const shareName of ADMIN_SHARE_NAMES) {
     if (
       dollarIndex >= shareName.length &&
-      input
+      value
         .slice(dollarIndex - shareName.length, dollarIndex)
         .toUpperCase() === shareName
     ) {
       const prefixIdx = dollarIndex - shareName.length;
       if (
         prefixIdx === 0 ||
-        input[prefixIdx - 1] === '\\' ||
-        input[prefixIdx - 1] === '/'
+        value[prefixIdx - 1] === '\\' ||
+        value[prefixIdx - 1] === '/'
       ) {
         return true;
       }
@@ -64,42 +98,13 @@ export function isAdminShareDollarAt(
   return false;
 }
 
-export function isValidVariableTokenName(candidate: string): boolean {
-  if (!candidate || candidate.trim().length === 0) {
-    return false;
-  }
-  for (let i = 0; i < candidate.length; i++) {
-    const c = candidate[i];
-    if (
-      c === '$' ||
-      c === '\\' ||
-      c === '\r' ||
-      c === '\n' ||
-      c === '{' ||
-      c === '}'
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function findClosingVariableTokenDollar(
-  value: string,
-  startIndex: number
-): number {
+function findClosingVariableTokenDollar(value: string, startIndex: number): number {
   for (let idx = startIndex; idx < value.length; idx++) {
-    const c = value[idx];
-    if (c === '$') {
+    const ch = value[idx];
+    if (ch === '$') {
       return idx;
     }
-    if (
-      c === '\\' ||
-      c === '\r' ||
-      c === '\n' ||
-      c === '{' ||
-      c === '}'
-    ) {
+    if (!isValidTokenNameChar(ch)) {
       return -1;
     }
   }
@@ -168,72 +173,61 @@ export function parseVariableTokens(
     cursor = 3;
   }
 
-  let staticStart = cursor;
+  // Exact parity with C# Dorc.Core.VariableResolution.PropertyParser + VariableTokenRules
+  let buffer = '';
 
-  while (cursor < input.length) {
-    if (input[cursor] !== '$') {
-      cursor++;
+  const flushStatic = () => {
+    if (buffer.length > 0) {
+      tokens.push({ kind: 'static', value: buffer, rawText: buffer });
+      buffer = '';
+    }
+  };
+
+  let i = cursor;
+  while (i < input.length) {
+    const c = input[i];
+    if (c !== '$') {
+      buffer += c;
+      i++;
       continue;
     }
 
-    const nextIdx = cursor + 1;
-
-    // Already-escaped $$
-    if (nextIdx < input.length && input[nextIdx] === '$') {
-      if (cursor > staticStart) {
-        const slice = input.slice(staticStart, cursor);
-        tokens.push({ kind: 'static', value: slice, rawText: slice });
-      }
+    // Escaped literal dollar: $$ -> $
+    if (i + 1 < input.length && input[i + 1] === '$') {
+      flushStatic();
       tokens.push({ kind: 'escaped-dollar', value: '$', rawText: '$$' });
-      cursor += 2;
-      staticStart = cursor;
+      i += 2;
       continue;
     }
 
-    // Windows admin/hidden share like E$\, C$/, ADMIN$\, IPC$\ -> literal $
-    if (isAdminShareDollarAt(input, cursor)) {
-      cursor++;
+    // Windows UNC admin/hidden shares (C$\, E$/, ADMIN$\, IPC$) are literal $
+    if (isAdminShareDollarAt(input, i)) {
+      buffer += '$';
+      i += 1;
       continue;
     }
 
-    // Standard $VariableName$ token with valid characters
-    if (nextIdx < input.length) {
-      const closingIdx = findClosingVariableTokenDollar(input, nextIdx);
-      if (closingIdx > nextIdx) {
-        const varName = input.slice(nextIdx, closingIdx);
-        if (isValidVariableTokenName(varName)) {
-          if (cursor > staticStart) {
-            const slice = input.slice(staticStart, cursor);
-            tokens.push({ kind: 'static', value: slice, rawText: slice });
-          }
-          const rawToken = input.slice(cursor, closingIdx + 1);
-          tokens.push({
-            kind: 'variable',
-            variableName: varName,
-            rawText: rawToken,
-            syntax: 'dollar'
-          });
-          cursor = closingIdx + 1;
-          staticStart = cursor;
-          continue;
-        }
-      }
+    // Standard $TokenName$ matching ^[A-Za-z0-9_.-]+$
+    const nextDollar = findClosingVariableTokenDollar(input, i + 1);
+    if (nextDollar > i + 1) {
+      flushStatic();
+      const varName = input.slice(i + 1, nextDollar);
+      tokens.push({
+        kind: 'variable',
+        variableName: varName,
+        rawText: `$${varName}$`,
+        syntax: 'dollar'
+      });
+      i = nextDollar + 1;
+      continue;
     }
 
-    if (cursor > staticStart) {
-      const slice = input.slice(staticStart, cursor);
-      tokens.push({ kind: 'static', value: slice, rawText: slice });
-    }
-    const unclosedSlice = input.slice(cursor);
-    tokens.push({ kind: 'unclosed-token', rawText: unclosedSlice });
+    flushStatic();
+    tokens.push({ kind: 'unclosed-token', rawText: input.slice(i) });
     return tokens;
   }
 
-  if (cursor > staticStart) {
-    const tail = input.slice(staticStart, cursor);
-    tokens.push({ kind: 'static', value: tail, rawText: tail });
-  }
-
+  flushStatic();
   return tokens;
 }
 

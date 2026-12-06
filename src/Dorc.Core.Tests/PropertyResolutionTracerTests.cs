@@ -58,7 +58,6 @@ namespace Dorc.Core.Tests
             var request = new PropertyResolutionPreviewRequestApiModel
             {
                 EnvironmentName = "DEV",
-                ProjectName = "MyProject",
                 PropertyNames = new List<string>()
             };
 
@@ -66,11 +65,10 @@ namespace Dorc.Core.Tests
 
             Assert.AreEqual(0, result.Count);
             Assert.AreEqual("DEV", request.EnvironmentName);
-            Assert.AreEqual("MyProject", request.ProjectName);
         }
 
         [TestMethod]
-        public void TraceProperties_DeduplicatesExactNamesAndPreservesCaseSensitivity()
+        public void TraceProperties_DeduplicatesCaseInsensitively()
         {
             _propertyValuesSource.GetGlobalProperties().Returns(new[]
             {
@@ -84,20 +82,16 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, null, _user);
 
-            Assert.AreEqual(2, result.Count);
+            Assert.AreEqual(1, result.Count);
             Assert.AreEqual("PropA", result[0].PropertyName);
             Assert.AreEqual("ValA", result[0].RawValue);
             Assert.AreEqual("\"ValA\"", result[0].ResolvedValueJson);
-            Assert.AreEqual("GlobalDefault", result[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.GlobalDefault, result[0].Source);
             Assert.AreEqual("Default", result[0].ScopeName);
-            Assert.AreEqual("Ok", result[0].Diagnostic);
-            Assert.AreEqual("String", result[0].ValueType);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionValueType.String, result[0].ValueType);
             Assert.IsFalse(result[0].IsSecure);
             Assert.IsTrue(result[0].ResolutionChain.Count > 0);
-
-            Assert.AreEqual("propa", result[1].PropertyName);
-            Assert.AreEqual("Unresolved", result[1].Source);
-            Assert.AreEqual("MissingInScope", result[1].Diagnostic);
         }
 
         [TestMethod]
@@ -125,11 +119,11 @@ namespace Dorc.Core.Tests
             var result = _tracer.TraceProperties(request, env, _user);
 
             Assert.AreEqual(2, result.Count);
-            Assert.AreEqual("GlobalDefault", result[0].Source);
-            Assert.AreEqual("FallbackToDefault", result[0].Diagnostic);
-            Assert.AreEqual("Array", result[0].ValueType);
+            Assert.AreEqual(PropertyResolutionSource.GlobalDefault, result[0].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionValueType.StringArray, result[0].ValueType);
 
-            Assert.AreEqual("GlobalDefault", result[1].Source);
+            Assert.AreEqual(PropertyResolutionSource.GlobalDefault, result[1].Source);
             Assert.IsTrue(result[1].IsSecure);
             Assert.AreEqual("[REDACTED]", result[1].RawValue);
             Assert.AreEqual("\"[REDACTED]\"", result[1].ResolvedValueJson);
@@ -158,14 +152,13 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, env, _user);
 
-            Assert.AreEqual("Unresolved", result[0].Source);
-            Assert.AreEqual("MissingInScope", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, result[0].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, result[0].Diagnostic);
             Assert.IsNull(result[0].ScopeName);
 
-            Assert.AreEqual("BuiltInScopeOption", result[1].Source);
-            Assert.AreEqual("\"True\"", result[1].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, result[1].Source);
 
-            Assert.AreEqual("BuiltInScopeOption", result[2].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[2].Source);
             Assert.AreEqual("\"PROD-SEC\"", result[2].ResolvedValueJson);
         }
 
@@ -193,19 +186,17 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, env, _user);
 
-            Assert.AreEqual("AncestorEnvironmentScope", result[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.AncestorEnvironmentScope, result[0].Source);
             Assert.AreEqual("QA-PARENT", result[0].ScopeName);
-            Assert.AreEqual("Ok", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, result[0].Diagnostic);
 
-            Assert.AreEqual("EnvironmentScope", result[1].Source);
+            Assert.AreEqual(PropertyResolutionSource.EnvironmentScope, result[1].Source);
             Assert.AreEqual("QA-CHILD", result[1].ScopeName);
 
-            Assert.AreEqual("EnvironmentScope", result[2].Source);
+            Assert.AreEqual(PropertyResolutionSource.EnvironmentScope, result[2].Source);
             Assert.AreEqual("QA-CHILD", result[2].ScopeName);
-            Assert.AreEqual("Array", result[2].ValueType);
-            Assert.AreEqual(
-                System.Text.Json.JsonSerializer.Serialize(@"[""plain-item-1"",""plain-item-2""]"),
-                result[2].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionValueType.StringArray, result[2].ValueType);
+            Assert.AreEqual(@"[""plain-item-1"",""plain-item-2""]", result[2].ResolvedValueJson);
 
             Assert.IsTrue(result[3].IsSecure);
             Assert.AreEqual("[REDACTED]", result[3].RawValue);
@@ -256,20 +247,20 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, env, _user);
 
-            Assert.AreEqual("BuiltInScopeOption", result[0].Source);
-            Assert.AreEqual("String", result[0].ValueType);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[0].Source);
+            Assert.AreEqual(PropertyResolutionValueType.String, result[0].ValueType);
             Assert.AreEqual(@"""\\\\files\\share""", result[0].ResolvedValueJson);
 
-            Assert.AreEqual("BuiltInScopeOption", result[1].Source);
-            Assert.AreEqual("String[]", result[1].ValueType);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[1].Source);
+            Assert.AreEqual(PropertyResolutionValueType.StringArray, result[1].ValueType);
             Assert.AreEqual(@"[""srv-01"",""srv-02""]", result[1].ResolvedValueJson);
 
-            Assert.AreEqual("BuiltInScopeOption", result[2].Source);
-            Assert.AreEqual("VariableValueServers", result[2].ValueType);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[2].Source);
+            Assert.AreEqual(PropertyResolutionValueType.Object, result[2].ValueType);
             StringAssert.Contains(result[2].ResolvedValueJson, "srv-01.local");
 
-            Assert.AreEqual("BuiltInScopeOption", result[3].Source);
-            Assert.AreEqual("String", result[3].ValueType);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[3].Source);
+            Assert.AreEqual(PropertyResolutionValueType.String, result[3].ValueType);
             Assert.AreEqual(@"""owner1@dorc.local;owner2@dorc.local""", result[3].ResolvedValueJson);
         }
 
@@ -290,32 +281,30 @@ namespace Dorc.Core.Tests
 
             Assert.AreEqual(2, result.Count);
             Assert.AreEqual("\"BROKEN-ENV\"", result[0].ResolvedValueJson);
-            Assert.AreEqual("ScopeResolutionError", result[0].Diagnostic);
-            Assert.IsTrue(result[0].ResolutionChain.Any(c => c.Contains("ScopeResolutionError: Duplicate server tag")));
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, result[0].Diagnostic);
+            Assert.AreEqual("Duplicate server tag", result[0].ScopeResolutionError);
 
-            Assert.AreEqual("\"False\"", result[1].ResolvedValueJson);
-            Assert.AreEqual("ScopeResolutionError", result[1].Diagnostic);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, result[1].Source);
+            Assert.AreEqual("Duplicate server tag", result[1].ScopeResolutionError);
         }
 
         [TestMethod]
         public void TraceProperties_GlobalScopeOptionsWithoutEnvironment_ResolvesDatabaseAndServerTagTokens()
         {
-            _scopeOptionsResolver.When(r => r.SetGlobalPropertyValues(Arg.Any<IVariableResolver>(), Arg.Any<ClaimsPrincipal>()))
-                .Do(call =>
-                {
-                    var resolver = call.Arg<IVariableResolver>();
-                    resolver.SetPropertyValue("DbServer_Audit_DB", "SQL-AUDIT-01");
-                    resolver.SetPropertyValue("DbName_Audit_DB", "END_DB_AUDIT");
-                    resolver.SetPropertyValue("ServerNames_App_Tier", "APP-SRV-01");
-                    resolver.SetPropertyValue("ContainerNames_edge", "trade-ingest-worker");
-                    resolver.SetPropertyValue("CloudResourceNames_messaging", "sb-trading-ut2");
-                    resolver.SetPropertyValue("ApiRegistrationNames_rest", "trade-capture-api");
-                    resolver.SetPropertyValue(PropertyValueScopeOptionsFixed.EndurFileShare, "<Environment details file share>");
-                    resolver.SetPropertyValue("NonStringGlobalScope", new VariableValue { Value = new[] { "s1" }, Type = typeof(string[]) });
-                    resolver.SetPropertyValue("ShortBracket", "<>");
-                    resolver.SetPropertyValue("OpenBracketOnly", "<notClosed");
-                    resolver.SetPropertyValue("CloseBracketOnly", "notOpened>");
-                });
+            _scopeOptionsResolver.GetGlobalScopeOptionDescriptors(Arg.Any<ClaimsPrincipal>()).Returns(new[]
+            {
+                new ScopeOptionDescriptorApiModel { TokenName = "DbServer_Audit_DB", Kind = ScopeOptionDescriptorKind.ComponentTag, SampleValue = "SQL-AUDIT-01" },
+                new ScopeOptionDescriptorApiModel { TokenName = "DbName_Audit_DB", Kind = ScopeOptionDescriptorKind.ComponentTag, SampleValue = "END_DB_AUDIT" },
+                new ScopeOptionDescriptorApiModel { TokenName = "ServerNames_App_Tier", Kind = ScopeOptionDescriptorKind.ComponentTag, SampleValue = "APP-SRV-01" },
+                new ScopeOptionDescriptorApiModel { TokenName = "ContainerNames_edge", Kind = ScopeOptionDescriptorKind.ComponentTag, SampleValue = "trade-ingest-worker" },
+                new ScopeOptionDescriptorApiModel { TokenName = "CloudResourceNames_messaging", Kind = ScopeOptionDescriptorKind.ComponentTag, SampleValue = "sb-trading-ut2" },
+                new ScopeOptionDescriptorApiModel { TokenName = "ApiRegistrationNames_rest", Kind = ScopeOptionDescriptorKind.ComponentTag, SampleValue = "trade-capture-api" },
+                new ScopeOptionDescriptorApiModel { TokenName = PropertyValueScopeOptionsFixed.EndurFileShare, Kind = ScopeOptionDescriptorKind.Placeholder, Description = "Environment details file share" },
+                new ScopeOptionDescriptorApiModel { TokenName = "NonStringGlobalScope", Kind = ScopeOptionDescriptorKind.BuiltIn, SampleValue = new[] { "s1" } },
+                new ScopeOptionDescriptorApiModel { TokenName = "ShortBracket", Kind = ScopeOptionDescriptorKind.BuiltIn, SampleValue = "<>" },
+                new ScopeOptionDescriptorApiModel { TokenName = "OpenBracketOnly", Kind = ScopeOptionDescriptorKind.BuiltIn, SampleValue = "<notClosed" },
+                new ScopeOptionDescriptorApiModel { TokenName = "CloseBracketOnly", Kind = ScopeOptionDescriptorKind.BuiltIn, SampleValue = "notOpened>" }
+            });
 
             var request = new PropertyResolutionPreviewRequestApiModel
             {
@@ -339,36 +328,37 @@ namespace Dorc.Core.Tests
             var result = _tracer.TraceProperties(request, null, _user);
 
             Assert.AreEqual(11, result.Count);
-            Assert.AreEqual("BuiltInScopeOption", result[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[0].Source);
             Assert.AreEqual("Default", result[0].ScopeName);
-            Assert.AreEqual("Ok", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[0].Diagnostic);
+            Assert.IsTrue(result[0].IsPlaceholder);
             Assert.AreEqual("\"SQL-AUDIT-01\"", result[0].ResolvedValueJson);
 
-            Assert.AreEqual("BuiltInScopeOption", result[1].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[1].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[1].Diagnostic);
             Assert.AreEqual("\"END_DB_AUDIT\"", result[1].ResolvedValueJson);
 
-            Assert.AreEqual("BuiltInScopeOption", result[2].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[2].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[2].Diagnostic);
             Assert.AreEqual("\"APP-SRV-01\"", result[2].ResolvedValueJson);
 
-            Assert.AreEqual("BuiltInScopeOption", result[3].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[3].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[3].Diagnostic);
             Assert.AreEqual("\"trade-ingest-worker\"", result[3].ResolvedValueJson);
 
-            Assert.AreEqual("BuiltInScopeOption", result[4].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[4].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[4].Diagnostic);
             Assert.AreEqual("\"sb-trading-ut2\"", result[4].ResolvedValueJson);
 
-            Assert.AreEqual("BuiltInScopeOption", result[5].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[5].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[5].Diagnostic);
             Assert.AreEqual("\"trade-capture-api\"", result[5].ResolvedValueJson);
 
-            // Global placeholder <...> is classified as BuiltInScopeOption + RuntimeOnly instead of MissingInScope
-            Assert.AreEqual("BuiltInScopeOption", result[6].Source);
+            Assert.AreEqual(PropertyResolutionSource.BuiltInScopeOption, result[6].Source);
             Assert.AreEqual("Default", result[6].ScopeName);
-            Assert.AreEqual("RuntimeOnly", result[6].Diagnostic);
-            Assert.AreEqual("<Environment details file share>", result[6].RawValue);
-            Assert.AreEqual(
-                System.Text.Json.JsonSerializer.Serialize("<Environment details file share>"),
-                result[6].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[6].Diagnostic);
 
-            Assert.AreEqual("String[]", result[7].ValueType);
+            Assert.AreEqual(PropertyResolutionValueType.String, result[7].ValueType);
             Assert.AreEqual("<>", result[8].RawValue);
             Assert.AreEqual("<notClosed", result[9].RawValue);
             Assert.AreEqual("notOpened>", result[10].RawValue);
@@ -395,7 +385,7 @@ namespace Dorc.Core.Tests
             var result = _tracer.TraceProperties(request, null, _user);
 
             Assert.AreEqual("\"jdbc:sqlserver://db.internal:1433;password=$literal$\"", result[0].ResolvedValueJson);
-            Assert.AreEqual("Ok", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, result[0].Diagnostic);
             Assert.IsTrue(result[0].ResolutionChain.Count >= 3);
 
             Assert.AreEqual("\"db.internal\"", result[1].ResolvedValueJson);
@@ -420,7 +410,7 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, env, _user);
 
-            Assert.AreEqual("FallbackToDefault", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[0].Diagnostic);
             Assert.AreEqual("\"TargetVal\"", result[0].ResolvedValueJson);
         }
 
@@ -432,30 +422,40 @@ namespace Dorc.Core.Tests
                 {
                     call.Arg<IVariableResolver>().SetPropertyValue("ServerNames_Web", new VariableValue
                     {
-                        Value = new[] { "web-1" },
+                        Value = new[] { "web-1", "web-2" },
                         Type = typeof(string[])
+                    });
+                    call.Arg<IVariableResolver>().SetPropertyValue("AllServers", new VariableValue
+                    {
+                        Value = new VariableValueServers { Name = "srv-01" },
+                        Type = typeof(VariableValueServers)
                     });
                 });
 
             _propertyValuesSource.GetEnvironmentProperties("DEV-01", null).Returns(new[]
             {
                 MakeProperty("MyServers", "$ServerNames_Web$", filter: "DEV-01"),
-                MakeProperty("ConcatWithArray", "prefix-$ServerNames_Web$", filter: "DEV-01")
+                MakeProperty("ConcatWithArray", "prefix-$ServerNames_Web$", filter: "DEV-01"),
+                MakeProperty("ConcatWithObject", "prefix-$AllServers$", filter: "DEV-01")
             });
 
             var env = new EnvironmentApiModel { EnvironmentName = "DEV-01" };
             var request = new PropertyResolutionPreviewRequestApiModel
             {
                 EnvironmentName = "DEV-01",
-                PropertyNames = new List<string> { "MyServers", "ConcatWithArray" }
+                PropertyNames = new List<string> { "MyServers", "ConcatWithArray", "ConcatWithObject" }
             };
 
             var result = _tracer.TraceProperties(request, env, _user);
 
-            Assert.AreEqual("String[]", result[0].ValueType);
-            Assert.AreEqual(@"[""web-1""]", result[0].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionValueType.StringArray, result[0].ValueType);
+            Assert.AreEqual(@"[""web-1"",""web-2""]", result[0].ResolvedValueJson);
 
-            Assert.AreEqual("NonStringInConcatenation", result[1].Diagnostic);
+            // Runtime PropertyEvaluator joins string[] with "," in concatenation
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, result[1].Diagnostic);
+            Assert.AreEqual("\"prefix-web-1,web-2\"", result[1].ResolvedValueJson);
+
+            Assert.AreEqual(PropertyResolutionDiagnostic.NonStringInConcatenation, result[2].Diagnostic);
         }
 
         [TestMethod]
@@ -502,10 +502,10 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, null, _user);
 
-            Assert.AreEqual("CircularReference", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.CircularReference, result[0].Diagnostic);
             Assert.IsNull(result[0].ResolvedValueJson);
 
-            Assert.AreEqual("CircularReference", result[1].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.DepthLimitExceeded, result[1].Diagnostic);
             Assert.IsNull(result[1].ResolvedValueJson);
         }
 
@@ -547,14 +547,14 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, null, _user);
 
-            Assert.AreEqual("ExpressionDeferred", result[0].Diagnostic);
-            Assert.AreEqual("Ok", result[1].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, result[1].Diagnostic);
             Assert.AreEqual("3", result[1].ResolvedValueJson);
-            Assert.AreEqual("Int32", result[1].ValueType);
-            Assert.AreEqual("ExpressionBlockedByOverride", result[2].Diagnostic);
-            Assert.AreEqual("ExpressionDeferred", result[3].Diagnostic);
-            Assert.AreEqual("ExpressionBlockedByOverride", result[4].Diagnostic);
-            Assert.AreEqual("RequestOverride", result[4].Source);
+            Assert.AreEqual(PropertyResolutionValueType.Int32, result[1].ValueType);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionBlockedByOverride, result[2].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[3].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionBlockedByOverride, result[4].Diagnostic);
+            Assert.AreEqual(PropertyResolutionSource.RequestOverride, result[4].Source);
 
             Assert.IsTrue(result[5].IsSecure);
             Assert.AreEqual("[REDACTED]", result[5].RawValue);
@@ -571,9 +571,9 @@ namespace Dorc.Core.Tests
                 MakeProperty("EnvironmentNameWithUnderscores", "fn:\"$EnvironmentName$\".Replace(\" \",\"_\")"),
                 MakeProperty("LowerTrimmedEnv", "fn:\"$EnvironmentName$\".Trim().Replace(\" \",\"-\").ToLower()"),
                 MakeProperty("SharePathUsingEvaluatedExpr", @"\\files\$EnvironmentNameWithUnderscores$\drop"),
-                MakeProperty("TierLabel", "fn:\"$EnvironmentName$\".StartsWith(\"Endur\") ? \"ENDUR\" : \"OTHER\""),
+                MakeProperty("TierLabel", "fn:\"$EnvironmentName$\".StartsWith(\"Endur\", System.StringComparison.Ordinal) ? \"ENDUR\" : \"OTHER\""),
                 MakeProperty("StringMethodsExpr", "fn:string.Join(\":\", \"a,b,c\".Split(',')) + \"-\" + \"42\".PadLeft(4, '0')"),
-                MakeProperty("MathAndParseExpr", "fn:Math.Max(int.Parse(\"10\"), 4 * 5) - Math.Abs(-2)"),
+                MakeProperty("MathAndParseExpr", "fn:System.Math.Max(int.Parse(\"10\"), 4 * 5) - System.Math.Abs(-2)"),
                 MakeProperty("AliasToMathExpr", "$MathAndParseExpr$"),
                 MakeProperty("BlockedSafeLookingExpr", "fn:\"$OverriddenProp$\".ToUpper()"),
                 MakeProperty("DeferredReflectionExpr", "fn:\"abc\".GetType().Assembly.Location"),
@@ -622,41 +622,43 @@ namespace Dorc.Core.Tests
             var result = _tracer.TraceProperties(request, env, _user);
 
             Assert.AreEqual("\"Endur_DV_10\"", result[0].ResolvedValueJson);
-            Assert.AreEqual("String", result[0].ValueType);
-            Assert.AreEqual("FallbackToDefault", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionValueType.String, result[0].ValueType);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[0].Diagnostic);
 
             Assert.AreEqual("\"endur-dv-10\"", result[1].ResolvedValueJson);
-            Assert.AreEqual("FallbackToDefault", result[1].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[1].Diagnostic);
 
             Assert.AreEqual(@"""\\\\files\\Endur_DV_10\\drop""", result[2].ResolvedValueJson);
-            Assert.AreEqual("FallbackToDefault", result[2].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[2].Diagnostic);
 
             Assert.AreEqual("\"ENDUR\"", result[3].ResolvedValueJson);
-            Assert.AreEqual("FallbackToDefault", result[3].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[3].Diagnostic);
 
             Assert.AreEqual("\"a:b:c-0042\"", result[4].ResolvedValueJson);
-            Assert.AreEqual("FallbackToDefault", result[4].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[4].Diagnostic);
 
             Assert.AreEqual("18", result[5].ResolvedValueJson);
-            Assert.AreEqual("Int32", result[5].ValueType);
-            Assert.AreEqual("FallbackToDefault", result[5].Diagnostic);
+            Assert.AreEqual(PropertyResolutionValueType.Int32, result[5].ValueType);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[5].Diagnostic);
 
             Assert.AreEqual("18", result[6].ResolvedValueJson);
-            Assert.AreEqual("Int32", result[6].ValueType);
-            Assert.AreEqual("FallbackToDefault", result[6].Diagnostic);
+            Assert.AreEqual(PropertyResolutionValueType.Int32, result[6].ValueType);
+            Assert.AreEqual(PropertyResolutionDiagnostic.FallbackToDefault, result[6].Diagnostic);
 
             // Request-influenced expressions must still be blocked even when using allowlisted methods
-            Assert.AreEqual("ExpressionBlockedByOverride", result[7].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionBlockedByOverride, result[7].Diagnostic);
             Assert.Contains("injected", result[7].ResolvedValueJson);
 
-            Assert.AreEqual("ExpressionBlockedByOverride", result[8].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionBlockedByOverride, result[8].Diagnostic);
             Assert.Contains("ToUpper()", result[8].ResolvedValueJson);
 
-            // Unsafe or invalid expressions fall back cleanly to ExpressionDeferred
-            for (var i = 9; i <= 14; i++)
-            {
-                Assert.AreEqual("ExpressionDeferred", result[i].Diagnostic, $"Expected ExpressionDeferred at index {i}");
-            }
+            // Unsafe expressions defer; compile errors report ExpressionCompileError
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[9].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[10].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[11].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionCompileError, result[12].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[13].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[14].Diagnostic);
         }
 
         [TestMethod]
@@ -683,19 +685,19 @@ namespace Dorc.Core.Tests
 
             var result = _tracer.TraceProperties(request, null, _user);
 
-            Assert.AreEqual("RuntimeOnly", result[0].Source);
-            Assert.AreEqual("RuntimeOnly", result[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionSource.RuntimeOnly, result[0].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[0].Diagnostic);
 
-            Assert.AreEqual("Unresolved", result[1].Source);
-            Assert.AreEqual("MissingInScope", result[1].Diagnostic);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, result[1].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, result[1].Diagnostic);
 
-            Assert.AreEqual("UnclosedToken", result[2].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.UnclosedToken, result[2].Diagnostic);
             Assert.AreEqual("\"Hello $UnclosedToken\"", result[2].ResolvedValueJson);
 
-            Assert.AreEqual("MissingInScope", result[3].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, result[3].Diagnostic);
             Assert.AreEqual("\"Path=$NonExistent$/bin\"", result[3].ResolvedValueJson);
 
-            Assert.AreEqual("RuntimeOnly", result[4].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, result[4].Diagnostic);
             Assert.AreEqual("\"$ScriptRoot$/deploy.ps1\"", result[4].ResolvedValueJson);
         }
 
@@ -776,70 +778,67 @@ namespace Dorc.Core.Tests
 
             var res = _tracer.TraceProperties(req, env, _user);
 
-            // GlobalSec decrypted because user has ReadSecrets on target QA-CHILD
+            // Preview always redacts secure properties regardless of CanReadSecrets
             Assert.IsTrue(res[0].IsSecure);
-            Assert.AreEqual("\"PlainGlobal\"", res[0].ResolvedValueJson);
+            Assert.AreEqual("\"[REDACTED]\"", res[0].ResolvedValueJson);
 
-            // DirectSec decrypted
             Assert.IsTrue(res[1].IsSecure);
-            Assert.AreEqual("\"PlainDirect\"", res[1].ResolvedValueJson);
+            Assert.AreEqual("\"[REDACTED]\"", res[1].ResolvedValueJson);
 
-            // AncestorSecAllowed decrypted because user has ReadSecrets on both QA-CHILD and QA-PARENT
             Assert.IsTrue(res[2].IsSecure);
-            Assert.AreEqual("\"PlainAncestor\"", res[2].ResolvedValueJson);
+            Assert.AreEqual("\"[REDACTED]\"", res[2].ResolvedValueJson);
 
-            // AncestorSecDenied redacted because user lacks ReadSecrets on QA-LOCKED-PARENT
             Assert.IsTrue(res[3].IsSecure);
             Assert.AreEqual("\"[REDACTED]\"", res[3].ResolvedValueJson);
 
-            // UsesDecryptedSecret interpolates PlainDirect, inherits IsSecure = true, and redacts ResolutionChain RHS
+            // UsesDecryptedSecret inherits IsSecure = true and redacts both value and ResolutionChain
             Assert.IsTrue(res[4].IsSecure);
-            Assert.AreEqual("\"conn=PlainDirect\"", res[4].ResolvedValueJson);
+            Assert.AreEqual("\"[REDACTED]\"", res[4].ResolvedValueJson);
             Assert.IsFalse(res[4].ResolutionChain.Any(c => c.Contains("PlainDirect")));
 
-            // ExistingProp keeps GlobalDefault, not overwritten by ConfigValue
-            Assert.AreEqual("GlobalDefault", res[5].Source);
-            Assert.AreEqual("\"FromGlobal\"", res[5].ResolvedValueJson);
+            // Runtime parity: ConfigValue takes precedence over DB properties
+            Assert.AreEqual(PropertyResolutionSource.ConfigValue, res[5].Source);
+            Assert.AreEqual("\"ConfigIgnored\"", res[5].ResolvedValueJson);
 
             // AnyEnvConfig and NonProdConfig included for non-prod environment when user IsAdmin
-            Assert.AreEqual("ConfigValue", res[6].Source);
+            Assert.AreEqual(PropertyResolutionSource.ConfigValue, res[6].Source);
             Assert.AreEqual("\"AnyVal\"", res[6].ResolvedValueJson);
-            Assert.AreEqual("ConfigValue", res[7].Source);
+            Assert.AreEqual(PropertyResolutionSource.ConfigValue, res[7].Source);
             Assert.AreEqual("\"NonProdVal\"", res[7].ResolvedValueJson);
 
             // ProdOnlyConfig excluded in non-prod environment
-            Assert.AreEqual("Unresolved", res[8].Source);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, res[8].Source);
 
             // SecureConfig is redacted
-            Assert.AreEqual("ConfigValue", res[9].Source);
+            Assert.AreEqual(PropertyResolutionSource.ConfigValue, res[9].Source);
             Assert.IsTrue(res[9].IsSecure);
             Assert.AreEqual("\"[REDACTED]\"", res[9].ResolvedValueJson);
 
-            // GlobalSecArray decrypts each element without throwing
+            // GlobalSecArray stays redacted in preview
             Assert.IsTrue(res[10].IsSecure);
-            Assert.AreEqual("Array", res[10].ValueType);
-            Assert.AreEqual("[\"PlainArr1\",\"PlainArr2\"]", res[10].RawValue);
+            Assert.AreEqual(PropertyResolutionValueType.StringArray, res[10].ValueType);
+            Assert.AreEqual("[REDACTED]", res[10].RawValue);
 
-            // DirectSecWithTokens returns literal decrypted string without parsing $ExistingProp$, $$, or fn:
+            // DirectSecWithTokens stays redacted in preview
             Assert.IsTrue(res[11].IsSecure);
-            Assert.AreEqual("Ok", res[11].Diagnostic);
-            Assert.AreEqual("\"fn:$ExistingProp$$$unclosed$\"", res[11].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Redacted, res[11].Diagnostic);
+            Assert.AreEqual("\"[REDACTED]\"", res[11].ResolvedValueJson);
 
             // Stored BuildNumber is ignored in favor of RuntimeOnly when not overridden
-            Assert.AreEqual("RuntimeOnly", res[12].Source);
-            Assert.AreEqual("RuntimeOnly", res[12].Diagnostic);
+            Assert.AreEqual(PropertyResolutionSource.RuntimeOnly, res[12].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.RuntimeOnly, res[12].Diagnostic);
 
             // Overridden DropFolder preserves RequestOverride
-            Assert.AreEqual("RequestOverride", res[13].Source);
+            Assert.AreEqual(PropertyResolutionSource.RequestOverride, res[13].Source);
             Assert.AreEqual(@"""\\\\custom\\drop""", res[13].ResolvedValueJson);
 
-            // SecWithMissingChild and SecSafeExpr redact secret values inside ResolutionChain hops
+            // SecWithMissingChild and SecSafeExpr redact secret values
             Assert.IsTrue(res[14].IsSecure);
-            Assert.AreEqual("MissingInScope", res[14].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Redacted, res[14].Diagnostic);
             Assert.IsFalse(res[14].ResolutionChain.Any(c => c.Contains("PlainDirect")));
 
             Assert.IsTrue(res[15].IsSecure);
-            Assert.AreEqual("\"PLAINDIRECT\"", res[15].ResolvedValueJson);
+            Assert.AreEqual("\"[REDACTED]\"", res[15].ResolvedValueJson);
             Assert.IsFalse(res[15].ResolutionChain.Any(c => c.Contains("PLAINDIRECT") || c.Contains("PlainDirect")));
 
             // Non-admin user cannot read plaintext ConfigValues (redacted to [REDACTED])
@@ -849,7 +848,7 @@ namespace Dorc.Core.Tests
                 EnvironmentName = "QA-CHILD",
                 PropertyNames = new List<string> { "AnyEnvConfig" }
             }, env, _user);
-            Assert.AreEqual("ConfigValue", nonAdminConfigRes[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.ConfigValue, nonAdminConfigRes[0].Source);
             Assert.IsTrue(nonAdminConfigRes[0].IsSecure);
             Assert.AreEqual("\"[REDACTED]\"", nonAdminConfigRes[0].ResolvedValueJson);
             _roleChecker.IsAdmin(_user).Returns(true);
@@ -867,8 +866,8 @@ namespace Dorc.Core.Tests
                 EnvironmentName = "PROD-01",
                 PropertyNames = new List<string> { "ProdOnlyConfig", "NonProdConfig" }
             }, prodEnv, _user);
-            Assert.AreEqual("ConfigValue", prodRes[0].Source);
-            Assert.AreEqual("Unresolved", prodRes[1].Source);
+            Assert.AreEqual(PropertyResolutionSource.ConfigValue, prodRes[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, prodRes[1].Source);
 
             var noRoleCheckerTracer = new PropertyResolutionTracer(
                 _propertyValuesSource,
@@ -985,30 +984,29 @@ namespace Dorc.Core.Tests
             var res = _tracer.TraceProperties(req, env, _user);
             Assert.AreEqual("\"val-val:val-val|val-val:val-val\"", res[0].ResolvedValueJson);
             Assert.AreEqual("\"val\"", res[1].ResolvedValueJson);
-            Assert.AreEqual("MissingInScope", res[2].Diagnostic);
-            Assert.AreEqual("UnclosedToken", res[3].Diagnostic);
-            Assert.AreEqual("MissingInScope", res[4].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, res[2].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.UnclosedToken, res[3].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, res[4].Diagnostic);
             Assert.AreEqual("\"prefix-fn:Call($UndefinedRef$)\"", res[4].ResolvedValueJson);
-            Assert.AreEqual("null", res[5].RawValue);
+            Assert.AreEqual("[REDACTED]", res[5].RawValue);
             Assert.AreEqual("[REDACTED]", res[6].RawValue);
-            Assert.AreEqual("ValueTruncated", res[7].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ValueTruncated, res[7].Diagnostic);
             Assert.AreEqual("{not-json", res[10].RawValue);
-            Assert.AreEqual("ExpressionDeferred", res[11].Diagnostic);
-            Assert.AreEqual("ExpressionDeferred", res[12].Diagnostic);
-            Assert.AreEqual("\"False\"", res[13].ResolvedValueJson);
-            Assert.AreEqual("BuiltInScopeOption", res[13].Source);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Redacted, res[11].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, res[12].Diagnostic);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, res[13].Source);
             Assert.AreEqual("\"$IsProd$\"", res[14].ResolvedValueJson);
-            Assert.AreEqual("MissingInScope", res[14].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, res[14].Diagnostic);
             Assert.AreEqual("[REDACTED]", res[15].RawValue);
             Assert.AreEqual("[REDACTED]", res[16].RawValue);
             Assert.AreEqual("[REDACTED]", res[17].RawValue);
-            _securityChecker.Received(1).CanReadSecrets(_user, "PARENT-01");
+            _securityChecker.DidNotReceive().CanReadSecrets(_user, "PARENT-01");
 
             var noEnvIsProdRes = _tracer.TraceProperties(new PropertyResolutionPreviewRequestApiModel
             {
                 PropertyNames = new List<string> { "IsProd" }
             }, null, _user);
-            Assert.AreEqual("Unresolved", noEnvIsProdRes[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, noEnvIsProdRes[0].Source);
 
             var overriddenIsProdRes = _tracer.TraceProperties(new PropertyResolutionPreviewRequestApiModel
             {
@@ -1020,7 +1018,7 @@ namespace Dorc.Core.Tests
                 }
             }, env, _user);
             Assert.AreEqual("\"CustomIsProd\"", overriddenIsProdRes[0].ResolvedValueJson);
-            Assert.AreEqual("RequestOverride", overriddenIsProdRes[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.RequestOverride, overriddenIsProdRes[0].Source);
         }
 
         [TestMethod]
@@ -1031,7 +1029,7 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void PropertyParser_HandlesWindowsAdminSharesAndBraceTokensGracefully()
+        public void PropertyParser_HandlesWindowsAdminSharesAndRejectsInvalidTokenChars()
         {
             var parser = new PropertyParser();
 
@@ -1058,13 +1056,11 @@ namespace Dorc.Core.Tests
             Assert.HasCount(1, tokens3);
             Assert.AreEqual(@"\\srv\ADMIN$\System32\IPC$", ((StaticToken)tokens3[0]).Value);
 
-            // Legacy server tag keys containing spaces (e.g. $Web Tier$) and slash-delimited names (e.g. $Service/Url$)
-            var tokens4 = parser.Parse(@"https://$Web Tier$:8443/$Service/Url$").ToList();
-            Assert.HasCount(4, tokens4);
-            Assert.IsInstanceOfType<PropertyToken>(tokens4[1]);
-            Assert.AreEqual("Web Tier", ((PropertyToken)tokens4[1]).Value);
-            Assert.IsInstanceOfType<PropertyToken>(tokens4[3]);
-            Assert.AreEqual("Service/Url", ((PropertyToken)tokens4[3]).Value);
+            // Strict identifier grammar rejects spaces, slashes, and newlines inside $...$
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse(@"https://$Web Tier$:8443").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse(@"https://host/$Service/Url$").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\r\n$").ToList());
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\n$").ToList());
 
             // Empty string, forward-slash admin shares, start-of-string admin shares, and non-matching prefixes
             Assert.HasCount(0, parser.Parse(string.Empty).ToList());
@@ -1076,8 +1072,6 @@ namespace Dorc.Core.Tests
             Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("1$\\bar").ToList());
             Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("fooADMIN$\\bar").ToList());
             Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("fooIPC$\\bar").ToList());
-            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\r\n$").ToList());
-            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\n$").ToList());
         }
 
         [TestMethod]
@@ -1102,7 +1096,7 @@ namespace Dorc.Core.Tests
             }, null, _user);
 
             Assert.HasCount(1, res);
-            Assert.AreEqual("CircularReference", res[0].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.CircularReference, res[0].Diagnostic);
         }
 
         [TestMethod]
@@ -1122,7 +1116,7 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(evaluator.TryEvaluate("fn:$\"sum={10 + 5},len={\"abcd\".Length}\"", out var val4));
             Assert.AreEqual("sum=15,len=4", val4);
 
-            Assert.IsTrue(evaluator.TryEvaluate("fn:(!false && 5 > 3) || (1 / 0 == 1) ? \"yes\" : \"no\"", out var val5));
+            Assert.IsTrue(evaluator.TryEvaluate("fn:(!false && 5 > 3) || (1 / int.Parse(\"0\") == 1) ? \"yes\" : \"no\"", out var val5));
             Assert.AreEqual("yes", val5);
 
             Assert.IsTrue(evaluator.TryEvaluate("fn:\"a;b;c\".Split(';')[1]", out var val6));

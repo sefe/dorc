@@ -4,14 +4,15 @@ using Dorc.Api.Services;
 using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Core;
+using Dorc.Core.Configuration;
 using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Swashbuckle.AspNetCore.Annotations;
+using System.Diagnostics;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Dorc.Api.Controllers
 {
@@ -21,13 +22,19 @@ namespace Dorc.Api.Controllers
     [Route("api/[controller]")]
     public class PropertyValuesController : ControllerBase
     {
+        private const long MaxResolvePreviewRequestBytes = 131_072;
+        private static readonly TimeSpan OwnerEmailCacheTtl = TimeSpan.FromSeconds(60);
+
         private readonly IScopedPropertyValueEditor _scopedPropertyValueEditor;
         private readonly IPropertyValuesPersistentSource _propertyValuesPersistentSource;
         private readonly IVariableResolver _variableResolver;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IVariableScopeOptionsResolver _variableScopeOptionsResolver;
-        private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private readonly IPropertyResolutionTracer _propertyResolutionTracer;
+        private readonly IVariableDependencyFinder _variableDependencyFinder;
+        private readonly IVariablePreviewAuthorizer _variablePreviewAuthorizer;
+        private readonly IConfigurationSettings? _configurationSettings;
+        private readonly IPreviewSnapshotCache? _previewSnapshotCache;
         private readonly IActiveDirectorySearcher _directorySearcher;
         private readonly ILogger<PropertyValuesController> _logger;
 
@@ -39,7 +46,10 @@ namespace Dorc.Api.Controllers
             IDirectorySearcherFactory directorySearcherFactory,
             ILogger<PropertyValuesController> logger,
             IPropertyResolutionTracer propertyResolutionTracer,
-            ISecurityPrivilegesChecker securityPrivilegesChecker)
+            IVariableDependencyFinder variableDependencyFinder,
+            IVariablePreviewAuthorizer variablePreviewAuthorizer,
+            IConfigurationSettings? configurationSettings = null,
+            IPreviewSnapshotCache? previewSnapshotCache = null)
         {
             _variableScopeOptionsResolver = variableScopeOptionsResolver;
             _environmentsPersistentSource = environmentsPersistentSource;
@@ -49,16 +59,21 @@ namespace Dorc.Api.Controllers
             _directorySearcher = directorySearcherFactory.GetEntraSearcher();
             _logger = logger;
             _propertyResolutionTracer = propertyResolutionTracer;
-            _securityPrivilegesChecker = securityPrivilegesChecker;
+            _variableDependencyFinder = variableDependencyFinder;
+            _variablePreviewAuthorizer = variablePreviewAuthorizer;
+            _configurationSettings = configurationSettings;
+            _previewSnapshotCache = previewSnapshotCache;
         }
 
         /// <summary>
-        /// Get property value scope options
+        /// Get property value scope options (preserves legacy response shape)
         /// </summary>
         /// <param name="propertyValueScope"></param>
         /// <returns></returns>
         [HttpGet]
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<PropertyValueScopeOptionApiModel>))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest)]
+        [SwaggerResponse(StatusCodes.Status403Forbidden)]
         [Route("ScopeOptions")]
         public IActionResult GetScopeOptions(string? propertyValueScope)
         {
@@ -67,6 +82,11 @@ namespace Dorc.Api.Controllers
             var environment = _environmentsPersistentSource.GetEnvironment(propertyValueScope, User);
             if (environment is not null)
             {
+                if (!_variablePreviewAuthorizer.CanAccessEnvironmentForPreview(User, environment))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden);
+                }
+
                 EnrichEnvironmentOwnerEmails(environment);
                 try
                 {
@@ -79,10 +99,6 @@ namespace Dorc.Api.Controllers
                         environment.EnvironmentId);
                     return BadRequest(ex.Message);
                 }
-            }
-            else if (string.IsNullOrWhiteSpace(propertyValueScope))
-            {
-                _variableScopeOptionsResolver.SetGlobalPropertyValues(_variableResolver, User);
             }
 
             var props = _variableResolver.LocalProperties();
@@ -103,13 +119,98 @@ namespace Dorc.Api.Controllers
             return Ok(output);
         }
 
+        /// <summary>
+        /// Get typed scope option descriptors (including tag tokens, placeholders, and collision diagnostics)
+        /// </summary>
+        /// <param name="propertyValueScope"></param>
+        /// <returns></returns>
+        [HttpGet]
+        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<ScopeOptionDescriptorApiModel>))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest)]
+        [SwaggerResponse(StatusCodes.Status403Forbidden)]
+        [Route("ScopeOptionDescriptors")]
+        public IActionResult GetScopeOptionDescriptors(string? propertyValueScope)
+        {
+            if (string.IsNullOrWhiteSpace(propertyValueScope))
+            {
+                var descriptors = _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(User);
+                return Ok(descriptors.ToList());
+            }
+
+            var envName = propertyValueScope.Trim();
+            if (!_environmentsPersistentSource.EnvironmentExists(envName))
+            {
+                return BadRequest($"Environment '{envName}' does not exist");
+            }
+
+            var environment = _environmentsPersistentSource.GetEnvironment(envName, User);
+            if (!_variablePreviewAuthorizer.CanAccessEnvironmentForPreview(User, environment))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            EnrichEnvironmentOwnerEmails(environment!);
+            var envDescriptors = new List<ScopeOptionDescriptorApiModel>();
+            try
+            {
+                _variableScopeOptionsResolver.SetPropertyValues(_variableResolver, environment!);
+            }
+            catch (InvalidOperationException ex)
+            {
+                envDescriptors.Add(new ScopeOptionDescriptorApiModel
+                {
+                    TokenName = envName,
+                    ValueOption = "$" + envName + "$",
+                    Kind = ScopeOptionDescriptorKind.Collision,
+                    Category = "Scope",
+                    HasCollision = true,
+                    CollisionDiagnostic = ex.Message
+                });
+                return Ok(envDescriptors);
+            }
+
+            var props = _variableResolver.LocalProperties();
+            if (props != null)
+            {
+                foreach (var kvp in props.Where(FilterOutNullAndEmpty))
+                {
+                    envDescriptors.Add(new ScopeOptionDescriptorApiModel
+                    {
+                        TokenName = kvp.Key,
+                        ValueOption = "$" + kvp.Key + "$",
+                        Kind = ScopeOptionDescriptorKind.EnvironmentValue,
+                        Category = "Environment",
+                        SampleValue = kvp.Value.Value?.ToString()
+                    });
+                }
+            }
+
+            return Ok(envDescriptors);
+        }
+
         private void EnrichEnvironmentOwnerEmails(EnvironmentApiModel environment)
         {
             try
             {
+                var cacheKey = $"env:{environment.EnvironmentName}|ownerEmails";
+                if (_previewSnapshotCache != null &&
+                    _previewSnapshotCache.TryGet<List<string>>(cacheKey, out var cachedEmails) &&
+                    cachedEmails != null)
+                {
+                    if (cachedEmails.Count > 0 && environment.Details != null)
+                    {
+                        environment.Details.EnvironmentOwnerEmails = cachedEmails;
+                    }
+
+                    return;
+                }
+
                 var ownerIds = _environmentsPersistentSource.GetEnvironmentOwnerIds(environment.EnvironmentId);
                 if (ownerIds.Count == 0)
+                {
+                    _previewSnapshotCache?.Set(cacheKey, new List<string>(), OwnerEmailCacheTtl);
                     return;
+                }
 
                 var emails = new List<string>();
                 foreach (var ownerId in ownerIds)
@@ -129,9 +230,11 @@ namespace Dorc.Api.Controllers
                     }
                 }
 
-                if (emails.Count > 0)
+                _previewSnapshotCache?.Set(cacheKey, emails, OwnerEmailCacheTtl);
+
+                if (emails.Count > 0 && environment.Details != null)
                 {
-                    environment.Details!.EnvironmentOwnerEmails = emails;
+                    environment.Details.EnvironmentOwnerEmails = emails;
                 }
             }
             catch (Exception ex)
@@ -284,16 +387,61 @@ namespace Dorc.Api.Controllers
         /// Resolve property values and provenance trace for contextual preview without executing dynamic expressions
         /// </summary>
         /// <param name="request"></param>
+        /// <param name="cancellationToken"></param>
         /// <returns></returns>
+        [RequestSizeLimit(MaxResolvePreviewRequestBytes)]
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<PropertyResolutionTraceApiModel>))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest)]
+        [SwaggerResponse(StatusCodes.Status403Forbidden)]
+        [SwaggerResponse(StatusCodes.Status404NotFound)]
+        [SwaggerResponse(StatusCodes.Status429TooManyRequests)]
         [HttpPost("ResolvePreview")]
-        public IActionResult ResolvePreview([FromBody] PropertyResolutionPreviewRequestApiModel request)
+        public async Task<IActionResult> ResolvePreview(
+            [FromBody] PropertyResolutionPreviewRequestApiModel request,
+            CancellationToken cancellationToken = default)
         {
+            if (_configurationSettings != null && !_configurationSettings.GetVariablePreviewEnabled())
+            {
+                return NotFound("Variable preview is disabled.");
+            }
+
             if (request == null)
             {
                 return BadRequest("request is required");
             }
 
+            if (request.PropertyNames != null &&
+                request.PropertyNames.Count > PropertyResolutionTracer.MaxRequestedProperties)
+            {
+                return BadRequest(
+                    $"PropertyNames cannot exceed {PropertyResolutionTracer.MaxRequestedProperties} entries.");
+            }
+
+            if (request.RequestOverrides != null)
+            {
+                if (request.RequestOverrides.Count > PropertyResolutionTracer.MaxRequestOverrides)
+                {
+                    return BadRequest(
+                        $"RequestOverrides cannot exceed {PropertyResolutionTracer.MaxRequestOverrides} entries.");
+                }
+
+                foreach (var ov in request.RequestOverrides)
+                {
+                    if (ov?.PropertyValue != null &&
+                        ov.PropertyValue.Length > PropertyResolutionTracer.MaxOverrideValueLength)
+                    {
+                        return BadRequest(
+                            $"RequestOverride value length cannot exceed {PropertyResolutionTracer.MaxOverrideValueLength} characters.");
+                    }
+                }
+            }
+
+            if (!_variablePreviewAuthorizer.TryAcquirePreviewPermit(User))
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, "Preview rate limit exceeded.");
+            }
+
+            var stopwatch = Stopwatch.StartNew();
             EnvironmentApiModel? environment = null;
             if (!string.IsNullOrWhiteSpace(request.EnvironmentName))
             {
@@ -304,234 +452,80 @@ namespace Dorc.Api.Controllers
                 }
 
                 environment = _environmentsPersistentSource.GetEnvironment(envName, User);
-                if (environment == null ||
-                    !environment.UserEditable &&
-                    !environment.IsOwner &&
-                    !_securityPrivilegesChecker.CanModifyEnvironment(User, envName) &&
-                    !_securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, envName) &&
-                    !_securityPrivilegesChecker.CanReadSecrets(User, envName))
+                if (!_variablePreviewAuthorizer.CanAccessEnvironmentForPreview(User, environment))
                 {
                     return StatusCode(StatusCodes.Status403Forbidden);
                 }
 
-                EnrichEnvironmentOwnerEmails(environment);
+                var needsOwnerEmails = request.PropertyNames != null &&
+                    request.PropertyNames.Any(n => string.Equals(
+                        n?.Trim(),
+                        PropertyValueScopeOptionsFixed.EnvOwnerEmails,
+                        StringComparison.OrdinalIgnoreCase));
+                if (needsOwnerEmails)
+                {
+                    EnrichEnvironmentOwnerEmails(environment!);
+                }
             }
 
-            var traces = _propertyResolutionTracer.TraceProperties(request, environment, User);
+            var traces = await Task.Run(
+                () => _propertyResolutionTracer.TraceProperties(request, environment, User, cancellationToken),
+                cancellationToken);
+
+            stopwatch.Stop();
+            _logger.LogInformation(
+                "ResolvePreview completed in {ElapsedMs}ms for {PropertyCount} requested properties ({OverrideCount} overrides, {TraceCount} traces).",
+                stopwatch.ElapsedMilliseconds,
+                request.PropertyNames?.Count ?? 0,
+                request.RequestOverrides?.Count ?? 0,
+                traces.Count);
+
             return Ok(traces);
         }
 
         /// <summary>
-        /// Get dependent property values that reference the specified property name ("Where Used" reverse dependency graph)
+        /// Get dependent non-secure property values that reference the specified existing property name ("Where Used")
         /// </summary>
         /// <param name="propertyName"></param>
+        /// <param name="cancellationToken"></param>
         /// <returns></returns>
-        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<PropertyUsageReferenceApiModel>))]
+        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(PropertyUsageResponseApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest)]
+        [SwaggerResponse(StatusCodes.Status404NotFound)]
         [HttpGet("WhereUsed")]
-        public IActionResult GetWhereUsed(string propertyName)
+        public async Task<IActionResult> GetWhereUsed(
+            string propertyName,
+            CancellationToken cancellationToken = default)
         {
+            if (_configurationSettings != null && !_configurationSettings.GetWhereUsedEnabled())
+            {
+                return NotFound("Where Used is disabled.");
+            }
+
             if (string.IsNullOrWhiteSpace(propertyName))
             {
                 return BadRequest("propertyName is required");
             }
 
-            var targetPropertyName = propertyName.Trim();
-            var references = new List<PropertyUsageReferenceApiModel>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var secretScopePermissions = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-            var parser = new PropertyParser();
-            var tokenRegex = new Regex(
-                $@"(?<!\$)\${Regex.Escape(targetPropertyName)}\$(?!\$)",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            var stopwatch = Stopwatch.StartNew();
+            var lookup = await Task.Run(
+                () => _variableDependencyFinder.FindDependents(propertyName, User, cancellationToken),
+                cancellationToken);
+            stopwatch.Stop();
 
-            bool CanReadSecretScope(string trimmedScope)
+            if (!lookup.PropertyExists)
             {
-                if (secretScopePermissions.TryGetValue(trimmedScope, out var allowed))
-                {
-                    return allowed;
-                }
-
-                allowed = _securityPrivilegesChecker.CanReadSecrets(User, trimmedScope);
-                secretScopePermissions[trimmedScope] = allowed;
-                return allowed;
+                return NotFound($"Property '{propertyName.Trim()}' does not exist");
             }
 
-            void TryAddCandidate(string? candidatePropertyName, string? filterScope, string? rawValue, bool isSecure)
-            {
-                if (string.IsNullOrWhiteSpace(candidatePropertyName) ||
-                    string.IsNullOrWhiteSpace(rawValue))
-                {
-                    return;
-                }
+            _logger.LogInformation(
+                "WhereUsed completed in {ElapsedMs}ms for property '{PropertyName}' ({ItemCount} references, IsComplete={IsComplete}).",
+                stopwatch.ElapsedMilliseconds,
+                propertyName.Trim(),
+                lookup.Response.Items.Count,
+                lookup.Response.IsComplete);
 
-                if (!ReferencesPropertyToken(rawValue, targetPropertyName, parser, tokenRegex))
-                {
-                    return;
-                }
-
-                var trimmedScope = string.IsNullOrWhiteSpace(filterScope) ? string.Empty : filterScope.Trim();
-                var normalizedScope = string.IsNullOrEmpty(trimmedScope) ? "Default" : trimmedScope;
-                var dedupKey = $"{candidatePropertyName.Trim()}|{normalizedScope}";
-                if (!seen.Add(dedupKey))
-                {
-                    return;
-                }
-
-                var snippet = isSecure && !CanReadSecretScope(trimmedScope)
-                    ? RequestPropertyRedaction.Marker
-                    : BuildRawValueSnippet(rawValue);
-
-                references.Add(new PropertyUsageReferenceApiModel
-                {
-                    PropertyName = candidatePropertyName.Trim(),
-                    Scope = normalizedScope,
-                    PropertyValueFilter = trimmedScope,
-                    RawValueSnippet = snippet
-                });
-            }
-
-            const int pageSize = 500;
-            var hasIncompleteSecureScan = false;
-            for (var securePage = 1; ; securePage++)
-            {
-                var secureProperties = _propertyValuesPersistentSource.GetSecurePropertyValuesByPage(
-                    pageSize,
-                    securePage,
-                    true);
-                if (secureProperties == null || secureProperties.Length == 0)
-                {
-                    break;
-                }
-
-                foreach (var prop in secureProperties)
-                {
-                    if (prop.Value == null)
-                    {
-                        hasIncompleteSecureScan = true;
-                        continue;
-                    }
-
-                    TryAddCandidate(
-                        prop.Property?.Name,
-                        prop.PropertyValueFilter,
-                        prop.Value,
-                        true);
-                }
-            }
-
-            var globalProperties = _propertyValuesPersistentSource.GetGlobalProperties();
-            if (globalProperties != null)
-            {
-                foreach (var prop in globalProperties)
-                {
-                    TryAddCandidate(
-                        prop.Property?.Name,
-                        prop.PropertyValueFilter,
-                        prop.Value,
-                        prop.Property?.Secure ?? false);
-                }
-            }
-
-            var filterOperators = new PagedDataOperators
-            {
-                Filters = new List<PagedDataFilter>
-                {
-                    new PagedDataFilter
-                    {
-                        Path = "PropertyValue",
-                        FilterValue = targetPropertyName
-                    }
-                }
-            };
-
-            for (var page = 1; ; page++)
-            {
-                var pagedSearch = _propertyValuesPersistentSource.GetPropertyValuesForSearchValueByPage(
-                    pageSize,
-                    page,
-                    filterOperators,
-                    User);
-                if (pagedSearch?.Items == null || pagedSearch.Items.Count == 0)
-                {
-                    break;
-                }
-
-                foreach (var item in pagedSearch.Items)
-                {
-                    TryAddCandidate(
-                        item.Property,
-                        item.PropertyValueScope,
-                        item.PropertyValue,
-                        item.Secure);
-                }
-
-                if (pagedSearch.Items.Count < pageSize || page >= pagedSearch.TotalPages)
-                {
-                    break;
-                }
-            }
-
-            var orderedReferences = references
-                .OrderBy(r => !string.Equals(r.Scope, "Default", StringComparison.OrdinalIgnoreCase))
-                .ThenBy(r => r.Scope, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(r => r.PropertyName, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (hasIncompleteSecureScan)
-            {
-                Response.Headers.Append("X-Where-Used-Incomplete", "true");
-                foreach (var reference in orderedReferences)
-                {
-                    reference.IsIncomplete = true;
-                }
-
-                if (orderedReferences.Count == 0)
-                {
-                    orderedReferences.Add(new PropertyUsageReferenceApiModel
-                    {
-                        IsIncomplete = true
-                    });
-                }
-            }
-
-            return Ok(orderedReferences);
-        }
-
-        private static bool ReferencesPropertyToken(
-            string rawValue,
-            string targetPropertyName,
-            PropertyParser parser,
-            Regex tokenRegex)
-        {
-            try
-            {
-                foreach (var token in parser.Parse(rawValue))
-                {
-                    if (token is PropertyToken propertyToken &&
-                        string.Equals(propertyToken.Value, targetPropertyName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-            catch (InvalidOperationException)
-            {
-                // Fallback to dollar-token regex matching when value contains an unescaped literal $ alongside a valid $Var$ token
-            }
-
-            var withoutEscapedDollarPairs = rawValue.Replace("$$", "\u0000");
-            return tokenRegex.IsMatch(withoutEscapedDollarPairs);
-        }
-
-        private static string BuildRawValueSnippet(string rawValue)
-        {
-            const int maxSnippetLength = 120;
-            var trimmed = rawValue.Trim();
-            return trimmed.Length <= maxSnippetLength
-                ? trimmed
-                : trimmed.Substring(0, maxSnippetLength - 3) + "...";
+            return Ok(lookup.Response);
         }
     }
 }

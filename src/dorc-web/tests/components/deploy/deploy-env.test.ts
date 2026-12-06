@@ -269,6 +269,13 @@ describe('DeployEnv responsive layout', () => {
     );
     valInput.dispatchEvent(
       new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    valInput.dispatchEvent(
+      new KeyboardEvent('keydown', {
         key: 'ArrowUp',
         bubbles: true,
         cancelable: true

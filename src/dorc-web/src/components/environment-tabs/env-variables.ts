@@ -137,7 +137,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
 
   @state() tokenExplorerSearchQuery = '';
 
-  @state() activeTokenCompletionIndex = 0;
+  @state() activeTokenCompletionIndex = -1;
 
   static get styles() {
     return css`
@@ -794,14 +794,14 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                     ? html`<dismissible-item
                         key="secure-env-banner"
                         variant="warning"
-                        title="Secure Environment"
+                        heading="Secure Environment"
                         style="flex: 0 1 auto; width: 100%;"
                         .message="${this.secureEnvironmentMessage}"
                       ></dismissible-item>`
                     : html`<dismissible-item
                         key="non-secure-env-banner"
                         variant="info"
-                        title="Standard Scope"
+                        heading="Standard Scope"
                         style="flex: 0 1 auto; width: 100%;"
                         .message="${this.secureMessage}"
                       ></dismissible-item>`
@@ -1578,7 +1578,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       this.tokenPopoverOpen = true;
       this.tokenExplorerMode = false;
       this.inlineDollarQuery = trigger.queryText;
-      this.activeTokenCompletionIndex = 0;
+      this.activeTokenCompletionIndex = -1;
     } else if (!this.tokenExplorerMode) {
       this.tokenPopoverOpen = false;
       this.inlineDollarQuery = '';
@@ -1596,7 +1596,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = trigger?.queryText ?? '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public toggleTokenExplorerPopover() {
@@ -1608,7 +1608,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = true;
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public closeTokenPopover() {
@@ -1616,7 +1616,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = '';
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public getFilteredCompletionTokens(): InsertableDollarTokenOption[] {
@@ -1655,8 +1655,16 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       }
       return;
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      const chosen = items[this.activeTokenCompletionIndex] ?? items[0];
+    if (e.key === 'Tab') {
+      this.tokenPopoverOpen = false;
+      this.activeTokenCompletionIndex = -1;
+      return;
+    }
+    if (e.key === 'Enter') {
+      const chosen =
+        this.activeTokenCompletionIndex >= 0
+          ? items[this.activeTokenCompletionIndex]
+          : undefined;
       if (chosen) {
         e.preventDefault();
         this.insertTokenIntoValue(chosen.ValueOption);

@@ -41,6 +41,10 @@ import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 import { Notification } from '@vaadin/notification';
 import { confirmPrompt } from '../components/confirm-prompt';
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
+import {
+  computeResolutionContextKey,
+  type VariableResolutionContext
+} from '../variable-resolution/variable-resolution-client-cache';
 
 const variableName = 'Name';
 const variablePath = 'Path';
@@ -67,11 +71,20 @@ const showJson =
     if (!element) return;
     const viewer = element as unknown as HegsJsonViewer;
     viewer.data = parseJson(raw);
-    viewer.resolutionContext = {
+    const nextContext: VariableResolutionContext = {
       environmentName: environmentName || undefined,
       projectName: projectName || undefined,
       locationKind: 'script-arguments'
     };
+    const prevKey = viewer.resolutionContext
+      ? computeResolutionContextKey(viewer.resolutionContext)
+      : '';
+    if (
+      prevKey !== computeResolutionContextKey(nextContext) ||
+      viewer.resolutionContext?.locationKind !== nextContext.locationKind
+    ) {
+      viewer.resolutionContext = nextContext;
+    }
     viewer.expand('**');
   };
 

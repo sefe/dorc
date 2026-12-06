@@ -135,10 +135,7 @@ describe('variable value cell', () => {
     expect(badge).not.to.equal(null);
     expect(badge!.classList.contains('has-dependents')).to.equal(true);
     expect(badge!.textContent).to.contain(
-      'Used by 1: $ConsumerUrl$ (Endur-UT1) (incomplete: some secure values could not be decrypted)'
-    );
-    expect(badge!.getAttribute('title')).to.contain(
-      '(incomplete: some secure values could not be decrypted)'
+      'Referenced by 1 variable(s) (deployment definitions not scanned): $ConsumerUrl$ (Endur-UT1) (partial: scan limit or unreadable rows)'
     );
 
     // Clicking Where Used again toggles the badge closed
@@ -146,13 +143,12 @@ describe('variable value cell', () => {
     await settle();
     expect(ctrl.shadowRoot?.querySelector('.where-used-badge')).to.equal(null);
 
-    // 4. Where Used with zero valid dependents + IsIncomplete = true (sentinel entry)
+    // 4. Where Used with zero valid dependents + IsComplete = false
     whereUsedSpy.mockReturnValueOnce(
-      of([
-        {
-          IsIncomplete: true
-        }
-      ]) as any
+      of({
+        Items: [],
+        IsComplete: false
+      }) as any
     );
     whereUsedBtn.click();
     await settle();
@@ -162,7 +158,7 @@ describe('variable value cell', () => {
     expect(badge).not.to.equal(null);
     expect(badge!.classList.contains('has-dependents')).to.equal(false);
     expect(badge!.textContent).to.equal(
-      'No other variables reference $BaseHost$ (incomplete: some secure values could not be decrypted)'
+      'No other variables reference $BaseHost$ (deployment definitions not scanned) (partial: scan limit or unreadable rows)'
     );
 
     // 5. Changing row resets Where Used state; error path clears loading cleanly

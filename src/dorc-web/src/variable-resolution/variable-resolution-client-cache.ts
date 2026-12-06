@@ -1,4 +1,3 @@
-import { firstValueFrom } from 'rxjs';
 import { PropertyValuesApi } from '../apis/dorc-api';
 import type {
   PropertyResolutionPreviewRequestApiModel,
@@ -21,7 +20,8 @@ export interface VariableResolutionContext {
 }
 
 export type VariableResolutionTransport = (
-  request: PropertyResolutionPreviewRequestApiModel
+  request: PropertyResolutionPreviewRequestApiModel,
+  signal?: AbortSignal
 ) => Promise<PropertyResolutionTraceApiModel[]>;
 
 interface CachedTraceEntry {
@@ -43,19 +43,73 @@ interface PendingBatchBucket {
 }
 
 const DEFAULT_TTL_MS = 30_000;
-const DEFAULT_COALESCE_WINDOW_MS = 50;
+const DEFAULT_COALESCE_WINDOW_MS = 250;
 const MAX_BATCH_VARIABLE_NAMES = 250;
 const MAX_CACHED_CONTEXTS = 32;
 
 function defaultTransport(
-  request: PropertyResolutionPreviewRequestApiModel
+  request: PropertyResolutionPreviewRequestApiModel,
+  signal?: AbortSignal
 ): Promise<PropertyResolutionTraceApiModel[]> {
   const api = new PropertyValuesApi(dorcApiConfiguration);
-  return firstValueFrom(
-    api.apiPropertyValuesResolvePreviewPost({
-      propertyResolutionPreviewRequestApiModel: request
-    })
-  );
+  return new Promise<PropertyResolutionTraceApiModel[]>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+
+    let settled = false;
+    const subscriptionRef: { unsubscribe?: () => void } = {};
+
+    const onAbort = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      subscriptionRef.unsubscribe?.();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+
+    const sub = api
+      .apiPropertyValuesResolvePreviewPost({
+        propertyResolutionPreviewRequestApiModel: request
+      })
+      .subscribe({
+        next: val => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          resolve(val);
+        },
+        error: err => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        }
+      });
+
+    subscriptionRef.unsubscribe = () => sub.unsubscribe();
+    if (!settled) {
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+export function sanitizeRequestOverridesForPreview(
+  overrides?: RequestProperty[] | null
+): RequestProperty[] | null {
+  if (!overrides || overrides.length === 0) {
+    return null;
+  }
+  return overrides.map(override => ({
+    ...override,
+    PropertyValue: override.IsSensitive ? '' : override.PropertyValue
+  }));
 }
 
 function snapshotResolutionContext(
@@ -63,9 +117,8 @@ function snapshotResolutionContext(
 ): VariableResolutionContext {
   return {
     ...context,
-    requestOverrides: context.requestOverrides?.map(override => ({
-      ...override
-    }))
+    requestOverrides:
+      sanitizeRequestOverridesForPreview(context.requestOverrides) ?? undefined
   };
 }
 
@@ -77,7 +130,7 @@ export function computeResolutionContextKey(
   const overrides = (context.requestOverrides ?? [])
     .filter(o => Boolean(o.PropertyName?.trim()))
     .map(o => ({
-      name: o.PropertyName!.trim(),
+      name: o.PropertyName!.trim().toLowerCase(),
       val: o.IsSensitive ? '[REDACTED]' : (o.PropertyValue ?? ''),
       sec: Boolean(o.IsSensitive)
     }))
@@ -89,6 +142,11 @@ export function computeResolutionContextKey(
 export class VariableResolutionClientCache {
   private readonly cache = new Map<string, Map<string, CachedTraceEntry>>();
   private readonly pendingBuckets = new Map<string, PendingBatchBucket>();
+  private readonly inFlight = new Map<
+    string,
+    Map<string, Promise<PropertyResolutionTraceApiModel | undefined>>
+  >();
+  private readonly activeAbortControllers = new Set<AbortController>();
   private readonly transport: VariableResolutionTransport;
   private readonly ttlMs: number;
   private readonly coalesceWindowMs: number;
@@ -105,9 +163,18 @@ export class VariableResolutionClientCache {
       options?.coalesceWindowMs ?? DEFAULT_COALESCE_WINDOW_MS;
   }
 
+  getGeneration(): number {
+    return this.cacheGeneration;
+  }
+
   clear(): void {
     this.cacheGeneration++;
     this.cache.clear();
+    this.inFlight.clear();
+    for (const controller of this.activeAbortControllers) {
+      controller.abort();
+    }
+    this.activeAbortControllers.clear();
   }
 
   private evictExpiredEntries(now: number): void {
@@ -125,7 +192,8 @@ export class VariableResolutionClientCache {
 
   resolveVariables(
     context: VariableResolutionContext,
-    variableNames: string[]
+    variableNames: string[],
+    signal?: AbortSignal
   ): Promise<Map<string, PropertyResolutionTraceApiModel>> {
     const cleanNames = Array.from(
       new Set(variableNames.map(n => n.trim()).filter(Boolean))
@@ -135,31 +203,70 @@ export class VariableResolutionClientCache {
       return Promise.resolve(new Map());
     }
 
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+
     const contextKey = computeResolutionContextKey(context);
     const now = Date.now();
     this.evictExpiredEntries(now);
     const contextCache = this.cache.get(contextKey);
+    const contextInFlight = this.inFlight.get(contextKey);
     const missingNames: string[] = [];
     const preCached = new Map<string, PropertyResolutionTraceApiModel>();
+    const awaitedInFlight: Array<{
+      name: string;
+      promise: Promise<PropertyResolutionTraceApiModel | undefined>;
+    }> = [];
 
-    if (contextCache) {
-      for (const name of cleanNames) {
-        const hit = contextCache.get(name);
-        if (hit) {
-          preCached.set(name, hit.trace);
-        } else {
-          missingNames.push(name);
-        }
+    for (const name of cleanNames) {
+      const lower = name.toLowerCase();
+      const hit = contextCache?.get(lower);
+      if (hit) {
+        preCached.set(name, hit.trace);
+      } else if (contextInFlight?.has(lower)) {
+        awaitedInFlight.push({ name, promise: contextInFlight.get(lower)! });
+      } else {
+        missingNames.push(name);
       }
-    } else {
-      missingNames.push(...cleanNames);
     }
 
-    if (missingNames.length === 0) {
+    if (missingNames.length === 0 && awaitedInFlight.length === 0) {
       return Promise.resolve(preCached);
     }
 
-    return new Promise((resolve, reject) => {
+    const combineWithInFlight = async (
+      fetched: Map<string, PropertyResolutionTraceApiModel>
+    ): Promise<Map<string, PropertyResolutionTraceApiModel>> => {
+      if (awaitedInFlight.length > 0) {
+        const results = await Promise.all(
+          awaitedInFlight.map(item => item.promise)
+        );
+        for (let i = 0; i < awaitedInFlight.length; i++) {
+          const trace = results[i];
+          if (trace) {
+            fetched.set(awaitedInFlight[i].name, trace);
+          }
+        }
+      }
+      return fetched;
+    };
+
+    if (missingNames.length === 0) {
+      return combineWithInFlight(preCached);
+    }
+
+    const bucketPromise = new Promise<
+      Map<string, PropertyResolutionTraceApiModel>
+    >((resolve, reject) => {
+      if (signal) {
+        signal.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true }
+        );
+      }
+
       let bucket = this.pendingBuckets.get(contextKey);
       if (!bucket) {
         const timerId = setTimeout(
@@ -177,8 +284,9 @@ export class VariableResolutionClientCache {
       }
 
       for (const missing of missingNames) {
-        if (!bucket.variableNames.has(missing)) {
-          bucket.variableNames.set(missing, missing);
+        const lower = missing.toLowerCase();
+        if (!bucket.variableNames.has(lower)) {
+          bucket.variableNames.set(lower, missing);
         }
       }
 
@@ -189,6 +297,8 @@ export class VariableResolutionClientCache {
         reject
       });
     });
+
+    return bucketPromise.then(combineWithInFlight);
   }
 
   private async flushBucket(contextKey: string): Promise<void> {
@@ -201,15 +311,49 @@ export class VariableResolutionClientCache {
       chunks.push(namesToFetch.slice(i, i + MAX_BATCH_VARIABLE_NAMES));
     }
 
+    const controller = new AbortController();
+    this.activeAbortControllers.add(controller);
+
+    let inFlightMap = this.inFlight.get(contextKey);
+    if (!inFlightMap) {
+      inFlightMap = new Map();
+      this.inFlight.set(contextKey, inFlightMap);
+    }
+
+    let resolveBatch!: (
+      traces: Map<string, PropertyResolutionTraceApiModel>
+    ) => void;
+    let rejectBatch!: (err: unknown) => void;
+    const batchPromise = new Promise<
+      Map<string, PropertyResolutionTraceApiModel>
+    >((res, rej) => {
+      resolveBatch = res;
+      rejectBatch = rej;
+    });
+
+    for (const name of namesToFetch) {
+      const lower = name.toLowerCase();
+      inFlightMap.set(
+        lower,
+        batchPromise.then(map => map.get(lower))
+      );
+    }
+
     try {
+      const sanitizedOverrides = sanitizeRequestOverridesForPreview(
+        bucket.context.requestOverrides
+      );
       const chunkResults = await Promise.all(
         chunks.map(chunk =>
-          this.transport({
-            EnvironmentName: bucket.context.environmentName ?? null,
-            ProjectName: bucket.context.projectName ?? null,
-            PropertyNames: chunk,
-            RequestOverrides: bucket.context.requestOverrides ?? null
-          })
+          this.transport(
+            {
+              EnvironmentName: bucket.context.environmentName ?? null,
+              ProjectName: bucket.context.projectName ?? null,
+              PropertyNames: chunk,
+              RequestOverrides: sanitizedOverrides
+            },
+            controller.signal
+          )
         )
       );
 
@@ -223,37 +367,37 @@ export class VariableResolutionClientCache {
       for (const traces of chunkResults) {
         for (const trace of traces) {
           if (trace.PropertyName) {
-            const varKey = trace.PropertyName;
+            const varKey = trace.PropertyName.toLowerCase();
             transientTraces.set(varKey, trace);
             if (bucket.generation === this.cacheGeneration) {
-              if (trace.IsSecure) {
-                contextCache?.delete(varKey);
-              } else {
-                if (!contextCache) {
-                  if (this.cache.size >= MAX_CACHED_CONTEXTS) {
-                    const oldestKey = this.cache.keys().next().value!;
-                    this.cache.delete(oldestKey);
-                  }
-                  contextCache = new Map();
-                  this.cache.set(contextKey, contextCache);
+              // B4: cache redacted secure results too (server always redacts secrets)
+              if (!contextCache) {
+                if (this.cache.size >= MAX_CACHED_CONTEXTS) {
+                  const oldestKey = this.cache.keys().next().value!;
+                  this.cache.delete(oldestKey);
                 }
-                contextCache.set(varKey, {
-                  trace,
-                  expiresAt
-                });
+                contextCache = new Map();
+                this.cache.set(contextKey, contextCache);
               }
+              contextCache.set(varKey, {
+                trace,
+                expiresAt
+              });
             }
           }
         }
       }
 
+      resolveBatch(transientTraces);
+
       for (const waiter of bucket.resolvers) {
         const out = new Map<string, PropertyResolutionTraceApiModel>();
         for (const name of waiter.requestedNames) {
+          const lower = name.toLowerCase();
           const result =
             waiter.preCached.get(name) ??
-            transientTraces.get(name) ??
-            contextCache?.get(name)?.trace;
+            transientTraces.get(lower) ??
+            contextCache?.get(lower)?.trace;
           if (result) {
             out.set(name, result);
           }
@@ -261,8 +405,20 @@ export class VariableResolutionClientCache {
         waiter.resolve(out);
       }
     } catch (err) {
+      rejectBatch(err);
       for (const waiter of bucket.resolvers) {
         waiter.reject(err);
+      }
+    } finally {
+      this.activeAbortControllers.delete(controller);
+      const currentInFlight = this.inFlight.get(contextKey);
+      if (currentInFlight) {
+        for (const name of namesToFetch) {
+          currentInFlight.delete(name.toLowerCase());
+        }
+        if (currentInFlight.size === 0) {
+          this.inFlight.delete(contextKey);
+        }
       }
     }
   }

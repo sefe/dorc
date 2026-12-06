@@ -199,6 +199,13 @@ describe('MakeLikeProductionDialog reset', () => {
     ).to.not.equal(null);
     valInput.dispatchEvent(
       new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    valInput.dispatchEvent(
+      new KeyboardEvent('keydown', {
         key: 'Enter',
         bubbles: true,
         cancelable: true

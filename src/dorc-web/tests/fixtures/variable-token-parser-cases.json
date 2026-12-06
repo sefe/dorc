@@ -1,0 +1,135 @@
+[
+  {
+    "name": "plain-static",
+    "input": "hello world",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "hello world" }
+    ]
+  },
+  {
+    "name": "single-variable",
+    "input": "$EnvName$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "variable", "value": "EnvName" }
+    ]
+  },
+  {
+    "name": "variable-with-underscore-dot-hyphen",
+    "input": "$App_Config.Env-01$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "variable", "value": "App_Config.Env-01" }
+    ]
+  },
+  {
+    "name": "prefix-and-suffix",
+    "input": "https://$HostName$/api/$ApiVersion$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "https://" },
+      { "kind": "variable", "value": "HostName" },
+      { "kind": "static", "value": "/api/" },
+      { "kind": "variable", "value": "ApiVersion" }
+    ]
+  },
+  {
+    "name": "escaped-dollar",
+    "input": "price is $$100",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "price is $100" }
+    ]
+  },
+  {
+    "name": "escaped-dollar-next-to-variable",
+    "input": "$$$EnvName$$$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "$" },
+      { "kind": "variable", "value": "EnvName" },
+      { "kind": "static", "value": "$" }
+    ]
+  },
+  {
+    "name": "unc-admin-share-drive-letter",
+    "input": "\\\\server\\E$\\path",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "\\\\server\\E$\\path" }
+    ]
+  },
+  {
+    "name": "unc-admin-share-followed-by-variable",
+    "input": "\\\\$ServerNames_App$\\E$\\Apps\\$OtherVar$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "\\\\" },
+      { "kind": "variable", "value": "ServerNames_App" },
+      { "kind": "static", "value": "\\E$\\Apps\\" },
+      { "kind": "variable", "value": "OtherVar" }
+    ]
+  },
+  {
+    "name": "unc-admin-and-ipc-shares",
+    "input": "\\\\srv\\ADMIN$\\System32\\IPC$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "\\\\srv\\ADMIN$\\System32\\IPC$" }
+    ]
+  },
+  {
+    "name": "unc-admin-share-escaped-dollar",
+    "input": "\\\\server\\E$$\\path",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "static", "value": "\\\\server\\E$\\path" }
+    ]
+  },
+  {
+    "name": "adjacent-variables",
+    "input": "$First$$Second$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "variable", "value": "First" },
+      { "kind": "variable", "value": "Second" }
+    ]
+  },
+  {
+    "name": "trailing-single-dollar-unclosed",
+    "input": "abc$",
+    "throwsInCSharp": true,
+    "tokens": []
+  },
+  {
+    "name": "unclosed-variable-name",
+    "input": "hello $Unclosed",
+    "throwsInCSharp": true,
+    "tokens": []
+  },
+  {
+    "name": "rejects-space-in-token-name",
+    "input": "$Has Space$",
+    "throwsInCSharp": true,
+    "tokens": []
+  },
+  {
+    "name": "rejects-newline-lf-in-token-name",
+    "input": "$Line1\nLine2$",
+    "throwsInCSharp": true,
+    "tokens": []
+  },
+  {
+    "name": "rejects-newline-crlf-in-token-name",
+    "input": "$Line1\r\nLine2$",
+    "throwsInCSharp": true,
+    "tokens": []
+  },
+  {
+    "name": "rejects-slash-in-token-name",
+    "input": "$Service/Url$",
+    "throwsInCSharp": true,
+    "tokens": []
+  }
+]

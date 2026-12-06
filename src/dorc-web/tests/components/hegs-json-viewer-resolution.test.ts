@@ -471,35 +471,38 @@ describe('variable-token-parser', () => {
       { kind: 'unclosed-token', rawText: '$Unclosed' }
     ]);
 
-    // Legacy server tag tokens containing spaces or slashes (e.g. $Web Tier$, $Service/Url$)
+    // Variable tokens allow [A-Za-z0-9_.-] and disallow whitespace ($Web Tier$) or slashes ($Service/Url$)
     expect(parseVariableTokens('https://$Web Tier$:8443')).to.deep.equal([
       { kind: 'static', value: 'https://', rawText: 'https://' },
-      {
-        kind: 'variable',
-        variableName: 'Web Tier',
-        rawText: '$Web Tier$',
-        syntax: 'dollar'
-      },
-      { kind: 'static', value: ':8443', rawText: ':8443' }
+      { kind: 'unclosed-token', rawText: '$Web Tier$:8443' }
     ]);
     expect(parseVariableTokens('$Service/Url$/api')).to.deep.equal([
+      { kind: 'unclosed-token', rawText: '$Service/Url$/api' }
+    ]);
+    expect(parseVariableTokens('$Service_Url.v1-beta$/api')).to.deep.equal([
       {
         kind: 'variable',
-        variableName: 'Service/Url',
-        rawText: '$Service/Url$',
+        variableName: 'Service_Url.v1-beta',
+        rawText: '$Service_Url.v1-beta$',
         syntax: 'dollar'
       },
       { kind: 'static', value: '/api', rawText: '/api' }
     ]);
 
-    // detectActiveDollarCompletion supports spaces and fn: expression prefix
+    // detectActiveDollarCompletion rejects whitespace/slashes and supports [A-Za-z0-9_.-] and fn: expression prefix
     expect(
       detectActiveDollarCompletion('https://$Web Ti', 'https://$Web Ti'.length)
+    ).to.equal(undefined);
+    expect(
+      detectActiveDollarCompletion(
+        'https://$Service_Url.v1',
+        'https://$Service_Url.v1'.length
+      )
     ).to.deep.equal({
       triggerKind: 'dollar',
       dollarStartIndex: 8,
-      replaceEndIndex: 15,
-      queryText: 'Web Ti'
+      replaceEndIndex: 23,
+      queryText: 'Service_Url.v1'
     });
     expect(detectActiveDollarCompletion('fn:Str', 6)).to.deep.equal({
       triggerKind: 'fn',
@@ -585,7 +588,7 @@ describe('VariableResolutionClientCache', () => {
     resolvePreviewPostMock.mockReset();
   });
 
-  it('computes normalized context keys with sensitive overrides redacted and case-sensitive override names', () => {
+  it('computes normalized context keys with sensitive overrides redacted and case-insensitive override names', () => {
     const key1 = computeResolutionContextKey({});
     expect(key1).to.equal('{"env":"","proj":"","overrides":[]}');
 
@@ -604,9 +607,9 @@ describe('VariableResolutionClientCache', () => {
         env: 'endur-ut1',
         proj: 'appproj',
         overrides: [
-          { name: 'AProp', val: '[REDACTED]', sec: true },
-          { name: 'MProp', val: '', sec: false },
-          { name: 'ZProp', val: 'zval', sec: false }
+          { name: 'aprop', val: '[REDACTED]', sec: true },
+          { name: 'mprop', val: '', sec: false },
+          { name: 'zprop', val: 'zval', sec: false }
         ]
       })
     );

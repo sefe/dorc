@@ -1,4 +1,4 @@
-﻿using Dorc.ApiModel;
+using Dorc.ApiModel;
 using System.Security.Principal;
 
 namespace Dorc.Core.VariableResolution
@@ -7,6 +7,6 @@ namespace Dorc.Core.VariableResolution
     {
         void SetPropertyValues(IVariableResolver variableResolver, EnvironmentApiModel environment);
 
-        void SetGlobalPropertyValues(IVariableResolver variableResolver, IPrincipal user);
+        IReadOnlyList<ScopeOptionDescriptorApiModel> GetGlobalScopeOptionDescriptors(IPrincipal user);
     }
 }

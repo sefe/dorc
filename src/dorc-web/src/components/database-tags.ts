@@ -3,6 +3,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import '@vaadin/button';
 import { Notification } from '@vaadin/notification';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 import { DatabaseApiModel, RefDataDatabasesApi } from '../apis/dorc-api';
 import { normaliseTags } from '../helpers/tag-parser';
 import { MAX_TAG_LENGTH } from '../helpers/tag-limits';
@@ -245,6 +246,7 @@ export class DatabaseTags extends LitElement {
       })
       .subscribe({
         next: updatedDatabase => {
+          defaultVariableResolutionClientCache.clear();
           Notification.show(`Updated tags for database ${database.Name}`, {
             theme: 'success',
             position: 'bottom-start',

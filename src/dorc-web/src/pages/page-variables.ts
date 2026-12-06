@@ -46,7 +46,10 @@ import { navigate } from '../router/router';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
-import { parseVariableTokens } from '../variable-resolution/variable-token-parser';
+import {
+  parseVariableTokens,
+  validateVariableName
+} from '../variable-resolution/variable-token-parser';
 import {
   applyDollarTokenCompletion,
   buildInsertableDollarTokens,
@@ -139,7 +142,7 @@ export class PageVariables extends PageElement {
 
   @state() tokenExplorerSearchQuery = '';
 
-  @state() activeTokenCompletionIndex = 0;
+  @state() activeTokenCompletionIndex = -1;
 
   @property({ type: Boolean }) existingVariableSelected = false;
 
@@ -1217,6 +1220,7 @@ export class PageVariables extends PageElement {
         .subscribe({
           next: (data: Response[]) => {
             if (data.every(r => r.Status === 'success')) {
+              defaultVariableResolutionClientCache.clear();
               this.getAllVariableNames();
               existingVars.selectedItem = undefined;
 
@@ -1250,6 +1254,14 @@ export class PageVariables extends PageElement {
   }
 
   createVariable() {
+    const validationError = validateVariableName(this.newVariableName);
+    if (validationError) {
+      const notification = new ErrorNotification();
+      notification.setAttribute('errorMessage', validationError);
+      this.shadowRoot?.appendChild(notification);
+      notification.open();
+      return;
+    }
     this.creatingVariable = true;
     const checkboxSecure = this.shadowRoot?.querySelector(
       '#variable-secure'
@@ -1591,7 +1603,7 @@ export class PageVariables extends PageElement {
       this.tokenPopoverOpen = true;
       this.tokenExplorerMode = false;
       this.inlineDollarQuery = trigger.queryText;
-      this.activeTokenCompletionIndex = 0;
+      this.activeTokenCompletionIndex = -1;
     } else if (!this.tokenExplorerMode) {
       this.tokenPopoverOpen = false;
       this.inlineDollarQuery = '';
@@ -1609,7 +1621,7 @@ export class PageVariables extends PageElement {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = trigger?.queryText ?? '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public toggleTokenExplorerPopover() {
@@ -1621,7 +1633,7 @@ export class PageVariables extends PageElement {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = true;
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public closeTokenPopover() {
@@ -1629,7 +1641,7 @@ export class PageVariables extends PageElement {
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = '';
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public getFilteredCompletionTokens(): InsertableDollarTokenOption[] {
@@ -1668,8 +1680,16 @@ export class PageVariables extends PageElement {
       }
       return;
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      const chosen = items[this.activeTokenCompletionIndex] ?? items[0];
+    if (e.key === 'Tab') {
+      this.tokenPopoverOpen = false;
+      this.activeTokenCompletionIndex = -1;
+      return;
+    }
+    if (e.key === 'Enter') {
+      const chosen =
+        this.activeTokenCompletionIndex >= 0
+          ? items[this.activeTokenCompletionIndex]
+          : undefined;
       if (chosen) {
         e.preventDefault();
         this.insertTokenIntoValue(chosen.ValueOption);
@@ -2162,6 +2182,7 @@ export class PageVariables extends PageElement {
       api.propertiesPut({ requestBody }).subscribe({
         next: (data: Response[]) => {
           if (data[0].Status === 'success') {
+            defaultVariableResolutionClientCache.clear();
             // Update the local variable object
             existingVariable.Secure = !originallySecured;
 
@@ -2278,6 +2299,7 @@ export class PageVariables extends PageElement {
       api.propertiesPut({ requestBody }).subscribe({
         next: (data: Response[]) => {
           if (data[0]?.Status === 'success') {
+            defaultVariableResolutionClientCache.clear();
             existingVariable.IsArray = !originallyArray;
             this.selectedVariableIsArray = !originallyArray;
             checkbox.checked = !originallyArray;

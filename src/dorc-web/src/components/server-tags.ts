@@ -3,6 +3,7 @@ import './tags-input';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import { Notification } from '@vaadin/notification';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 import { TagsInput } from './tags-input';
 import { RefDataServersApi, ServerApiModel } from '../apis/dorc-api';
 import { splitTags, normaliseTags } from '../helpers/tag-parser';
@@ -222,6 +223,7 @@ export class ServerTags extends LitElement {
         })
         .subscribe({
           next: () => {
+            defaultVariableResolutionClientCache.clear();
             if (
               this._server?.ServerId !== submittedServerId ||
               this.saveGeneration !== submittedGeneration

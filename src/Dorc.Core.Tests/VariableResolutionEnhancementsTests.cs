@@ -1,0 +1,189 @@
+using System.Globalization;
+using System.Security.Claims;
+using Dorc.ApiModel;
+using Dorc.Core.VariableResolution;
+using Dorc.PersistentData.Sources.Interfaces;
+using Microsoft.CodeAnalysis.CSharp.Scripting;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
+
+namespace Dorc.Core.Tests
+{
+    [TestClass]
+    public class VariableResolutionEnhancementsTests
+    {
+        [TestMethod]
+        [DataRow("de-DE")]
+        [DataRow("tr-TR")]
+        [DataRow("en-US")]
+        public async Task SafeExpressionPreviewEvaluator_MatchesCSharpScriptAcrossCultures(string cultureName)
+        {
+            var originalCulture = CultureInfo.CurrentCulture;
+            var originalUiCulture = CultureInfo.CurrentUICulture;
+            try
+            {
+                var culture = CultureInfo.GetCultureInfo(cultureName);
+                CultureInfo.CurrentCulture = culture;
+                CultureInfo.CurrentUICulture = culture;
+
+                var expressions = new[]
+                {
+                    "1 + 2 * 3",
+                    "-2147483648",
+                    "'c'",
+                    "\"istanbul\".ToUpper()",
+                    "\"Endur\".StartsWith(\"End\", System.StringComparison.Ordinal)",
+                    "System.Math.Max(int.Parse(\"10\"), 4 * 5) - System.Math.Abs(-2)"
+                };
+
+                var evaluator = new SafeExpressionPreviewEvaluator();
+                foreach (var expr in expressions)
+                {
+                    var preview = evaluator.Evaluate("fn:" + expr);
+                    Assert.AreEqual(ExpressionPreviewStatus.Evaluated, preview.Status, $"Expected Evaluated for '{expr}' under {cultureName}");
+
+                    var runtimeValue = await CSharpScript.EvaluateAsync(expr);
+                    Assert.AreEqual(runtimeValue, preview.Value, $"Preview/runtime mismatch for '{expr}' under {cultureName}");
+                }
+
+                // Culture-sensitive 1-arg StartsWith must be deferred instead of diverging from runtime
+                var deferredStartsWith = evaluator.Evaluate("fn:\"abc\".StartsWith(\"a\")");
+                Assert.AreEqual(ExpressionPreviewStatus.Deferred, deferredStartsWith.Status);
+
+                // Compile errors (constant div-by-zero, missing System. namespace) must return CompileError
+                Assert.AreEqual(ExpressionPreviewStatus.CompileError, evaluator.Evaluate("fn:10 / 0").Status);
+                Assert.AreEqual(ExpressionPreviewStatus.CompileError, evaluator.Evaluate("fn:Math.Max(1, 2)").Status);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = originalCulture;
+                CultureInfo.CurrentUICulture = originalUiCulture;
+            }
+        }
+
+        [TestMethod]
+        public void TagTokenNamer_NormalizesBuildsAndHandlesCollisions()
+        {
+            Assert.AreEqual("Web_Tier", TagTokenNamer.NormalizeTag("  Web Tier  "));
+            Assert.AreEqual(string.Empty, TagTokenNamer.NormalizeTag(null!));
+            Assert.AreEqual("ServerNames_Web_Tier", TagTokenNamer.BuildTokenName("ServerNames_", "Web Tier"));
+
+            var items = new (string? Name, IEnumerable<string> Tags)[]
+            {
+                (null, new[] { "Ignored" }),
+                ("   ", new[] { "Ignored" }),
+                ("SRV-1", new[] { " ", "Web Tier", "App" }),
+                ("SRV-2", new[] { "Web Tier" })
+            };
+
+            var groups = TagTokenNamer.GroupByNormalizedTag("ServerNames_", items, throwOnCollision: true)
+                .ToDictionary(g => g.TokenName, StringComparer.OrdinalIgnoreCase);
+
+            Assert.AreEqual(2, groups.Count);
+            CollectionAssert.AreEquivalent(new[] { "SRV-1", "SRV-2" }, groups["ServerNames_Web_Tier"].Values.ToArray());
+            Assert.IsNull(groups["ServerNames_Web_Tier"].CollisionDiagnostic);
+
+            var colliding = new (string? Name, IEnumerable<string> Tags)[]
+            {
+                ("SRV-1", new[] { "A B" }),
+                ("SRV-2", new[] { "A_B" })
+            };
+
+            Assert.Throws<InvalidOperationException>(() =>
+                TagTokenNamer.GroupByNormalizedTag("ServerNames_", colliding, throwOnCollision: true));
+
+            var nonThrowing = TagTokenNamer.GroupByNormalizedTag("ServerNames_", colliding, throwOnCollision: false);
+            Assert.AreEqual(1, nonThrowing.Count);
+            Assert.IsNotNull(nonThrowing[0].CollisionDiagnostic);
+            StringAssert.Contains(nonThrowing[0].CollisionDiagnostic, "ServerNames_A_B");
+        }
+
+        [TestMethod]
+        public void PreviewSnapshotCache_HandlesGetSetExpiryTypeMismatchAndInvalidation()
+        {
+            var cache = new PreviewSnapshotCache();
+
+            // Null or non-positive TTL are ignored
+            cache.Set<string>("k-null", null!, TimeSpan.FromMinutes(1));
+            cache.Set("k-zero", "val", TimeSpan.Zero);
+            Assert.IsFalse(cache.TryGet<string>("k-null", out _));
+            Assert.IsFalse(cache.TryGet<string>("k-zero", out _));
+
+            // Normal get/set and wrong-type miss
+            cache.Set("env:DEV|props", "dev-val", TimeSpan.FromMinutes(1));
+            cache.Set("env:QA", "qa-val", TimeSpan.FromMinutes(1));
+            cache.Set("global:props", "global-val", TimeSpan.FromMinutes(1));
+
+            Assert.IsTrue(cache.TryGet<string>("env:DEV|props", out var devVal));
+            Assert.AreEqual("dev-val", devVal);
+
+            // Wrong type evicts and returns false
+            Assert.IsFalse(cache.TryGet<int>("env:DEV|props", out _));
+            Assert.IsFalse(cache.TryGet<string>("env:DEV|props", out _));
+
+            // Invalidate specific environment removes that env and global entries, leaving other envs intact
+            cache.Set("env:DEV|props", "dev-val", TimeSpan.FromMinutes(1));
+            cache.InvalidateEnvironment("DEV");
+            Assert.IsFalse(cache.TryGet<string>("env:DEV|props", out _));
+            Assert.IsFalse(cache.TryGet<string>("global:props", out _));
+            Assert.IsTrue(cache.TryGet<string>("env:QA", out var qaVal));
+            Assert.AreEqual("qa-val", qaVal);
+
+            // InvalidateEnvironment with null/whitespace clears all
+            cache.InvalidateEnvironment("   ");
+            Assert.IsFalse(cache.TryGet<string>("env:QA", out _));
+
+            // Expired entry returns false
+            cache.Set("short", "v", TimeSpan.FromMilliseconds(1));
+            Thread.Sleep(15);
+            Assert.IsFalse(cache.TryGet<string>("short", out _));
+        }
+
+        [TestMethod]
+        public void VariableDependencyFinder_ScansPagesSkipsSecretsAndReportsIncompleteOnError()
+        {
+            var propsSource = Substitute.For<IPropertiesPersistentSource>();
+            var valuesSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var logger = Substitute.For<ILogger<VariableDependencyFinder>>();
+            var finder = new VariableDependencyFinder(propsSource, valuesSource, logger);
+            var user = new ClaimsPrincipal(new ClaimsIdentity("Test"));
+
+            // Non-existent property
+            propsSource.GetProperty("Missing").Returns((PropertyApiModel?)null);
+            var missing = finder.FindDependents("Missing", user);
+            Assert.IsFalse(missing.PropertyExists);
+            Assert.IsTrue(missing.Response.IsComplete);
+            Assert.AreEqual(0, missing.Response.Items.Count);
+
+            // Existing property with multiple pages, secure skip, escaped $$, and snippet truncation
+            propsSource.GetProperty("DbHost").Returns(new PropertyApiModel { Name = "DbHost" });
+            var longPrefix = new string('x', 130);
+            valuesSource.GetNonSecurePropertyValuesAfterId(0, 500, "DbHost").Returns(new[]
+            {
+                new PropertyValueDto { Id = 1, Property = null!, Value = "$DbHost$" },
+                new PropertyValueDto { Id = 2, Property = new PropertyApiModel { Name = "Blank", Secure = false }, Value = "   " },
+                new PropertyValueDto { Id = 3, Property = new PropertyApiModel { Name = "SecretSkipped", Secure = true }, Value = "$DbHost$" },
+                new PropertyValueDto { Id = 4, Property = new PropertyApiModel { Name = "Escaped", Secure = false }, Value = "$$DbHost$$" },
+                new PropertyValueDto { Id = 5, Property = new PropertyApiModel { Name = "ConnStr", Secure = false }, PropertyValueFilter = null!, Value = "Server=$DbHost$" },
+                new PropertyValueDto { Id = 6, Property = new PropertyApiModel { Name = "LongUrl", Secure = false }, PropertyValueFilter = "QA-01", Value = $"{longPrefix}://$DBHOST$/api" },
+                new PropertyValueDto { Id = 7, Property = new PropertyApiModel { Name = "FallbackMatch", Secure = false }, PropertyValueFilter = "QA-01", Value = "Cost=$50;Host=$DbHost$" }
+            });
+            valuesSource.GetNonSecurePropertyValuesAfterId(7, 500, "DbHost").Returns(Array.Empty<PropertyValueDto>());
+
+            var found = finder.FindDependents("  DbHost ", user);
+            Assert.IsTrue(found.PropertyExists);
+            Assert.IsTrue(found.Response.IsComplete);
+            Assert.AreEqual(3, found.Response.Items.Count);
+            Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "ConnStr" && i.Scope == "Default"));
+            Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "LongUrl" && i.RawValueSnippet.Length == 120 && i.RawValueSnippet.EndsWith("...")));
+            Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "FallbackMatch"));
+
+            // Exception mid-scan sets IsComplete = false
+            valuesSource.GetNonSecurePropertyValuesAfterId(0, 500, "DbHost").Returns(_ => throw new InvalidOperationException("DB timeout"));
+            var partial = finder.FindDependents("DbHost", user);
+            Assert.IsTrue(partial.PropertyExists);
+            Assert.IsFalse(partial.Response.IsComplete);
+            Assert.AreEqual(0, partial.Response.Items.Count);
+        }
+    }
+}

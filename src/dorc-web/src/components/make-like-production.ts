@@ -118,7 +118,7 @@ export class MakeLikeProduction extends LitElement {
 
   @state() private tokenExplorerSearchQuery = '';
 
-  @state() private activeTokenCompletionIndex = 0;
+  @state() private activeTokenCompletionIndex = -1;
 
   @state()
   private draftPreviewTraces: Map<string, PropertyResolutionTraceApiModel> =
@@ -847,7 +847,7 @@ export class MakeLikeProduction extends LitElement {
       this.tokenPopoverOpen = true;
       this.tokenExplorerMode = false;
       this.inlineDollarQuery = trigger.queryText;
-      this.activeTokenCompletionIndex = 0;
+      this.activeTokenCompletionIndex = -1;
     } else if (!this.tokenExplorerMode) {
       this.tokenPopoverOpen = false;
       this.inlineDollarQuery = '';
@@ -865,7 +865,7 @@ export class MakeLikeProduction extends LitElement {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = trigger?.queryText ?? '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public toggleTokenExplorerPopover() {
@@ -877,7 +877,7 @@ export class MakeLikeProduction extends LitElement {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = true;
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public closeTokenPopover() {
@@ -885,7 +885,7 @@ export class MakeLikeProduction extends LitElement {
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = '';
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public getFilteredCompletionTokens(): InsertableDollarTokenOption[] {
@@ -924,8 +924,16 @@ export class MakeLikeProduction extends LitElement {
       }
       return;
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      const chosen = items[this.activeTokenCompletionIndex] ?? items[0];
+    if (e.key === 'Tab') {
+      this.tokenPopoverOpen = false;
+      this.activeTokenCompletionIndex = -1;
+      return;
+    }
+    if (e.key === 'Enter') {
+      const chosen =
+        this.activeTokenCompletionIndex >= 0
+          ? items[this.activeTokenCompletionIndex]
+          : undefined;
       if (chosen) {
         e.preventDefault();
         this.insertTokenIntoValue(chosen.ValueOption);

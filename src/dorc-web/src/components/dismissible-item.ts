@@ -12,7 +12,7 @@ export class DismissibleItem extends LitElement {
   @property({ type: String, reflect: true }) public variant:
     'info' | 'warning' = 'info';
 
-  @property({ type: String }) public title = '';
+  @property({ type: String }) public heading = '';
 
   static get styles() {
     return css`
@@ -84,7 +84,7 @@ export class DismissibleItem extends LitElement {
   render() {
     const isWarning = this.variant === 'warning';
     const badgeLabel =
-      this.title || (isWarning ? 'Secure Environment' : 'Standard Scope');
+      this.heading || (isWarning ? 'Secure Environment' : 'Standard Scope');
     const badgeIcon = isWarning ? 'dorc:secret' : 'dorc:info';
     return html`
       <div class="banner" role="status">

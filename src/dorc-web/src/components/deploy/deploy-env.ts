@@ -45,8 +45,12 @@ import { TreeNode } from './component-tree/TreeNode';
 import { SuccessfulDeployNotification } from './notifications/successful-deploy-notification';
 import { HegsJsonViewer } from '../hegs-json-viewer';
 import { parseScriptPathValue } from '../../helpers/generic-scripts';
+import { appConfig } from '../../app-config';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
-import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
+import {
+  defaultVariableResolutionClientCache,
+  sanitizeRequestOverridesForPreview
+} from '../../variable-resolution/variable-resolution-client-cache';
 import {
   extractReferencedVariableNames,
   parseVariableTokens
@@ -283,6 +287,14 @@ export class DeployEnv extends LitElement {
 
   @state()
   private preflightSummary: PreflightResolutionSummary | undefined;
+
+  @state()
+  private preflightUnavailable = false;
+
+  @state()
+  private preflightAlertShouldAnnounce = false;
+
+  private lastPreflightAlertKey = '';
 
   @state()
   private projectComponentDefinitions: Map<number, ComponentApiModel> =
@@ -780,7 +792,7 @@ export class DeployEnv extends LitElement {
 
   @state() private tokenExplorerSearchQuery = '';
 
-  @state() private activeTokenCompletionIndex = 0;
+  @state() private activeTokenCompletionIndex = -1;
 
   @state()
   private draftPreviewTraces: Map<string, PropertyResolutionTraceApiModel> =
@@ -854,6 +866,14 @@ export class DeployEnv extends LitElement {
   }
 
   public async refreshPreflightResolution(): Promise<void> {
+    if (!appConfig.variablePreviewEnabled) {
+      this.preflightGeneration++;
+      this.preflightSummary = undefined;
+      this.preflightUnavailable = false;
+      this.preflightAlertShouldAnnounce = false;
+      return;
+    }
+
     const activeRequestDto = this.dialogOpened
       ? this.req?.requestDto
       : undefined;
@@ -871,15 +891,23 @@ export class DeployEnv extends LitElement {
       if (this.preflightSummary !== undefined) {
         this.preflightSummary = undefined;
       }
+      this.preflightUnavailable = false;
+      this.preflightAlertShouldAnnounce = false;
       return;
     }
 
     const generation = ++this.preflightGeneration;
+    const cacheGen = defaultVariableResolutionClientCache.getGeneration();
+    this.preflightUnavailable = false;
     if (this.preflightSummary !== undefined) {
       this.preflightSummary = undefined;
     }
 
     try {
+      const sanitizedOverrides =
+        sanitizeRequestOverridesForPreview(
+          activeRequestDto?.RequestProperties ?? this.variableOverrides
+        ) ?? undefined;
       const tracesByVariable =
         await defaultVariableResolutionClientCache.resolveVariables(
           {
@@ -888,38 +916,83 @@ export class DeployEnv extends LitElement {
               activeRequestDto?.Project ??
               this.project?.ProjectName ??
               undefined,
-            requestOverrides:
-              activeRequestDto?.RequestProperties ?? this.variableOverrides,
+            requestOverrides: sanitizedOverrides,
             locationKind: 'deploy-request'
           },
           referencedNames
         );
-      if (generation !== this.preflightGeneration) {
+      if (
+        generation !== this.preflightGeneration ||
+        cacheGen !== defaultVariableResolutionClientCache.getGeneration()
+      ) {
         return;
       }
-      this.preflightSummary = computePreflightResolutionSummary(
+      const nextSummary = computePreflightResolutionSummary(
         referencedNames,
         tracesByVariable
       );
-    } catch (err) {
+      this.preflightSummary = nextSummary;
+      this.preflightUnavailable = false;
+      const alertKey =
+        nextSummary.unresolvedVariableNames.length > 0
+          ? `${currentEnvironment}:${nextSummary.unresolvedVariableNames.join(',')}`
+          : '';
+      this.preflightAlertShouldAnnounce =
+        Boolean(alertKey) && alertKey !== this.lastPreflightAlertKey;
+      this.lastPreflightAlertKey = alertKey;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return;
+      }
       console.error('Preflight variable resolution failed:', err);
-      if (generation !== this.preflightGeneration) {
+      if (
+        generation !== this.preflightGeneration ||
+        cacheGen !== defaultVariableResolutionClientCache.getGeneration()
+      ) {
         return;
       }
       this.preflightSummary = undefined;
+      this.preflightUnavailable = true;
+      const unavailableKey = `unavailable:${currentEnvironment}`;
+      this.preflightAlertShouldAnnounce =
+        unavailableKey !== this.lastPreflightAlertKey;
+      this.lastPreflightAlertKey = unavailableKey;
     }
   }
 
   private renderPreflightBanner(inDialog: boolean) {
-    const summary = this.preflightSummary;
+    if (!appConfig.variablePreviewEnabled) {
+      return nothing;
+    }
     const targetEnv =
       (inDialog ? this.req?.requestDto?.Environment?.trim() : undefined) ||
       this.envName.trim();
+    const dialogModifier = inDialog ? ' preflight-banner--dialog' : '';
+
+    if (this.preflightUnavailable && targetEnv) {
+      return html`
+        <div
+          class="preflight-banner preflight-banner--warning${dialogModifier}"
+          role="${this.preflightAlertShouldAnnounce ? 'alert' : 'status'}"
+        >
+          <div class="preflight-banner__body">
+            <div class="preflight-banner__title">
+              <vaadin-icon icon="dorc:warning" aria-hidden="true"></vaadin-icon>
+              <span>
+                Preflight unavailable for ${targetEnv} — variable resolution
+                check could not be completed. You can still deploy.
+              </span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const summary = this.preflightSummary;
     if (!summary || summary.totalReferencedCount === 0 || !targetEnv) {
       return nothing;
     }
 
-    const dialogModifier = inDialog ? ' preflight-banner--dialog' : '';
     const hasMissing = summary.unresolvedVariableNames.length > 0;
 
     if (hasMissing) {
@@ -927,7 +1000,7 @@ export class DeployEnv extends LitElement {
       return html`
         <div
           class="preflight-banner preflight-banner--warning${dialogModifier}"
-          role="alert"
+          role="${this.preflightAlertShouldAnnounce ? 'alert' : 'status'}"
         >
           <div class="preflight-banner__body">
             <div class="preflight-banner__title">
@@ -1699,7 +1772,7 @@ export class DeployEnv extends LitElement {
       this.tokenPopoverOpen = true;
       this.tokenExplorerMode = false;
       this.inlineDollarQuery = trigger.queryText;
-      this.activeTokenCompletionIndex = 0;
+      this.activeTokenCompletionIndex = -1;
     } else if (!this.tokenExplorerMode) {
       this.tokenPopoverOpen = false;
       this.inlineDollarQuery = '';
@@ -1717,7 +1790,7 @@ export class DeployEnv extends LitElement {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = trigger?.queryText ?? '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public toggleTokenExplorerPopover() {
@@ -1729,7 +1802,7 @@ export class DeployEnv extends LitElement {
     this.tokenPopoverOpen = true;
     this.tokenExplorerMode = true;
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public closeTokenPopover() {
@@ -1737,7 +1810,7 @@ export class DeployEnv extends LitElement {
     this.tokenExplorerMode = false;
     this.inlineDollarQuery = '';
     this.tokenExplorerSearchQuery = '';
-    this.activeTokenCompletionIndex = 0;
+    this.activeTokenCompletionIndex = -1;
   }
 
   public getFilteredCompletionTokens(): InsertableDollarTokenOption[] {
@@ -1776,8 +1849,16 @@ export class DeployEnv extends LitElement {
       }
       return;
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
-      const chosen = items[this.activeTokenCompletionIndex] ?? items[0];
+    if (e.key === 'Tab') {
+      this.tokenPopoverOpen = false;
+      this.activeTokenCompletionIndex = -1;
+      return;
+    }
+    if (e.key === 'Enter') {
+      const chosen =
+        this.activeTokenCompletionIndex >= 0
+          ? items[this.activeTokenCompletionIndex]
+          : undefined;
       if (chosen) {
         e.preventDefault();
         this.insertTokenIntoValue(chosen.ValueOption);
@@ -2341,7 +2422,10 @@ export class DeployEnv extends LitElement {
           this.req.requestDto?.Project ??
           this.project?.ProjectName ??
           undefined,
-        requestOverrides: this.req.requestDto?.RequestProperties ?? undefined,
+        requestOverrides:
+          sanitizeRequestOverridesForPreview(
+            this.req.requestDto?.RequestProperties
+          ) ?? undefined,
         locationKind: 'deploy-request'
       };
       jsonViewer.expand('**');

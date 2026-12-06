@@ -19,7 +19,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         PropertyValueDto AddPropertyValue(PropertyValueDto propertyValueDto);
         void AddFilter(string filterName, string value);
         List<PropertyValueDto> GetPropertyValues(string propertyName, string environmentName, bool decryptProperty = false);
-        PropertyValueDto[] GetSecurePropertyValuesByPage(int limit, int page, bool decryptProperty = false);
+        PropertyValueDto[] GetNonSecurePropertyValuesAfterId(long afterId, int limit, string? valueContains = null);
         bool IsCachedPropertySecure(string propertyName);
         bool IsCachedPropertyArray(string propertyName);
         bool RemoveByFilterId(long? propertyValueFilterId);

@@ -1,17 +1,30 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Scripting;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Scripting;
 
 namespace Dorc.Core.VariableResolution
 {
+    public enum ExpressionPreviewStatus
+    {
+        Evaluated,
+        Deferred,
+        CompileError
+    }
+
+    public readonly record struct ExpressionPreviewResult(
+        ExpressionPreviewStatus Status,
+        object? Value);
+
     /// <summary>
     /// Evaluates pure, deterministic <c>fn:</c> C# expressions using a read-only syntax-tree
-    /// interpreter without compiling IL or executing arbitrary code. Any expression that uses
-    /// non-deterministic APIs (clocks, randoms, GUIDs), I/O, reflection, environment state,
-    /// unknown types/methods, or invalid arguments returns <c>false</c> so the caller can
-    /// safely fall back to <c>ExpressionDeferred</c>.
+    /// interpreter without compiling IL or executing arbitrary code. Before trusting any
+    /// preview value, the expression is type-checked against Roslyn's scripting semantic
+    /// model (no emit, no execution) with the runtime's <see cref="ScriptOptions.Default"/>.
     /// </summary>
     public sealed class SafeExpressionPreviewEvaluator
     {
@@ -20,7 +33,30 @@ namespace Dorc.Core.VariableResolution
         private const int MaxAstDepth = 32;
         private const int MaxEvaluationSteps = 256;
         private const int MaxEvaluatedStringLength = 65_536;
+        private const int MaxTotalAllocatedChars = 262_144;
         private const int MaxMethodArguments = 16;
+        private const int MaxSplitElements = 256;
+        private const long MaxEvaluationMilliseconds = 50;
+
+        private sealed class EvaluationContext
+        {
+            public int RemainingSteps = MaxEvaluationSteps;
+            public int RemainingAllocatedChars = MaxTotalAllocatedChars;
+            public Stopwatch Timer { get; } = Stopwatch.StartNew();
+
+            public bool IsTimedOut => Timer.ElapsedMilliseconds > MaxEvaluationMilliseconds;
+
+            public bool TryChargeChars(int count)
+            {
+                if (count < 0 || count > MaxEvaluatedStringLength || count > RemainingAllocatedChars)
+                {
+                    return false;
+                }
+
+                RemainingAllocatedChars -= count;
+                return true;
+            }
+        }
 
         private enum AllowedStaticReceiver
         {
@@ -39,66 +75,76 @@ namespace Dorc.Core.VariableResolution
 
         public bool TryEvaluate(string? candidate, out object? evaluatedValue)
         {
-            evaluatedValue = null;
+            var outcome = Evaluate(candidate);
+            evaluatedValue = outcome.Value;
+            return outcome.Status == ExpressionPreviewStatus.Evaluated;
+        }
 
+        public ExpressionPreviewResult Evaluate(string? candidate)
+        {
             if (string.IsNullOrEmpty(candidate) ||
                 !candidate.StartsWith(ExpressionMarker, StringComparison.Ordinal))
             {
-                return false;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
             var expressionText = candidate.Substring(ExpressionMarker.Length).Trim();
             if (string.IsNullOrEmpty(expressionText) || expressionText.Length > MaxExpressionLength)
             {
-                return false;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
+            // Reject trailing comments/statements that ParseExpression would otherwise ignore
             var parsed = SyntaxFactory.ParseExpression(expressionText);
-            if (parsed.ContainsDiagnostics || parsed.FullSpan.Length != expressionText.Length)
+            if (parsed.ContainsDiagnostics ||
+                parsed.FullSpan.Length != expressionText.Length ||
+                parsed.GetLeadingTrivia().Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia)) ||
+                parsed.GetTrailingTrivia().Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia)))
             {
-                return false;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
             if (parsed.SyntaxTree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
             {
-                return false;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.CompileError, null);
             }
 
-            var remainingSteps = MaxEvaluationSteps;
-            if (!TryEvaluateNode(parsed, 0, ref remainingSteps, out var rawResult) || rawResult == null)
+            // Semantic check using runtime ScriptOptions without emitting IL or executing code.
+            var script = CSharpScript.Create(expressionText, ScriptOptions.Default);
+            var compilation = script.GetCompilation();
+            if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
             {
-                return false;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.CompileError, null);
             }
 
-            if (rawResult is char ch)
+            var context = new EvaluationContext();
+            if (!TryEvaluateNode(parsed, 0, context, out var rawResult) || rawResult == null)
             {
-                evaluatedValue = ch.ToString();
-                return true;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
             if (rawResult is string str && str.Length > MaxEvaluatedStringLength)
             {
-                return false;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
             if (rawResult is double d && (double.IsNaN(d) || double.IsInfinity(d)))
             {
-                return false;
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
-            evaluatedValue = rawResult;
-            return true;
+            return new ExpressionPreviewResult(ExpressionPreviewStatus.Evaluated, rawResult);
         }
 
         private static bool TryEvaluateNode(
             ExpressionSyntax node,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
 
-            if (depth > MaxAstDepth || --remainingSteps < 0)
+            if (depth > MaxAstDepth || --context.RemainingSteps < 0 || context.IsTimedOut)
             {
                 return false;
             }
@@ -106,34 +152,34 @@ namespace Dorc.Core.VariableResolution
             return node switch
             {
                 ParenthesizedExpressionSyntax parenthesized =>
-                    TryEvaluateNode(parenthesized.Expression, depth + 1, ref remainingSteps, out result),
+                    TryEvaluateNode(parenthesized.Expression, depth + 1, context, out result),
                 LiteralExpressionSyntax literal =>
-                    TryEvaluateLiteral(literal, out result),
+                    TryEvaluateLiteral(literal, context, out result),
                 InterpolatedStringExpressionSyntax interpolated =>
-                    TryEvaluateInterpolatedString(interpolated, depth + 1, ref remainingSteps, out result),
+                    TryEvaluateInterpolatedString(interpolated, depth + 1, context, out result),
                 PrefixUnaryExpressionSyntax prefixUnary =>
-                    TryEvaluatePrefixUnary(prefixUnary, depth + 1, ref remainingSteps, out result),
+                    TryEvaluatePrefixUnary(prefixUnary, depth + 1, context, out result),
                 BinaryExpressionSyntax binary =>
-                    TryEvaluateBinary(binary, depth + 1, ref remainingSteps, out result),
+                    TryEvaluateBinary(binary, depth + 1, context, out result),
                 ConditionalExpressionSyntax conditional =>
-                    TryEvaluateConditional(conditional, depth + 1, ref remainingSteps, out result),
+                    TryEvaluateConditional(conditional, depth + 1, context, out result),
                 ElementAccessExpressionSyntax elementAccess =>
-                    TryEvaluateElementAccess(elementAccess, depth + 1, ref remainingSteps, out result),
+                    TryEvaluateElementAccess(elementAccess, depth + 1, context, out result),
                 MemberAccessExpressionSyntax memberAccess =>
-                    TryEvaluateMemberAccess(memberAccess, depth + 1, ref remainingSteps, out result),
+                    TryEvaluateMemberAccess(memberAccess, depth + 1, context, out result),
                 InvocationExpressionSyntax invocation =>
-                    TryEvaluateInvocation(invocation, depth + 1, ref remainingSteps, out result),
+                    TryEvaluateInvocation(invocation, depth + 1, context, out result),
                 _ => false
             };
         }
 
-        private static bool TryEvaluateLiteral(LiteralExpressionSyntax literal, out object? result)
+        private static bool TryEvaluateLiteral(LiteralExpressionSyntax literal, EvaluationContext context, out object? result)
         {
             result = null;
             switch (literal.Kind())
             {
                 case SyntaxKind.StringLiteralExpression:
-                    if (literal.Token.ValueText.Length > MaxEvaluatedStringLength)
+                    if (!context.TryChargeChars(literal.Token.ValueText.Length))
                     {
                         return false;
                     }
@@ -192,7 +238,7 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateInterpolatedString(
             InterpolatedStringExpressionSyntax interpolated,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -204,7 +250,8 @@ namespace Dorc.Core.VariableResolution
                 {
                     case InterpolatedStringTextSyntax textPart:
                         var literalText = textPart.TextToken.ValueText;
-                        if (sb.Length + literalText.Length > MaxEvaluatedStringLength)
+                        if (sb.Length + literalText.Length > MaxEvaluatedStringLength ||
+                            !context.TryChargeChars(literalText.Length))
                         {
                             return false;
                         }
@@ -218,13 +265,14 @@ namespace Dorc.Core.VariableResolution
                             return false;
                         }
 
-                        if (!TryEvaluateNode(interpolation.Expression, depth + 1, ref remainingSteps, out var partVal) ||
+                        if (!TryEvaluateNode(interpolation.Expression, depth + 1, context, out var partVal) ||
                             !TryFormatScalar(partVal, out var formattedPart))
                         {
                             return false;
                         }
 
-                        if (sb.Length + formattedPart.Length > MaxEvaluatedStringLength)
+                        if (sb.Length + formattedPart.Length > MaxEvaluatedStringLength ||
+                            !context.TryChargeChars(formattedPart.Length))
                         {
                             return false;
                         }
@@ -244,11 +292,25 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluatePrefixUnary(
             PrefixUnaryExpressionSyntax prefixUnary,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
-            if (!TryEvaluateNode(prefixUnary.Operand, depth + 1, ref remainingSteps, out var operand) ||
+
+            // C# special case: unary minus applied directly to the decimal literal 2147483648
+            // produces int.MinValue (-2147483648), not long.
+            if (prefixUnary.IsKind(SyntaxKind.UnaryMinusExpression) &&
+                prefixUnary.Operand is LiteralExpressionSyntax
+                {
+                    RawKind: (int)SyntaxKind.NumericLiteralExpression,
+                    Token.Text: "2147483648"
+                })
+            {
+                result = int.MinValue;
+                return true;
+            }
+
+            if (!TryEvaluateNode(prefixUnary.Operand, depth + 1, context, out var operand) ||
                 operand == null)
             {
                 return false;
@@ -311,7 +373,7 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateBinary(
             BinaryExpressionSyntax binary,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -319,7 +381,7 @@ namespace Dorc.Core.VariableResolution
 
             if (kind == SyntaxKind.LogicalAndExpression)
             {
-                if (!TryEvaluateNode(binary.Left, depth + 1, ref remainingSteps, out var leftObj) ||
+                if (!TryEvaluateNode(binary.Left, depth + 1, context, out var leftObj) ||
                     leftObj is not bool leftBool)
                 {
                     return false;
@@ -331,7 +393,7 @@ namespace Dorc.Core.VariableResolution
                     return true;
                 }
 
-                if (!TryEvaluateNode(binary.Right, depth + 1, ref remainingSteps, out var rightObj) ||
+                if (!TryEvaluateNode(binary.Right, depth + 1, context, out var rightObj) ||
                     rightObj is not bool rightBool)
                 {
                     return false;
@@ -343,7 +405,7 @@ namespace Dorc.Core.VariableResolution
 
             if (kind == SyntaxKind.LogicalOrExpression)
             {
-                if (!TryEvaluateNode(binary.Left, depth + 1, ref remainingSteps, out var leftObj) ||
+                if (!TryEvaluateNode(binary.Left, depth + 1, context, out var leftObj) ||
                     leftObj is not bool leftBool)
                 {
                     return false;
@@ -355,7 +417,7 @@ namespace Dorc.Core.VariableResolution
                     return true;
                 }
 
-                if (!TryEvaluateNode(binary.Right, depth + 1, ref remainingSteps, out var rightObj) ||
+                if (!TryEvaluateNode(binary.Right, depth + 1, context, out var rightObj) ||
                     rightObj is not bool rightBool)
                 {
                     return false;
@@ -367,7 +429,7 @@ namespace Dorc.Core.VariableResolution
 
             if (kind == SyntaxKind.CoalesceExpression)
             {
-                if (!TryEvaluateNode(binary.Left, depth + 1, ref remainingSteps, out var leftObj))
+                if (!TryEvaluateNode(binary.Left, depth + 1, context, out var leftObj))
                 {
                     return false;
                 }
@@ -378,11 +440,11 @@ namespace Dorc.Core.VariableResolution
                     return true;
                 }
 
-                return TryEvaluateNode(binary.Right, depth + 1, ref remainingSteps, out result);
+                return TryEvaluateNode(binary.Right, depth + 1, context, out result);
             }
 
-            if (!TryEvaluateNode(binary.Left, depth + 1, ref remainingSteps, out var left) ||
-                !TryEvaluateNode(binary.Right, depth + 1, ref remainingSteps, out var right))
+            if (!TryEvaluateNode(binary.Left, depth + 1, context, out var left) ||
+                !TryEvaluateNode(binary.Right, depth + 1, context, out var right))
             {
                 return false;
             }
@@ -394,7 +456,8 @@ namespace Dorc.Core.VariableResolution
                     return false;
                 }
 
-                if (leftStr.Length + rightStr.Length > MaxEvaluatedStringLength)
+                var combinedLength = leftStr.Length + rightStr.Length;
+                if (combinedLength > MaxEvaluatedStringLength || !context.TryChargeChars(combinedLength))
                 {
                     return false;
                 }
@@ -669,24 +732,24 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateConditional(
             ConditionalExpressionSyntax conditional,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
-            if (!TryEvaluateNode(conditional.Condition, depth + 1, ref remainingSteps, out var condObj) ||
+            if (!TryEvaluateNode(conditional.Condition, depth + 1, context, out var condObj) ||
                 condObj is not bool condBool)
             {
                 return false;
             }
 
             var branch = condBool ? conditional.WhenTrue : conditional.WhenFalse;
-            return TryEvaluateNode(branch, depth + 1, ref remainingSteps, out result);
+            return TryEvaluateNode(branch, depth + 1, context, out result);
         }
 
         private static bool TryEvaluateElementAccess(
             ElementAccessExpressionSyntax elementAccess,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -701,8 +764,8 @@ namespace Dorc.Core.VariableResolution
                 return false;
             }
 
-            if (!TryEvaluateNode(elementAccess.Expression, depth + 1, ref remainingSteps, out var target) ||
-                !TryEvaluateNode(argSyntax.Expression, depth + 1, ref remainingSteps, out var indexObj) ||
+            if (!TryEvaluateNode(elementAccess.Expression, depth + 1, context, out var target) ||
+                !TryEvaluateNode(argSyntax.Expression, depth + 1, context, out var indexObj) ||
                 indexObj is not int index)
             {
                 return false;
@@ -726,7 +789,7 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateMemberAccess(
             MemberAccessExpressionSyntax memberAccess,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -741,8 +804,8 @@ namespace Dorc.Core.VariableResolution
                         return true;
 
                     case AllowedStaticReceiver.StringComparison
-                        when Enum.TryParse<StringComparison>(memberName, false, out var comparison):
-                        result = comparison;
+                        when memberName is nameof(StringComparison.Ordinal) or nameof(StringComparison.OrdinalIgnoreCase):
+                        result = Enum.Parse<StringComparison>(memberName, false);
                         return true;
 
                     case AllowedStaticReceiver.StringSplitOptions
@@ -755,7 +818,7 @@ namespace Dorc.Core.VariableResolution
                 }
             }
 
-            if (!TryEvaluateNode(memberAccess.Expression, depth + 1, ref remainingSteps, out var target) ||
+            if (!TryEvaluateNode(memberAccess.Expression, depth + 1, context, out var target) ||
                 target == null)
             {
                 return false;
@@ -779,7 +842,7 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateInvocation(
             InvocationExpressionSyntax invocation,
             int depth,
-            ref int remainingSteps,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -803,7 +866,7 @@ namespace Dorc.Core.VariableResolution
                     return false;
                 }
 
-                if (!TryEvaluateNode(argSyntax.Expression, depth + 1, ref remainingSteps, out evaluatedArgs[i]))
+                if (!TryEvaluateNode(argSyntax.Expression, depth + 1, context, out evaluatedArgs[i]))
                 {
                     return false;
                 }
@@ -813,10 +876,10 @@ namespace Dorc.Core.VariableResolution
 
             if (TryGetStaticReceiver(memberAccess.Expression, out var staticReceiver))
             {
-                return TryEvaluateStaticMethod(staticReceiver, methodName, evaluatedArgs, out result);
+                return TryEvaluateStaticMethod(staticReceiver, methodName, evaluatedArgs, context, out result);
             }
 
-            if (!TryEvaluateNode(memberAccess.Expression, depth + 1, ref remainingSteps, out var target) ||
+            if (!TryEvaluateNode(memberAccess.Expression, depth + 1, context, out var target) ||
                 target == null)
             {
                 return false;
@@ -824,13 +887,14 @@ namespace Dorc.Core.VariableResolution
 
             if (target is string targetString)
             {
-                return TryEvaluateStringInstanceMethod(targetString, methodName, evaluatedArgs, out result);
+                return TryEvaluateStringInstanceMethod(targetString, methodName, evaluatedArgs, context, out result);
             }
 
             if (methodName == "ToString" &&
                 evaluatedArgs.Length == 0 &&
                 target is int or long or double or decimal or bool or char &&
-                TryFormatScalar(target, out var scalarText))
+                TryFormatScalar(target, out var scalarText) &&
+                context.TryChargeChars(scalarText.Length))
             {
                 result = scalarText;
                 return true;
@@ -843,6 +907,7 @@ namespace Dorc.Core.VariableResolution
             AllowedStaticReceiver receiver,
             string methodName,
             object?[] args,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -850,13 +915,13 @@ namespace Dorc.Core.VariableResolution
             switch (receiver)
             {
                 case AllowedStaticReceiver.String:
-                    return TryEvaluateStringStaticMethod(methodName, args, out result);
+                    return TryEvaluateStringStaticMethod(methodName, args, context, out result);
 
                 case AllowedStaticReceiver.Math:
                     return TryEvaluateMathStaticMethod(methodName, args, out result);
 
                 case AllowedStaticReceiver.Int32 when methodName == "Parse" && args is [string intText]:
-                    if (int.TryParse(intText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedInt))
+                    if (int.TryParse(intText, NumberStyles.Integer, CultureInfo.CurrentCulture, out var parsedInt))
                     {
                         result = parsedInt;
                         return true;
@@ -865,7 +930,7 @@ namespace Dorc.Core.VariableResolution
                     return false;
 
                 case AllowedStaticReceiver.Int64 when methodName == "Parse" && args is [string longText]:
-                    if (long.TryParse(longText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLong))
+                    if (long.TryParse(longText, NumberStyles.Integer, CultureInfo.CurrentCulture, out var parsedLong))
                     {
                         result = parsedLong;
                         return true;
@@ -877,7 +942,7 @@ namespace Dorc.Core.VariableResolution
                     if (double.TryParse(
                             dblText,
                             NumberStyles.Float | NumberStyles.AllowThousands,
-                            CultureInfo.InvariantCulture,
+                            CultureInfo.CurrentCulture,
                             out var parsedDbl) &&
                         !double.IsNaN(parsedDbl) &&
                         !double.IsInfinity(parsedDbl))
@@ -889,7 +954,7 @@ namespace Dorc.Core.VariableResolution
                     return false;
 
                 case AllowedStaticReceiver.Decimal when methodName == "Parse" && args is [string decText]:
-                    if (decimal.TryParse(decText, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedDec))
+                    if (decimal.TryParse(decText, NumberStyles.Number, CultureInfo.CurrentCulture, out var parsedDec))
                     {
                         result = parsedDec;
                         return true;
@@ -907,7 +972,7 @@ namespace Dorc.Core.VariableResolution
                     return false;
 
                 case AllowedStaticReceiver.Convert:
-                    return TryEvaluateConvertStaticMethod(methodName, args, out result);
+                    return TryEvaluateConvertStaticMethod(methodName, args, context, out result);
 
                 default:
                     return false;
@@ -917,6 +982,7 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateStringStaticMethod(
             string methodName,
             object?[] args,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -941,7 +1007,8 @@ namespace Dorc.Core.VariableResolution
                             return false;
                         }
 
-                        if (sb.Length + text.Length > MaxEvaluatedStringLength)
+                        if (sb.Length + text.Length > MaxEvaluatedStringLength ||
+                            !context.TryChargeChars(text.Length))
                         {
                             return false;
                         }
@@ -981,7 +1048,8 @@ namespace Dorc.Core.VariableResolution
                     {
                         if (i > 0)
                         {
-                            if (sb.Length + separator.Length > MaxEvaluatedStringLength)
+                            if (sb.Length + separator.Length > MaxEvaluatedStringLength ||
+                                !context.TryChargeChars(separator.Length))
                             {
                                 return false;
                             }
@@ -990,7 +1058,8 @@ namespace Dorc.Core.VariableResolution
                         }
 
                         var current = items[i] ?? string.Empty;
-                        if (sb.Length + current.Length > MaxEvaluatedStringLength)
+                        if (sb.Length + current.Length > MaxEvaluatedStringLength ||
+                            !context.TryChargeChars(current.Length))
                         {
                             return false;
                         }
@@ -1006,15 +1075,13 @@ namespace Dorc.Core.VariableResolution
                     result = string.Equals((string?)args[0], (string?)args[1], StringComparison.Ordinal);
                     return true;
 
-                case "Equals" when args is [string or null, string or null, StringComparison cmp]:
+                case "Equals" when args is [string or null, string or null, StringComparison cmp] &&
+                                   cmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
                     result = string.Equals((string?)args[0], (string?)args[1], cmp);
                     return true;
 
-                case "Compare" when args is [string or null, string or null]:
-                    result = string.Compare((string?)args[0], (string?)args[1], StringComparison.Ordinal);
-                    return true;
-
-                case "Compare" when args is [string or null, string or null, StringComparison cmp]:
+                case "Compare" when args is [string or null, string or null, StringComparison cmp] &&
+                                    cmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
                     result = string.Compare((string?)args[0], (string?)args[1], cmp);
                     return true;
 
@@ -1142,6 +1209,7 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateConvertStaticMethod(
             string methodName,
             object?[] args,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
@@ -1154,7 +1222,7 @@ namespace Dorc.Core.VariableResolution
             switch (methodName)
             {
                 case "ToInt32":
-                    if (arg is string sInt && int.TryParse(sInt, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedInt))
+                    if (arg is string sInt && int.TryParse(sInt, NumberStyles.Integer, CultureInfo.CurrentCulture, out var parsedInt))
                     {
                         result = parsedInt;
                         return true;
@@ -1175,7 +1243,7 @@ namespace Dorc.Core.VariableResolution
                     return false;
 
                 case "ToInt64":
-                    if (arg is string sLong && long.TryParse(sLong, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLong))
+                    if (arg is string sLong && long.TryParse(sLong, NumberStyles.Integer, CultureInfo.CurrentCulture, out var parsedLong))
                     {
                         result = parsedLong;
                         return true;
@@ -1211,7 +1279,7 @@ namespace Dorc.Core.VariableResolution
                     return false;
 
                 case "ToString":
-                    if (TryFormatScalar(arg, out var formatted))
+                    if (TryFormatScalar(arg, out var formatted) && context.TryChargeChars(formatted.Length))
                     {
                         result = formatted;
                         return true;
@@ -1228,17 +1296,46 @@ namespace Dorc.Core.VariableResolution
             string target,
             string methodName,
             object?[] args,
+            EvaluationContext context,
             out object? result)
         {
             result = null;
 
             switch (methodName)
             {
-                case "ToLower" or "ToLowerInvariant" when args.Length == 0:
+                case "ToLower" when args.Length == 0:
+                    if (!context.TryChargeChars(target.Length))
+                    {
+                        return false;
+                    }
+
+                    result = target.ToLower(CultureInfo.CurrentCulture);
+                    return true;
+
+                case "ToLowerInvariant" when args.Length == 0:
+                    if (!context.TryChargeChars(target.Length))
+                    {
+                        return false;
+                    }
+
                     result = target.ToLowerInvariant();
                     return true;
 
-                case "ToUpper" or "ToUpperInvariant" when args.Length == 0:
+                case "ToUpper" when args.Length == 0:
+                    if (!context.TryChargeChars(target.Length))
+                    {
+                        return false;
+                    }
+
+                    result = target.ToUpper(CultureInfo.CurrentCulture);
+                    return true;
+
+                case "ToUpperInvariant" when args.Length == 0:
+                    if (!context.TryChargeChars(target.Length))
+                    {
+                        return false;
+                    }
+
                     result = target.ToUpperInvariant();
                     return true;
 
@@ -1276,25 +1373,34 @@ namespace Dorc.Core.VariableResolution
                         return false;
                     }
 
+                    long projectedLength = target.Length;
                     if (newValue.Length > oldValue.Length)
                     {
                         var occurrences = CountOccurrences(target, oldValue);
-                        var projectedLength = (long)target.Length + (long)occurrences * (newValue.Length - oldValue.Length);
-                        if (projectedLength > MaxEvaluatedStringLength)
-                        {
-                            return false;
-                        }
+                        projectedLength = (long)target.Length + (long)occurrences * (newValue.Length - oldValue.Length);
+                    }
+
+                    if (projectedLength > MaxEvaluatedStringLength ||
+                        !context.TryChargeChars((int)projectedLength))
+                    {
+                        return false;
                     }
 
                     result = target.Replace(oldValue, newValue, StringComparison.Ordinal);
                     return true;
 
                 case "Replace" when args is [char oldChar, char newChar]:
+                    if (!context.TryChargeChars(target.Length))
+                    {
+                        return false;
+                    }
+
                     result = target.Replace(oldChar, newChar);
                     return true;
 
                 case "Substring" when args is [int startIndex]:
-                    if (startIndex < 0 || startIndex > target.Length)
+                    if (startIndex < 0 || startIndex > target.Length ||
+                        !context.TryChargeChars(target.Length - startIndex))
                     {
                         return false;
                     }
@@ -1303,7 +1409,8 @@ namespace Dorc.Core.VariableResolution
                     return true;
 
                 case "Substring" when args is [int startIdx, int length]:
-                    if (startIdx < 0 || length < 0 || (long)startIdx + length > target.Length)
+                    if (startIdx < 0 || length < 0 || (long)startIdx + length > target.Length ||
+                        !context.TryChargeChars(length))
                     {
                         return false;
                     }
@@ -1311,11 +1418,8 @@ namespace Dorc.Core.VariableResolution
                     result = target.Substring(startIdx, length);
                     return true;
 
-                case "StartsWith" when args is [string prefix]:
-                    result = target.StartsWith(prefix, StringComparison.Ordinal);
-                    return true;
-
-                case "StartsWith" when args is [string prefix, StringComparison startsCmp]:
+                case "StartsWith" when args is [string prefix, StringComparison startsCmp] &&
+                                       startsCmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
                     result = target.StartsWith(prefix, startsCmp);
                     return true;
 
@@ -1323,11 +1427,8 @@ namespace Dorc.Core.VariableResolution
                     result = target.StartsWith(prefixChar);
                     return true;
 
-                case "EndsWith" when args is [string suffix]:
-                    result = target.EndsWith(suffix, StringComparison.Ordinal);
-                    return true;
-
-                case "EndsWith" when args is [string suffix, StringComparison endsCmp]:
+                case "EndsWith" when args is [string suffix, StringComparison endsCmp] &&
+                                     endsCmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
                     result = target.EndsWith(suffix, endsCmp);
                     return true;
 
@@ -1339,7 +1440,8 @@ namespace Dorc.Core.VariableResolution
                     result = target.Contains(substring, StringComparison.Ordinal);
                     return true;
 
-                case "Contains" when args is [string substring, StringComparison containsCmp]:
+                case "Contains" when args is [string substring, StringComparison containsCmp] &&
+                                     containsCmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
                     result = target.Contains(substring, containsCmp);
                     return true;
 
@@ -1347,26 +1449,18 @@ namespace Dorc.Core.VariableResolution
                     result = target.Contains(ch);
                     return true;
 
-                case "IndexOf" when args is [string searchStr]:
-                    result = target.IndexOf(searchStr, StringComparison.Ordinal);
-                    return true;
-
-                case "IndexOf" when args is [string searchStr, StringComparison indexCmp]:
+                case "IndexOf" when args is [string searchStr, StringComparison indexCmp] &&
+                                    indexCmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
                     result = target.IndexOf(searchStr, indexCmp);
-                    return true;
-
-                case "IndexOf" when args is [string searchStr, int searchStart] &&
-                                      searchStart >= 0 &&
-                                      searchStart <= target.Length:
-                    result = target.IndexOf(searchStr, searchStart, StringComparison.Ordinal);
                     return true;
 
                 case "IndexOf" when args is [char searchChar]:
                     result = target.IndexOf(searchChar);
                     return true;
 
-                case "LastIndexOf" when args is [string lastStr]:
-                    result = target.LastIndexOf(lastStr, StringComparison.Ordinal);
+                case "LastIndexOf" when args is [string lastStr, StringComparison lastCmp] &&
+                                        lastCmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
+                    result = target.LastIndexOf(lastStr, lastCmp);
                     return true;
 
                 case "LastIndexOf" when args is [char lastChar]:
@@ -1375,75 +1469,102 @@ namespace Dorc.Core.VariableResolution
 
                 case "PadLeft" when args is [int totalWidth] &&
                                     totalWidth >= 0 &&
-                                    totalWidth <= MaxEvaluatedStringLength:
+                                    totalWidth <= MaxEvaluatedStringLength &&
+                                    context.TryChargeChars(Math.Max(totalWidth, target.Length)):
                     result = target.PadLeft(totalWidth);
                     return true;
 
                 case "PadLeft" when args is [int totalWidth, char padChar] &&
                                     totalWidth >= 0 &&
-                                    totalWidth <= MaxEvaluatedStringLength:
+                                    totalWidth <= MaxEvaluatedStringLength &&
+                                    context.TryChargeChars(Math.Max(totalWidth, target.Length)):
                     result = target.PadLeft(totalWidth, padChar);
                     return true;
 
                 case "PadRight" when args is [int totalWidth] &&
                                      totalWidth >= 0 &&
-                                     totalWidth <= MaxEvaluatedStringLength:
+                                     totalWidth <= MaxEvaluatedStringLength &&
+                                     context.TryChargeChars(Math.Max(totalWidth, target.Length)):
                     result = target.PadRight(totalWidth);
                     return true;
 
                 case "PadRight" when args is [int totalWidth, char padChar] &&
                                      totalWidth >= 0 &&
-                                     totalWidth <= MaxEvaluatedStringLength:
+                                     totalWidth <= MaxEvaluatedStringLength &&
+                                     context.TryChargeChars(Math.Max(totalWidth, target.Length)):
                     result = target.PadRight(totalWidth, padChar);
                     return true;
 
                 case "Remove" when args is [int removeStart] &&
                                    removeStart >= 0 &&
-                                   removeStart < target.Length:
+                                   removeStart < target.Length &&
+                                   context.TryChargeChars(removeStart):
                     result = target.Remove(removeStart);
                     return true;
 
                 case "Remove" when args is [int removeStart, int count] &&
                                    removeStart >= 0 &&
                                    count >= 0 &&
-                                   (long)removeStart + count <= target.Length:
+                                   (long)removeStart + count <= target.Length &&
+                                   context.TryChargeChars(target.Length - count):
                     result = target.Remove(removeStart, count);
                     return true;
 
                 case "Insert" when args is [int insertIndex, string insertValue] &&
                                    insertIndex >= 0 &&
                                    insertIndex <= target.Length &&
-                                   target.Length + insertValue.Length <= MaxEvaluatedStringLength:
+                                   target.Length + insertValue.Length <= MaxEvaluatedStringLength &&
+                                   context.TryChargeChars(target.Length + insertValue.Length):
                     result = target.Insert(insertIndex, insertValue);
                     return true;
 
                 case "Split" when args is [char splitChar]:
-                    result = target.Split(splitChar);
-                    return true;
+                    return TryBoundedSplit(target.Split(splitChar, MaxSplitElements + 1), context, out result);
 
                 case "Split" when args is [string splitStr]:
-                    result = target.Split(splitStr);
-                    return true;
+                    return TryBoundedSplit(target.Split(splitStr, MaxSplitElements + 1, StringSplitOptions.None), context, out result);
 
                 case "Split" when args is [char splitChar, StringSplitOptions splitOptions]:
-                    result = target.Split(splitChar, splitOptions);
-                    return true;
+                    return TryBoundedSplit(target.Split(splitChar, MaxSplitElements + 1, splitOptions), context, out result);
 
                 case "Split" when args is [string splitStr, StringSplitOptions splitOptions]:
-                    result = target.Split(splitStr, splitOptions);
-                    return true;
+                    return TryBoundedSplit(target.Split(splitStr, MaxSplitElements + 1, splitOptions), context, out result);
 
                 case "Equals" when args is [string other]:
                     result = string.Equals(target, other, StringComparison.Ordinal);
                     return true;
 
-                case "Equals" when args is [string other, StringComparison eqCmp]:
+                case "Equals" when args is [string other, StringComparison eqCmp] &&
+                                   eqCmp is StringComparison.Ordinal or StringComparison.OrdinalIgnoreCase:
                     result = string.Equals(target, other, eqCmp);
                     return true;
 
                 default:
                     return false;
             }
+        }
+
+        private static bool TryBoundedSplit(string[] parts, EvaluationContext context, out object? result)
+        {
+            result = null;
+            if (parts.Length > MaxSplitElements)
+            {
+                return false;
+            }
+
+            var totalChars = 0;
+            foreach (var part in parts)
+            {
+                totalChars += part.Length;
+            }
+
+            if (!context.TryChargeChars(totalChars))
+            {
+                return false;
+            }
+
+            result = parts;
+            return true;
         }
 
         private static bool TryExtractTrimChars(object? arg, out char[] chars)
@@ -1566,16 +1687,16 @@ namespace Dorc.Core.VariableResolution
                     formatted = b ? "True" : "False";
                     return true;
                 case int i:
-                    formatted = i.ToString(CultureInfo.InvariantCulture);
+                    formatted = i.ToString(CultureInfo.CurrentCulture);
                     return true;
                 case long l:
-                    formatted = l.ToString(CultureInfo.InvariantCulture);
+                    formatted = l.ToString(CultureInfo.CurrentCulture);
                     return true;
                 case double d when !double.IsNaN(d) && !double.IsInfinity(d):
-                    formatted = d.ToString(CultureInfo.InvariantCulture);
+                    formatted = d.ToString(CultureInfo.CurrentCulture);
                     return true;
                 case decimal m:
-                    formatted = m.ToString(CultureInfo.InvariantCulture);
+                    formatted = m.ToString(CultureInfo.CurrentCulture);
                     return true;
                 default:
                     formatted = string.Empty;

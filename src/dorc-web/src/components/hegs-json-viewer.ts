@@ -11,7 +11,9 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import type { PropertyResolutionTraceApiModel } from '../apis/dorc-api';
+import { appConfig } from '../app-config';
 import {
+  computeResolutionContextKey,
   defaultVariableResolutionClientCache,
   VariableResolutionClientCache,
   VariableResolutionContext
@@ -1050,10 +1052,30 @@ export class HegsJsonViewer extends LitElement {
     super.connectedCallback();
   }
 
+  private lastResolutionContextKey = '';
+  private traceAbortController?: AbortController;
+  private compareAbortController?: AbortController;
+
+  disconnectedCallback(): void {
+    this.traceAbortController?.abort();
+    this.compareAbortController?.abort();
+    super.disconnectedCallback();
+  }
+
   protected willUpdate(changedProps: PropertyValues<this>) {
+    let contextActuallyChanged = false;
+    if (changedProps.has('resolutionContext')) {
+      const nextKey = this.resolutionContext
+        ? `${computeResolutionContextKey(this.resolutionContext)}|${this.resolutionContext.locationKind ?? ''}`
+        : '';
+      if (nextKey !== this.lastResolutionContextKey) {
+        this.lastResolutionContextKey = nextKey;
+        contextActuallyChanged = true;
+      }
+    }
     if (
       changedProps.has('data') ||
-      changedProps.has('resolutionContext') ||
+      contextActuallyChanged ||
       changedProps.has('resolutionCache')
     ) {
       this.refreshVariableTraces();
@@ -1086,6 +1108,7 @@ export class HegsJsonViewer extends LitElement {
   }
 
   private async refreshVariableTraces(): Promise<void> {
+    this.traceAbortController?.abort();
     const names = extractReferencedVariableNames(
       this.data,
       this.resolutionContext?.locationKind
@@ -1096,14 +1119,21 @@ export class HegsJsonViewer extends LitElement {
     const gen = ++this.fetchGeneration;
     this.refreshCompareTraces();
 
-    if (names.length === 0 || !this.resolutionContext) {
+    if (
+      !appConfig.variablePreviewEnabled ||
+      names.length === 0 ||
+      !this.resolutionContext
+    ) {
       return;
     }
 
+    const controller = new AbortController();
+    this.traceAbortController = controller;
     try {
       const resolvedMap = await this.resolutionCache.resolveVariables(
         this.resolutionContext,
-        names
+        names,
+        controller.signal
       );
       if (gen === this.fetchGeneration) {
         this.traces = resolvedMap;
@@ -1116,21 +1146,29 @@ export class HegsJsonViewer extends LitElement {
   }
 
   private async refreshCompareTraces(): Promise<void> {
+    this.compareAbortController?.abort();
     const compareEnv = this.getActiveCompareEnvironment();
     this.compareTraces = new Map();
     const gen = ++this.compareFetchGeneration;
 
-    if (!compareEnv || this.referencedNames.length === 0) {
+    if (
+      !appConfig.variablePreviewEnabled ||
+      !compareEnv ||
+      this.referencedNames.length === 0
+    ) {
       return;
     }
 
+    const controller = new AbortController();
+    this.compareAbortController = controller;
     try {
       const resolvedCompare = await this.resolutionCache.resolveVariables(
         {
           ...this.resolutionContext,
           environmentName: compareEnv
         },
-        this.referencedNames
+        this.referencedNames,
+        controller.signal
       );
       if (gen === this.compareFetchGeneration) {
         this.compareTraces = resolvedCompare;

@@ -1,6 +1,7 @@
 using Dorc.Api.Services;
 using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
+using Dorc.Core.VariableResolution;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.VisualStudio.Services.Common;
@@ -19,6 +20,7 @@ namespace Dorc.Api.Properties
         private readonly IRolePrivilegesChecker _rolePrivilegesChecker;
         private readonly ILogger _log; 
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly IPreviewSnapshotCache? _previewSnapshotCache;
 
         public ScopedPropertyValueEditor(ISecurityPrivilegesChecker securityPrivilegesChecker, IPropertyEncryptor propertyEncryptor,
             IPropertiesPersistentSource propertiesPersistentSource,
@@ -27,7 +29,8 @@ namespace Dorc.Api.Properties
             IPropertyValuesAuditPersistentSource propertyValuesAuditPersistentSource,
             IRolePrivilegesChecker rolePrivilegesChecker,
             ILogger<ScopedPropertyValueEditor> log,
-            IClaimsPrincipalReader claimsPrincipalReader
+            IClaimsPrincipalReader claimsPrincipalReader,
+            IPreviewSnapshotCache? previewSnapshotCache = null
             )
         {
             _rolePrivilegesChecker = rolePrivilegesChecker;
@@ -39,6 +42,7 @@ namespace Dorc.Api.Properties
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _log = log;
             _claimsPrincipalReader = claimsPrincipalReader;
+            _previewSnapshotCache = previewSnapshotCache;
         }
 
         public IEnumerable<PropertyValueDto> GetPropertyValues(string propertyName, string environmentName,
@@ -164,6 +168,8 @@ namespace Dorc.Api.Properties
                         filteredPropertyValues.PropertyValueFilter, filteredPropertyValues.Value, string.Empty,
                         username, "Delete");
 
+                    _previewSnapshotCache?.InvalidateEnvironment(filteredPropertyValues.PropertyValueFilter);
+
                     result.Add(new Response { Item = propertyValueDto, Status = "success" });
                 }
                 catch (Exception e)
@@ -242,6 +248,8 @@ namespace Dorc.Api.Properties
                         propertyValueDto.Value = string.Empty;
                     }
 
+                    _previewSnapshotCache?.InvalidateEnvironment(propertyValueDto.PropertyValueFilter);
+
                     result.Add(new Response { Item = propertyValueDto, Status = "success" });
                 }
                 catch (Exception e)
@@ -309,6 +317,18 @@ namespace Dorc.Api.Properties
                         ? Dorc.PersistentData.Sources.PropertyValuesPersistentSource.NormalizeArrayValue(propertyValueDto.Value)
                         : propertyValueDto.Value;
 
+                    if (dbPropertyValueModel.Property.Secure &&
+                        string.IsNullOrEmpty(incomingPlaintext) &&
+                        !propertyValueDto.ClearSecureValue)
+                    {
+                        result.Add(new Response
+                        {
+                            Item = propertyValueDto,
+                            Status = "Error: secure variable value cannot be cleared without explicit confirmation"
+                        });
+                        continue;
+                    }
+
                     bool isValueChanged;
                     if (dbPropertyValueModel.Property.Secure)
                     {
@@ -344,6 +364,8 @@ namespace Dorc.Api.Properties
                             dbPropertyValueModel.Id, dbPropertyValueModel.Property.Name,
                             dbPropertyValueModel.PropertyValueFilter, dbPropertyValueModel.Value, propertyValueToUpdate,
                             username, "Update");
+
+                        _previewSnapshotCache?.InvalidateEnvironment(dbPropertyValueModel.PropertyValueFilter);
                     }
 
                     if (dbPropertyValueModel.Property.Secure && !_securityPrivilegesChecker.CanReadSecrets(user, propertyValueDto.PropertyValueFilter))

@@ -957,9 +957,7 @@ namespace Dorc.Api.Tests
             pvList.AddRange(new[] { pvAllow, pvDeny, pvSecAllow, pvGlobalPlain, pvGlobalSec, pvParentSec });
             pvfList.AddRange(new[] { pvfAllow, pvfDeny, pvfSecAllow, pvfParentSec });
 
-            var encryptor = Substitute.For<IPropertyEncryptor>();
-            encryptor.DecryptValue(Arg.Any<string>()).Returns(ci => $"dec:{ci.Arg<string>()}");
-            var propSource = new PropertyValuesPersistentSource(_contextFactory, encryptor, _claimsPrincipalReader);
+            var propSource = new PropertyValuesPersistentSource(_contextFactory, Substitute.For<IPropertyEncryptor>(), _claimsPrincipalReader);
             var scopedAllow = propSource.GetPropertyValuesForScopeByPage(10, 1, new PagedDataOperators(), new EnvironmentApiModel
             {
                 EnvironmentName = "EnvAllow",
@@ -980,43 +978,6 @@ namespace Dorc.Api.Tests
             Assert.IsTrue(searched.Items.Where(i => i.PropertyValueScope == "EnvAllow").All(i => i.UserEditable));
             Assert.IsTrue(searched.Items.Where(i => i.PropertyValueScope == "EnvDeny").All(i => !i.UserEditable));
             Assert.IsTrue(searched.Items.Where(i => i.Secure).All(i => i.PropertyValue == string.Empty));
-
-            // Attach a second filter to pvSecAllow and a null-Filters secure value to verify multi-filter expansion and null-filter fallback
-            var pvfSecSecondary = new PropertyValueFilter { Id = 5, Value = "EnvSecondary", PropertyFilter = propFilter, PropertyValue = pvSecAllow };
-            pvSecAllow.Filters.Add(pvfSecSecondary);
-            var pvGlobalSecNullFilters = new PropertyValue { Id = 7, Value = "cipher-global-null", Property = globalSecProp, Filters = null! };
-            pvList.Add(pvGlobalSecNullFilters);
-
-            var secureEncrypted = propSource.GetSecurePropertyValuesByPage(10, 1, false);
-            Assert.AreEqual(5, secureEncrypted.Length);
-            Assert.IsTrue(secureEncrypted.All(p => p.Property.Secure));
-            CollectionAssert.AreEquivalent(
-                new[] { "EnvAllow", "EnvSecondary" },
-                secureEncrypted.Where(p => p.Id == pvSecAllow.Id).Select(p => p.PropertyValueFilter).ToArray());
-            Assert.IsTrue(secureEncrypted.Where(p => p.Id == pvGlobalSec.Id || p.Id == pvGlobalSecNullFilters.Id).All(p => p.PropertyValueFilter == null));
-
-            var secureDecryptedPage1 = propSource.GetSecurePropertyValuesByPage(2, 1, true);
-            var secureDecryptedPage2 = propSource.GetSecurePropertyValuesByPage(2, 2, true);
-            var secureDecryptedPage3 = propSource.GetSecurePropertyValuesByPage(2, 3, true);
-            var secureDecrypted = secureDecryptedPage1.Concat(secureDecryptedPage2).ToArray();
-            Assert.AreEqual(0, secureDecryptedPage3.Length);
-            Assert.AreEqual(5, secureDecrypted.Length);
-            Assert.IsTrue(secureDecrypted.All(p => p.Value.StartsWith("dec:", StringComparison.Ordinal)));
-
-            // Verify per-value decryption failure handling logs without secret value and continues scanning remaining values
-            encryptor.DecryptValue("cipher-global").Returns(_ => throw new System.Security.Cryptography.CryptographicException("Corrupted ciphertext"));
-            encryptor.DecryptValue("cipher-env").Returns(_ => throw new FormatException("Invalid base64"));
-            encryptor.DecryptValue("cipher-parent").Returns(_ => throw new System.Text.Json.JsonException("Invalid json"));
-            encryptor.DecryptValue("cipher-global-null").Returns(_ => throw new InvalidOperationException("Corrupted state"));
-            var propLogger = Substitute.For<ILogger<PropertyValuesPersistentSource>>();
-            var propSourceWithLogger = new PropertyValuesPersistentSource(_contextFactory, encryptor, _claimsPrincipalReader, propLogger);
-            var resilientPage = propSourceWithLogger.GetSecurePropertyValuesByPage(10, 1, true);
-            Assert.AreEqual(5, resilientPage.Length);
-            Assert.IsTrue(resilientPage.All(p => p.Value == null));
-
-            // Also exercise default NullLogger branch on decryption failure
-            var resilientPageNoLogger = propSource.GetSecurePropertyValuesByPage(10, 1, true);
-            Assert.IsTrue(resilientPageNoLogger.All(p => p.Value == null));
         }
     }
 }

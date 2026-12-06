@@ -1,5 +1,4 @@
-using System.Linq;
-﻿using System.Text;
+using System.Text;
 
 namespace Dorc.Core.VariableResolution
 {
@@ -27,7 +26,7 @@ namespace Dorc.Core.VariableResolution
                     continue;
                 }
 
-                // Already-escaped $$
+                // Escaped literal dollar: $$ -> $
                 if (i + 1 < value.Length && value[i + 1] == EscapeCharacter)
                 {
                     currentValue.Append(EscapeCharacter);
@@ -35,7 +34,7 @@ namespace Dorc.Core.VariableResolution
                     continue;
                 }
 
-                // Windows admin/hidden share like E$\, C$/, ADMIN$\, IPC$\ at start or after \ or /
+                // Windows UNC admin/hidden shares (e.g. C$\, E$/, ADMIN$\, IPC$) are literal $
                 if (IsAdminShareDollarAt(value, i))
                 {
                     currentValue.Append(EscapeCharacter);
@@ -43,7 +42,7 @@ namespace Dorc.Core.VariableResolution
                     continue;
                 }
 
-                // Standard $PropertyName$ token
+                // Standard $TokenName$ where TokenName matches ^[A-Za-z0-9_.-]+$
                 var nextDollar = FindClosingPropertyTokenDollar(value, i + 1);
                 if (nextDollar > i + 1)
                 {
@@ -73,14 +72,14 @@ namespace Dorc.Core.VariableResolution
             for (var idx = startIndex; idx < value.Length; idx++)
             {
                 var ch = value[idx];
-                if (ch == '\r' || ch == '\n')
-                {
-                    return -1;
-                }
-
                 if (ch == EscapeCharacter)
                 {
                     return idx;
+                }
+
+                if (!VariableTokenRules.IsValidTokenNameCharacter(ch))
+                {
+                    return -1;
                 }
             }
 
@@ -99,26 +98,29 @@ namespace Dorc.Core.VariableResolution
                 }
             }
 
-            // Check single drive letter before $: e.g. C$, E$ at index 0 or after \ or /
+            // Single drive letter before $: e.g. C$, E$ at index 0 or after \ or /
             if (dollarIndex >= 1 &&
-                char.IsLetter(value[dollarIndex - 1]) &&
+                char.IsAsciiLetter(value[dollarIndex - 1]) &&
                 (dollarIndex == 1 || value[dollarIndex - 2] == '\\' || value[dollarIndex - 2] == '/'))
             {
                 return true;
             }
 
-            // Check ADMIN$ or IPC$ at start or after \ or /
-            return AdminShareNames.Any(shareName =>
+            // ADMIN$ or IPC$ at start or after \ or /
+            foreach (var shareName in AdminShareNames)
             {
-                if (dollarIndex < shareName.Length ||
-                    string.Compare(value, dollarIndex - shareName.Length, shareName, 0, shareName.Length, StringComparison.OrdinalIgnoreCase) != 0)
+                if (dollarIndex >= shareName.Length &&
+                    string.Compare(value, dollarIndex - shareName.Length, shareName, 0, shareName.Length, StringComparison.OrdinalIgnoreCase) == 0)
                 {
-                    return false;
+                    var prefixIdx = dollarIndex - shareName.Length;
+                    if (prefixIdx == 0 || value[prefixIdx - 1] == '\\' || value[prefixIdx - 1] == '/')
+                    {
+                        return true;
+                    }
                 }
+            }
 
-                var prefixIdx = dollarIndex - shareName.Length;
-                return prefixIdx == 0 || value[prefixIdx - 1] == '\\' || value[prefixIdx - 1] == '/';
-            });
+            return false;
         }
     }
 }

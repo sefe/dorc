@@ -33,6 +33,10 @@ import { ComboBox } from '@vaadin/combo-box';
 import '@vaadin/grid/vaadin-grid-sorter';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 import '../components/project-workspace-nav';
+import {
+  computeResolutionContextKey,
+  type VariableResolutionContext
+} from '../variable-resolution/variable-resolution-client-cache';
 
 /**
  * Puts a row's JSON into a `hegs-json-viewer` and expands it.
@@ -85,13 +89,22 @@ const showJson =
       environmentName
     );
     viewer.data = parsed;
-    viewer.resolutionContext = {
+    const nextContext: VariableResolutionContext = {
       environmentName: environmentName || undefined,
       projectName: projectName || undefined,
       requestOverrides:
         requestOverrides.length > 0 ? requestOverrides : undefined,
       locationKind: 'bundle-request'
     };
+    const prevKey = viewer.resolutionContext
+      ? computeResolutionContextKey(viewer.resolutionContext)
+      : '';
+    if (
+      prevKey !== computeResolutionContextKey(nextContext) ||
+      viewer.resolutionContext?.locationKind !== nextContext.locationKind
+    ) {
+      viewer.resolutionContext = nextContext;
+    }
     viewer.expand('**');
   };
 

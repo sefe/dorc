@@ -41,4 +41,14 @@ export interface PropertyUsageReferenceApiModel {
      * @memberof PropertyUsageReferenceApiModel
      */
     IsIncomplete?: boolean;
+    /**
+     * @type {boolean}
+     * @memberof PropertyUsageReferenceApiModel
+     */
+    IsSecure?: boolean;
+    /**
+     * @type {boolean}
+     * @memberof PropertyUsageReferenceApiModel
+     */
+    IsUnparseable?: boolean;
 }

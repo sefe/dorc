@@ -100,9 +100,9 @@ namespace Dorc.Api.Properties
 
             foreach (var property in properties)
             {
-                if (string.IsNullOrEmpty(property.Name.Trim()))
+                if (!Dorc.Core.VariableResolution.VariableTokenRules.TryValidateVariableName(property?.Name, out var validationError))
                 {
-                    result.Add(new Response { Item = property, Status = "error : Please specify a Variable Name" });
+                    result.Add(new Response { Item = property, Status = $"error : {validationError}" });
                     return result;
                 }
 

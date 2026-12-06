@@ -162,21 +162,31 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
-        public PropertyValueDto[] GetSecurePropertyValuesByPage(int limit, int page, bool decryptProperty = false)
+        public PropertyValueDto[] GetNonSecurePropertyValuesAfterId(long afterId, int limit, string? valueContains = null)
         {
+            if (limit <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(limit), "Limit must be positive.");
+            }
+
             using (var context = _contextFactory.GetContext())
             {
-                var skip = (page - 1) * limit;
-                return context.PropertyValues
+                IQueryable<PropertyValue> query = context.PropertyValues
                     .Include(pv => pv.Filters)
                     .Include(pv => pv.Property)
-                    .Where(pv => pv.Property.Secure)
+                    .Where(pv => !pv.Property.Secure && pv.Id > afterId && pv.Value != null);
+
+                if (!string.IsNullOrEmpty(valueContains))
+                {
+                    query = query.Where(pv => pv.Value!.Contains(valueContains));
+                }
+
+                return query
                     .OrderBy(pv => pv.Id)
-                    .Skip(skip)
                     .Take(limit)
                     .AsNoTracking()
                     .ToList()
-                    .SelectMany(pv => MapToScopedPropertyValueDtos(pv, decryptProperty))
+                    .SelectMany(MapToNonSecureScopedPropertyValueDtos)
                     .ToArray();
             }
         }
@@ -198,11 +208,6 @@ namespace Dorc.PersistentData.Sources
                 var property = context.Properties.First(p =>
                     EF.Functions.Collate(p.Name, DeploymentContext.CaseInsensitiveCollation)
                         == EF.Functions.Collate(propertyValueDto.Property.Name, DeploymentContext.CaseInsensitiveCollation));
-                if (propertyValueDto.Property.Secure && !property.Secure)
-                {
-                    throw new InvalidOperationException(
-                        "Error: property metadata - secure values don't match, and cannot be edited via this API");
-                }
                 var propertyValue = MapToPropertyValue(propertyValueDto, property);
                 if (property.Secure)
                 {
@@ -775,41 +780,8 @@ namespace Dorc.PersistentData.Sources
             return properties;
         }
 
-        private PropertyValueDto[] MapToScopedPropertyValueDtos(PropertyValue pv, bool decryptProperty)
+        private static PropertyValueDto[] MapToNonSecureScopedPropertyValueDtos(PropertyValue pv)
         {
-            string? resolvedValue;
-            if (decryptProperty)
-            {
-                try
-                {
-                    resolvedValue = GetPropertyValue(pv);
-                }
-                catch (CryptographicException ex)
-                {
-                    LogSecureValueDecryptionFailure(pv, ex);
-                    resolvedValue = null;
-                }
-                catch (FormatException ex)
-                {
-                    LogSecureValueDecryptionFailure(pv, ex);
-                    resolvedValue = null;
-                }
-                catch (JsonException ex)
-                {
-                    LogSecureValueDecryptionFailure(pv, ex);
-                    resolvedValue = null;
-                }
-                catch (InvalidOperationException ex)
-                {
-                    LogSecureValueDecryptionFailure(pv, ex);
-                    resolvedValue = null;
-                }
-            }
-            else
-            {
-                resolvedValue = pv.Value;
-            }
-
             var propertyModel = new PropertyApiModel
             {
                 Id = pv.Property.Id,
@@ -825,7 +797,7 @@ namespace Dorc.PersistentData.Sources
                     new PropertyValueDto
                     {
                         Id = pv.Id,
-                        Value = resolvedValue,
+                        Value = pv.Value,
                         Property = propertyModel,
                         PropertyValueFilter = null,
                         PropertyValueFilterId = null
@@ -837,21 +809,12 @@ namespace Dorc.PersistentData.Sources
                 .Select(filter => new PropertyValueDto
                 {
                     Id = pv.Id,
-                    Value = resolvedValue,
+                    Value = pv.Value,
                     Property = propertyModel,
                     PropertyValueFilter = filter.Value,
                     PropertyValueFilterId = filter.Id
                 })
                 .ToArray();
-        }
-
-        private void LogSecureValueDecryptionFailure(PropertyValue pv, Exception ex)
-        {
-            _logger.LogWarning(
-                ex,
-                "Failed to decrypt stored secure PropertyValue Id={PropertyValueId} for Property='{PropertyName}'.",
-                pv.Id,
-                pv.Property.Name);
         }
 
         private PropertyValueDto MapToPropertyValueDto(PropertyValue pv, bool decryptProperty = false)

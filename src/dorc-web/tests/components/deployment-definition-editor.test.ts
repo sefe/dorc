@@ -11,6 +11,7 @@ import { defaultVariableResolutionClientCache } from '../../src/variable-resolut
 import type { TextField } from '@vaadin/text-field';
 
 const mocks = vi.hoisted(() => ({
+  confirmPrompt: vi.fn(() => Promise.resolve(true)),
   propertiesGet: vi.fn(() =>
     of([
       { Name: 'STP_DAS_Paper_DestinationPath', Secure: false },
@@ -32,6 +33,10 @@ const mocks = vi.hoisted(() => ({
       }
     ])
   )
+}));
+
+vi.mock('../../src/components/confirm-prompt', () => ({
+  confirmPrompt: mocks.confirmPrompt
 }));
 
 vi.mock('../../src/apis/dorc-api', async importOriginal => ({
@@ -207,7 +212,7 @@ describe('deployment-definition-editor', () => {
       ></deployment-definition-editor>`
     );
     await settle();
-    await new Promise(r => setTimeout(r, 80));
+    await new Promise(r => setTimeout(r, 320));
     await editor.updateComplete;
 
     // Live resolved preview badge renders inside the Resolved Preview column
@@ -342,8 +347,10 @@ describe('deployment-definition-editor', () => {
     await editor.updateComplete;
 
     (editor as any).inlineNewVariableDefaultValue = '\\\\stp-ut-01\\Backup';
-    editor.createInlineVariableForParameter();
+    await editor.createInlineVariableForParameter();
     await settle();
+
+    expect(mocks.confirmPrompt.mock.calls.length).to.be.greaterThan(0);
 
     expect(mocks.propertiesPost.mock.calls.length).to.be.greaterThan(0);
     expect(mocks.propertyValuesPost.mock.calls.length).to.be.greaterThan(0);

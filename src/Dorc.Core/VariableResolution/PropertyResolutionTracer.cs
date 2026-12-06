@@ -1,4 +1,3 @@
-using System.Linq;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
@@ -12,14 +11,19 @@ namespace Dorc.Core.VariableResolution
 {
     public class PropertyResolutionTracer : IPropertyResolutionTracer
     {
+        public const int MaxRequestedProperties = 250;
+        public const int MaxRequestOverrides = 100;
+        public const int MaxOverrideValueLength = 16_384;
+
         private const int MaxRecursionDepth = 32;
-        private const int MaxRequestedProperties = 250;
         private const int MaxTotalEvaluations = 1024;
         private const int MaxChainHops = 64;
         private const int MaxExpandedValueLength = 65_536;
+        private const int MaxTotalOutputChars = 512_000;
         private const string ExpressionMarker = "fn:";
+        private static readonly TimeSpan SnapshotCacheTtl = TimeSpan.FromSeconds(30);
 
-        private static readonly HashSet<string> RuntimeOnlyProperties = new(StringComparer.Ordinal)
+        private static readonly HashSet<string> RuntimeOnlyProperties = new(StringComparer.OrdinalIgnoreCase)
         {
             PropertyValueScopeOptionsFixed.DropFolder,
             PropertyValueScopeOptionsFixed.ScriptRoot,
@@ -34,6 +38,7 @@ namespace Dorc.Core.VariableResolution
         private readonly ISecurityPrivilegesChecker? _securityPrivilegesChecker;
         private readonly IPropertyEncryptor? _propertyEncryptor;
         private readonly IRolePrivilegesChecker? _rolePrivilegesChecker;
+        private readonly IPreviewSnapshotCache? _snapshotCache;
         private readonly PropertyParser _parser = new();
         private readonly SafeExpressionPreviewEvaluator _expressionPreviewEvaluator = new();
 
@@ -43,7 +48,8 @@ namespace Dorc.Core.VariableResolution
             IConfigValuesPersistentSource? configValuesPersistentSource,
             ISecurityPrivilegesChecker? securityPrivilegesChecker,
             IPropertyEncryptor? propertyEncryptor,
-            IRolePrivilegesChecker? rolePrivilegesChecker = null)
+            IRolePrivilegesChecker? rolePrivilegesChecker = null,
+            IPreviewSnapshotCache? snapshotCache = null)
         {
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
             _variableScopeOptionsResolver = variableScopeOptionsResolver;
@@ -51,6 +57,7 @@ namespace Dorc.Core.VariableResolution
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _propertyEncryptor = propertyEncryptor;
             _rolePrivilegesChecker = rolePrivilegesChecker;
+            _snapshotCache = snapshotCache;
         }
 
         public PropertyResolutionTracer(
@@ -63,54 +70,38 @@ namespace Dorc.Core.VariableResolution
         public IReadOnlyList<PropertyResolutionTraceApiModel> TraceProperties(
             PropertyResolutionPreviewRequestApiModel request,
             EnvironmentApiModel? environment,
-            ClaimsPrincipal user)
+            ClaimsPrincipal user,
+            CancellationToken cancellationToken = default)
         {
             if (request == null || request.PropertyNames == null || request.PropertyNames.Count == 0)
             {
                 return Array.Empty<PropertyResolutionTraceApiModel>();
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             var uniqueNames = request.PropertyNames
                 .Where(n => !string.IsNullOrWhiteSpace(n))
                 .Select(n => n.Trim())
-                .Distinct(StringComparer.Ordinal)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(MaxRequestedProperties)
                 .ToList();
 
-            var snapshot = BuildResolutionSnapshot(request, environment, user);
-            var evaluatedCache = new Dictionary<string, (EvaluatedResult Result, IReadOnlyList<string> Chain)>(StringComparer.Ordinal);
+            var snapshot = BuildResolutionSnapshot(request, environment, user, cancellationToken);
+            var evaluatedCache = new Dictionary<string, (EvaluatedResult Result, IReadOnlyList<string> Chain)>(StringComparer.OrdinalIgnoreCase);
             var results = new List<PropertyResolutionTraceApiModel>(uniqueNames.Count);
             var remainingEvaluations = MaxTotalEvaluations;
+            var remainingOutputChars = MaxTotalOutputChars;
 
             foreach (var propName in uniqueNames)
             {
-                if (propName == "IsProd" &&
-                    environment != null &&
-                    !snapshot.Entries.ContainsKey("IsProd"))
-                {
-                    var isProdStr = environment.EnvironmentIsProd.ToString();
-                    var isProdEvaluated = new EvaluatedResult(
-                        "BuiltInScopeOption",
-                        environment.EnvironmentName,
-                        isProdStr,
-                        JsonSerializer.Serialize(isProdStr),
-                        "String",
-                        false,
-                        false,
-                        "Ok",
-                        isProdStr);
-                    var isProdChain = new List<string>
-                    {
-                        $"$IsProd$ (BuiltInScopeOption:{environment.EnvironmentName}) -> \"{isProdStr}\""
-                    };
-                    results.Add(ToTraceApiModel("IsProd", isProdEvaluated, isProdChain, snapshot.ScopeResolutionError));
-                    continue;
-                }
+                cancellationToken.ThrowIfCancellationRequested();
 
-                var activeStack = new HashSet<string>(StringComparer.Ordinal);
+                var activeStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var chain = new List<string>();
-                var evaluated = EvaluateProperty(propName, snapshot, activeStack, evaluatedCache, chain, 0, ref remainingEvaluations);
-                results.Add(ToTraceApiModel(propName, evaluated, chain, snapshot.ScopeResolutionError));
+                var evaluated = EvaluateProperty(propName, snapshot, activeStack, evaluatedCache, chain, 0, ref remainingEvaluations, cancellationToken);
+                var trace = ToTraceApiModel(propName, evaluated, chain, snapshot.ScopeResolutionError, ref remainingOutputChars);
+                results.Add(trace);
             }
 
             return results;
@@ -119,50 +110,112 @@ namespace Dorc.Core.VariableResolution
         private ResolutionSnapshot BuildResolutionSnapshot(
             PropertyResolutionPreviewRequestApiModel request,
             EnvironmentApiModel? environment,
-            ClaimsPrincipal user)
+            ClaimsPrincipal user,
+            CancellationToken cancellationToken)
         {
-            var entries = new Dictionary<string, CandidateEntry>(StringComparer.Ordinal);
+            var baseSnapshot = GetOrBuildBaseSnapshot(environment, user, cancellationToken);
+            var entries = new Dictionary<string, CandidateEntry>(baseSnapshot.Entries, StringComparer.OrdinalIgnoreCase);
             var requestSuppliedTracker = new RequestSuppliedPropertyTracker();
+
+            if (request.RequestOverrides != null)
+            {
+                foreach (var ov in request.RequestOverrides)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    if (string.IsNullOrWhiteSpace(ov.PropertyName))
+                    {
+                        continue;
+                    }
+
+                    var name = ov.PropertyName.Trim();
+                    requestSuppliedTracker.Mark(name);
+                    var existingEntry = entries.TryGetValue(name, out var prev) ? prev : null;
+                    var isSecure = ov.IsSensitive || (existingEntry?.IsSecure ?? false);
+                    var isArray = existingEntry?.IsArray ?? false;
+                    var raw = isSecure ? RequestPropertyRedaction.Marker : ov.PropertyValue;
+
+                    entries[name] = new CandidateEntry(
+                        raw,
+                        raw,
+                        isArray ? PropertyResolutionValueType.StringArray : PropertyResolutionValueType.String,
+                        PropertyResolutionSource.RequestOverride,
+                        "RequestOverride",
+                        isSecure,
+                        isSecure,
+                        false,
+                        isArray);
+                }
+            }
+
+            return new ResolutionSnapshot(entries, requestSuppliedTracker, baseSnapshot.ScopeResolutionError);
+        }
+
+        private BaseResolutionSnapshot GetOrBuildBaseSnapshot(
+            EnvironmentApiModel? environment,
+            ClaimsPrincipal user,
+            CancellationToken cancellationToken)
+        {
+            var envName = environment?.EnvironmentName;
+            var canReadConfigValues = _rolePrivilegesChecker?.IsAdmin(user) ?? false;
+            var cacheKey = !string.IsNullOrEmpty(envName)
+                ? $"env:{envName}|admin:{canReadConfigValues}"
+                : $"global:{user?.Identity?.Name ?? "anon"}|admin:{canReadConfigValues}";
+
+            if (_snapshotCache != null && _snapshotCache.TryGet<BaseResolutionSnapshot>(cacheKey, out var cached) && cached != null)
+            {
+                return cached;
+            }
+
+            var built = BuildBaseSnapshotUncached(environment, user, canReadConfigValues, cancellationToken);
+            _snapshotCache?.Set(cacheKey, built, SnapshotCacheTtl);
+            return built;
+        }
+
+        private BaseResolutionSnapshot BuildBaseSnapshotUncached(
+            EnvironmentApiModel? environment,
+            ClaimsPrincipal user,
+            bool canReadConfigValues,
+            CancellationToken cancellationToken)
+        {
+            var entries = new Dictionary<string, CandidateEntry>(StringComparer.OrdinalIgnoreCase);
             string? scopeResolutionError = null;
             var envName = environment?.EnvironmentName;
             var envSecure = environment?.EnvironmentSecure ?? false;
-            var canReadTargetSecrets = !string.IsNullOrEmpty(envName) &&
-                                       (_securityPrivilegesChecker?.CanReadSecrets(user, envName) ?? false);
 
+            // Preview always redacts secure values and never decrypts ciphertext.
             if (!envSecure)
             {
                 var globalProps = _propertyValuesPersistentSource.GetGlobalProperties();
                 foreach (var prop in globalProps)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     var name = prop.Property.Name;
                     var isSecure = prop.Property.Secure;
                     var isArray = prop.Property.IsArray;
-                    var isRedacted = isSecure && (!canReadTargetSecrets || _propertyEncryptor == null);
-                    var rawVal = ResolveStoredPropertyString(
-                        prop.Value,
-                        isSecure,
-                        isArray,
-                        isRedacted,
-                        _propertyEncryptor);
+                    var rawVal = isSecure ? RequestPropertyRedaction.Marker : prop.Value;
 
                     entries[name] = new CandidateEntry(
                         rawVal,
                         rawVal,
-                        isArray ? "Array" : "String",
-                        "GlobalDefault",
+                        isArray ? PropertyResolutionValueType.StringArray : PropertyResolutionValueType.String,
+                        PropertyResolutionSource.GlobalDefault,
                         "Default",
                         isSecure,
-                        isRedacted,
-                        !string.IsNullOrEmpty(envName));
+                        isSecure,
+                        !string.IsNullOrEmpty(envName),
+                        isArray);
                 }
             }
 
             if (!string.IsNullOrEmpty(envName))
             {
-                var sourceSecretsCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                 var envProps = _propertyValuesPersistentSource.GetEnvironmentProperties(envName, null);
                 foreach (var prop in envProps)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     var name = prop.Property.Name;
                     var filterScope = prop.PropertyValueFilter;
                     var isAncestor = !string.IsNullOrEmpty(filterScope) &&
@@ -170,59 +223,41 @@ namespace Dorc.Core.VariableResolution
                     var isSecure = prop.Property.Secure;
                     var isArray = prop.Property.IsArray;
                     var resolvedScope = string.IsNullOrEmpty(filterScope) ? envName : filterScope;
-
-                    var canReadSourceSecrets = false;
-                    if (isSecure && canReadTargetSecrets)
-                    {
-                        if (!isAncestor)
-                        {
-                            canReadSourceSecrets = true;
-                        }
-                        else if (!sourceSecretsCache.TryGetValue(resolvedScope, out canReadSourceSecrets))
-                        {
-                            canReadSourceSecrets = _securityPrivilegesChecker!.CanReadSecrets(user, resolvedScope);
-                            sourceSecretsCache[resolvedScope] = canReadSourceSecrets;
-                        }
-                    }
-
-                    var isRedacted = isSecure && (!canReadTargetSecrets || !canReadSourceSecrets || _propertyEncryptor == null);
-                    var rawVal = ResolveStoredPropertyString(
-                        prop.Value,
-                        isSecure,
-                        isArray,
-                        isRedacted,
-                        _propertyEncryptor);
+                    var rawVal = isSecure ? RequestPropertyRedaction.Marker : prop.Value;
 
                     entries[name] = new CandidateEntry(
                         rawVal,
                         rawVal,
-                        isArray ? "Array" : "String",
-                        isAncestor ? "AncestorEnvironmentScope" : "EnvironmentScope",
+                        isArray ? PropertyResolutionValueType.StringArray : PropertyResolutionValueType.String,
+                        isAncestor ? PropertyResolutionSource.AncestorEnvironmentScope : PropertyResolutionSource.EnvironmentScope,
                         resolvedScope,
                         isSecure,
-                        isRedacted,
-                        false);
+                        isSecure,
+                        false,
+                        isArray);
                 }
 
+                // Runtime parity: ConfigValue takes precedence over DB properties.
                 if (_configValuesPersistentSource != null)
                 {
                     var envIsProd = environment!.EnvironmentIsProd;
-                    var canReadConfigValues = _rolePrivilegesChecker?.IsAdmin(user) ?? false;
                     foreach (var configValue in _configValuesPersistentSource
                                  .GetAllConfigValues(false)
-                                 .Where(cv => !entries.ContainsKey(cv.Key) &&
-                                              (!cv.IsForProd.HasValue || cv.IsForProd.Value == envIsProd)))
+                                 .Where(cv => !cv.IsForProd.HasValue || cv.IsForProd.Value == envIsProd))
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
+
                         var isRedacted = configValue.Secure || !canReadConfigValues;
                         var rawVal = isRedacted ? RequestPropertyRedaction.Marker : configValue.Value;
                         entries[configValue.Key] = new CandidateEntry(
                             rawVal,
                             rawVal,
-                            "String",
-                            "ConfigValue",
+                            PropertyResolutionValueType.String,
+                            PropertyResolutionSource.ConfigValue,
                             envName,
+                            configValue.Secure || isRedacted,
                             isRedacted,
-                            isRedacted,
+                            false,
                             false);
                     }
                 }
@@ -230,9 +265,10 @@ namespace Dorc.Core.VariableResolution
                 entries[PropertyValueScopeOptionsFixed.EnvironmentName] = new CandidateEntry(
                     envName,
                     envName,
-                    "String",
-                    "BuiltInScopeOption",
+                    PropertyResolutionValueType.String,
+                    PropertyResolutionSource.BuiltInScopeOption,
                     envName,
+                    false,
                     false,
                     false,
                     false);
@@ -250,12 +286,12 @@ namespace Dorc.Core.VariableResolution
                 foreach (var kvp in scopeCollector.Collected)
                 {
                     var valObj = kvp.Value.Value;
-                    var valType = GetFriendlyTypeName(kvp.Value.Type);
-                    if (kvp.Key == PropertyValueScopeOptionsFixed.EnvOwnerEmails &&
+                    var valType = GetFriendlyValueType(kvp.Value.Type);
+                    if (string.Equals(kvp.Key, PropertyValueScopeOptionsFixed.EnvOwnerEmails, StringComparison.OrdinalIgnoreCase) &&
                         valObj is string[] ownerEmailArray)
                     {
                         valObj = string.Join(";", ownerEmailArray);
-                        valType = "String";
+                        valType = PropertyResolutionValueType.String;
                     }
 
                     var strRepr = valObj is string s ? s : JsonSerializer.Serialize(valObj);
@@ -264,94 +300,46 @@ namespace Dorc.Core.VariableResolution
                         strRepr,
                         valObj,
                         valType,
-                        "BuiltInScopeOption",
+                        PropertyResolutionSource.BuiltInScopeOption,
                         envName,
                         false,
                         false,
-                        false);
+                        false,
+                        valObj is string[]);
                 }
             }
             else if (user != null)
             {
-                var globalScopeCollector = new ScopeOptionsCollector();
-                try
+                var descriptors = _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(user);
+                foreach (var descriptor in descriptors)
                 {
-                    _variableScopeOptionsResolver.SetGlobalPropertyValues(globalScopeCollector, user);
-                }
-                catch (InvalidOperationException)
-                {
-                    // Ignore tag collisions during global preview discovery
-                }
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                foreach (var kvp in globalScopeCollector.Collected)
-                {
-                    if (entries.ContainsKey(kvp.Key) || RuntimeOnlyProperties.Contains(kvp.Key))
+                    var tokenName = descriptor.TokenName;
+                    if (string.IsNullOrWhiteSpace(tokenName) ||
+                        entries.ContainsKey(tokenName) ||
+                        RuntimeOnlyProperties.Contains(tokenName))
                     {
                         continue;
                     }
 
-                    var valObj = kvp.Value.Value;
-                    if (valObj is string placeholder &&
-                        placeholder.Length > 2 &&
-                        placeholder[0] == '<' &&
-                        placeholder[^1] == '>')
-                    {
-                        entries[kvp.Key] = new CandidateEntry(
-                            placeholder,
-                            placeholder,
-                            "String",
-                            "BuiltInScopeOption",
-                            "Default",
-                            false,
-                            false,
-                            false,
-                            IsGlobalPlaceholder: true);
-                        continue;
-                    }
-
-                    var valType = GetFriendlyTypeName(kvp.Value.Type);
-                    var strRepr = valObj is string s ? s : JsonSerializer.Serialize(valObj);
-
-                    entries[kvp.Key] = new CandidateEntry(
-                        strRepr,
-                        valObj,
-                        valType,
-                        "BuiltInScopeOption",
+                    var sampleText = descriptor.SampleValue?.ToString();
+                    entries[tokenName] = new CandidateEntry(
+                        sampleText,
+                        descriptor.SampleValue,
+                        PropertyResolutionValueType.String,
+                        PropertyResolutionSource.BuiltInScopeOption,
                         "Default",
                         false,
                         false,
-                        false);
+                        false,
+                        false,
+                        IsGlobalPlaceholder: descriptor.Kind is ScopeOptionDescriptorKind.Placeholder or ScopeOptionDescriptorKind.ComponentTag or ScopeOptionDescriptorKind.RuntimeOnly,
+                        CollisionDiagnostic: descriptor.HasCollision ? descriptor.CollisionDiagnostic : null);
                 }
             }
 
-            if (request.RequestOverrides != null)
-            {
-                foreach (var ov in request.RequestOverrides)
-                {
-                    if (string.IsNullOrWhiteSpace(ov.PropertyName))
-                    {
-                        continue;
-                    }
-
-                    var name = ov.PropertyName.Trim();
-                    requestSuppliedTracker.Mark(name);
-                    var existingSecure = entries.TryGetValue(name, out var prev) && prev.IsSecure;
-                    var isSecure = ov.IsSensitive || existingSecure;
-                    var raw = isSecure ? RequestPropertyRedaction.Marker : ov.PropertyValue;
-
-                    entries[name] = new CandidateEntry(
-                        raw,
-                        raw,
-                        "String",
-                        "RequestOverride",
-                        "RequestOverride",
-                        isSecure,
-                        isSecure,
-                        false);
-                }
-            }
-
-            return new ResolutionSnapshot(entries, requestSuppliedTracker, scopeResolutionError);
+            return new BaseResolutionSnapshot(entries, scopeResolutionError);
         }
 
         private EvaluatedResult EvaluateProperty(
@@ -361,8 +349,11 @@ namespace Dorc.Core.VariableResolution
             Dictionary<string, (EvaluatedResult Result, IReadOnlyList<string> Chain)> evaluatedCache,
             List<string> chain,
             int depth,
-            ref int remainingEvaluations)
+            ref int remainingEvaluations,
+            CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (evaluatedCache.TryGetValue(propertyName, out var cached))
             {
                 AppendChainBounded(chain, cached.Chain);
@@ -372,7 +363,7 @@ namespace Dorc.Core.VariableResolution
             var hasFoundEntry = snapshot.Entries.TryGetValue(propertyName, out var foundEntry);
             var isSeededAtRuntimeWithoutOverride =
                 RuntimeOnlyProperties.Contains(propertyName) &&
-                (!hasFoundEntry || foundEntry!.Source is not ("BuiltInScopeOption" or "RequestOverride"));
+                (!hasFoundEntry || foundEntry!.Source is not (PropertyResolutionSource.BuiltInScopeOption or PropertyResolutionSource.RequestOverride));
 
             if (!hasFoundEntry || isSeededAtRuntimeWithoutOverride)
             {
@@ -381,14 +372,14 @@ namespace Dorc.Core.VariableResolution
                     var runtimeHop = $"${propertyName}$ -> [RuntimeOnly]";
                     chain.Add(runtimeHop);
                     var runtimeRes = new EvaluatedResult(
-                        "RuntimeOnly",
+                        PropertyResolutionSource.RuntimeOnly,
                         "MonitorRuntime",
                         null,
                         null,
-                        "String",
+                        PropertyResolutionValueType.String,
                         false,
                         false,
-                        "RuntimeOnly",
+                        PropertyResolutionDiagnostic.RuntimeOnly,
                         null);
                     evaluatedCache[propertyName] = (runtimeRes, new[] { runtimeHop });
                     return runtimeRes;
@@ -397,14 +388,14 @@ namespace Dorc.Core.VariableResolution
                 var missingHop = $"${propertyName}$ -> [Unresolved]";
                 chain.Add(missingHop);
                 var missingRes = new EvaluatedResult(
-                    "Unresolved",
+                    PropertyResolutionSource.Unresolved,
                     null,
                     null,
                     null,
-                    "String",
+                    PropertyResolutionValueType.String,
                     false,
                     false,
-                    "MissingInScope",
+                    PropertyResolutionDiagnostic.MissingInScope,
                     null);
                 evaluatedCache[propertyName] = (missingRes, new[] { missingHop });
                 return missingRes;
@@ -412,7 +403,37 @@ namespace Dorc.Core.VariableResolution
 
             var entry = foundEntry!;
 
-            if (remainingEvaluations <= 0 || depth > MaxRecursionDepth || !activeStack.Add(propertyName))
+            if (remainingEvaluations <= 0)
+            {
+                chain.Add($"${propertyName}$ -> [BudgetExhausted]");
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    entry.RawValue,
+                    null,
+                    entry.ValueType,
+                    entry.IsSecure,
+                    entry.IsRedactedSecret,
+                    PropertyResolutionDiagnostic.BudgetExhausted,
+                    null);
+            }
+
+            if (depth > MaxRecursionDepth)
+            {
+                chain.Add($"${propertyName}$ -> [DepthLimitExceeded]");
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    entry.RawValue,
+                    null,
+                    entry.ValueType,
+                    entry.IsSecure,
+                    entry.IsRedactedSecret,
+                    PropertyResolutionDiagnostic.DepthLimitExceeded,
+                    null);
+            }
+
+            if (!activeStack.Add(propertyName))
             {
                 chain.Add($"${propertyName}$ -> [CircularReference]");
                 return new EvaluatedResult(
@@ -420,10 +441,10 @@ namespace Dorc.Core.VariableResolution
                     entry.ScopeName,
                     entry.RawValue,
                     null,
-                    "String",
+                    entry.ValueType,
                     entry.IsSecure,
                     entry.IsRedactedSecret,
-                    "CircularReference",
+                    PropertyResolutionDiagnostic.CircularReference,
                     null);
             }
 
@@ -443,28 +464,49 @@ namespace Dorc.Core.VariableResolution
                         entry.ValueType,
                         true,
                         true,
-                        "Ok",
+                        PropertyResolutionDiagnostic.Redacted,
                         RequestPropertyRedaction.Marker);
                     evaluatedCache[propertyName] = (redactedRes, localChain);
-                    chain.AddRange(localChain);
+                    AppendChainBounded(chain, localChain);
                     return redactedRes;
+                }
+
+                if (entry.CollisionDiagnostic != null)
+                {
+                    localChain.Add($"${propertyName}$ ({entry.Source}) -> [ScopeResolutionError: {entry.CollisionDiagnostic}]");
+                    var collisionRes = new EvaluatedResult(
+                        entry.Source,
+                        entry.ScopeName,
+                        entry.RawValue,
+                        null,
+                        entry.ValueType,
+                        false,
+                        false,
+                        PropertyResolutionDiagnostic.ScopeResolutionError,
+                        null,
+                        IsPlaceholder: entry.IsGlobalPlaceholder,
+                        ItemScopeError: entry.CollisionDiagnostic);
+                    evaluatedCache[propertyName] = (collisionRes, localChain);
+                    AppendChainBounded(chain, localChain);
+                    return collisionRes;
                 }
 
                 if (entry.IsGlobalPlaceholder)
                 {
-                    localChain.Add($"${propertyName}$ ({entry.Source}) -> [RuntimeOnly]");
+                    localChain.Add($"${propertyName}$ ({entry.Source}) -> [Placeholder]");
                     var placeholderRes = new EvaluatedResult(
                         entry.Source,
                         entry.ScopeName,
                         entry.RawValue,
-                        JsonSerializer.Serialize(entry.RawValue),
+                        entry.RawValue != null ? JsonSerializer.Serialize(entry.RawValue) : null,
                         entry.ValueType,
                         false,
                         false,
-                        "RuntimeOnly",
-                        entry.RawValue);
+                        PropertyResolutionDiagnostic.RuntimeOnly,
+                        entry.RawValue,
+                        IsPlaceholder: true);
                     evaluatedCache[propertyName] = (placeholderRes, localChain);
-                    chain.AddRange(localChain);
+                    AppendChainBounded(chain, localChain);
                     return placeholderRes;
                 }
 
@@ -480,249 +522,448 @@ namespace Dorc.Core.VariableResolution
                         entry.ValueType,
                         entry.IsSecure,
                         false,
-                        "Ok",
+                        entry.IsFromFallbackDefault
+                            ? PropertyResolutionDiagnostic.FallbackToDefault
+                            : PropertyResolutionDiagnostic.Ok,
                         entry.TypedValue);
                     evaluatedCache[propertyName] = (typedRes, localChain);
-                    chain.AddRange(localChain);
+                    AppendChainBounded(chain, localChain);
                     return typedRes;
                 }
 
-                List<Token> tokens;
-                try
+                // Runtime parity: IsArray properties are parsed as JSON string[] and evaluated element-wise.
+                if (entry.IsArray)
                 {
-                    tokens = _parser.Parse(rawString).ToList();
-                }
-                catch (InvalidOperationException)
-                {
-                    localChain.Add($"${propertyName}$ ({entry.Source}) -> [UnclosedToken]");
-                    var unclosedRes = new EvaluatedResult(
-                        entry.Source,
-                        entry.ScopeName,
-                        rawString,
-                        JsonSerializer.Serialize(rawString),
-                        entry.ValueType,
-                        entry.IsSecure,
-                        false,
-                        "UnclosedToken",
-                        rawString);
-                    evaluatedCache[propertyName] = (unclosedRes, localChain);
-                    chain.AddRange(localChain);
-                    return unclosedRes;
-                }
-
-                if (!tokens.Any(t => t is PropertyToken))
-                {
-                    var unescaped = string.Concat(tokens.Select(t => t.Value));
-                    var literalRes = EvaluateCandidateValue(
+                    var arrayRes = EvaluateArrayProperty(
                         propertyName,
                         rawString,
-                        unescaped,
-                        entry.ValueType,
-                        entry.IsSecure,
                         entry,
                         snapshot,
-                        localChain);
-                    evaluatedCache[propertyName] = (literalRes, localChain);
-                    chain.AddRange(localChain);
-                    return literalRes;
-                }
-
-                var evaluatedParts = new List<(Token Token, EvaluatedResult? ChildResult)>(tokens.Count);
-                var anyChildRedactedSecret = false;
-                var anyChildSecure = entry.IsSecure;
-                var anyChildCircular = false;
-                var anyChildMissing = false;
-                var anyNonStringInConcat = false;
-                string? childSpecialDiagnostic = null;
-
-                foreach (var token in tokens)
-                {
-                    if (token is PropertyToken propToken)
-                    {
-                        var childResult = EvaluateProperty(
-                            propToken.Value,
-                            snapshot,
-                            activeStack,
-                            evaluatedCache,
-                            localChain,
-                            depth + 1,
-                            ref remainingEvaluations);
-
-                        evaluatedParts.Add((token, childResult));
-
-                        if (childResult.IsRedactedSecret)
-                        {
-                            anyChildRedactedSecret = true;
-                        }
-
-                        if (childResult.IsSecure)
-                        {
-                            anyChildSecure = true;
-                        }
-
-                        if (childResult.Diagnostic == "CircularReference")
-                        {
-                            anyChildCircular = true;
-                        }
-                        else if (childResult.RawResolvedObject == null)
-                        {
-                            anyChildMissing = true;
-                            childSpecialDiagnostic ??= childResult.Diagnostic;
-                        }
-                        else if (childResult.Diagnostic is not ("Ok" or "FallbackToDefault"))
-                        {
-                            childSpecialDiagnostic ??= childResult.Diagnostic;
-                        }
-
-                        if (tokens.Count > 1 && childResult.RawResolvedObject is not (string or ValueType))
-                        {
-                            anyNonStringInConcat = true;
-                        }
-                    }
-                    else
-                    {
-                        evaluatedParts.Add((token, null));
-                    }
-                }
-
-                if (anyChildRedactedSecret)
-                {
-                    localChain.Add($"${propertyName}$ ({entry.Source}) -> {RequestPropertyRedaction.Marker} (transitive secret)");
-                    var transitiveSecretRes = new EvaluatedResult(
-                        entry.Source,
-                        entry.ScopeName,
-                        RequestPropertyRedaction.Marker,
-                        JsonSerializer.Serialize(RequestPropertyRedaction.Marker),
-                        "String",
-                        true,
-                        true,
-                        "Ok",
-                        RequestPropertyRedaction.Marker);
-                    evaluatedCache[propertyName] = (transitiveSecretRes, localChain);
+                        activeStack,
+                        evaluatedCache,
+                        localChain,
+                        depth,
+                        ref remainingEvaluations,
+                        cancellationToken);
+                    evaluatedCache[propertyName] = (arrayRes, localChain);
                     AppendChainBounded(chain, localChain);
-                    return transitiveSecretRes;
+                    return arrayRes;
                 }
 
-                if (anyChildCircular)
-                {
-                    AppendChainBounded(chain, localChain);
-                    return new EvaluatedResult(
-                        entry.Source,
-                        entry.ScopeName,
-                        rawString,
-                        null,
-                        "String",
-                        anyChildSecure,
-                        false,
-                        "CircularReference",
-                        null);
-                }
-
-                if (anyChildMissing)
-                {
-                    localChain.Add($"${propertyName}$ ({entry.Source}) -> {FormatPreviewSnippet(rawString)} (unresolved dependency)");
-                    var missingChildRes = new EvaluatedResult(
-                        entry.Source,
-                        entry.ScopeName,
-                        rawString,
-                        JsonSerializer.Serialize(rawString),
-                        "String",
-                        anyChildSecure,
-                        false,
-                        childSpecialDiagnostic!,
-                        rawString);
-                    evaluatedCache[propertyName] = (missingChildRes, localChain);
-                    AppendChainBounded(chain, localChain);
-                    return missingChildRes;
-                }
-
-                if (evaluatedParts.Count == 1)
-                {
-                    var singleChild = evaluatedParts[0].ChildResult!;
-                    var diag = singleChild.Diagnostic;
-                    if (diag == "Ok" && singleChild.RawResolvedObject is string singleValStr)
-                    {
-                        diag = ClassifyExpressionOrFallback(propertyName, singleValStr, entry, snapshot);
-                    }
-                    else if (diag == "Ok" && entry.IsFromFallbackDefault)
-                    {
-                        diag = "FallbackToDefault";
-                    }
-
-                    localChain.Add($"${propertyName}$ ({entry.Source}) -> ${evaluatedParts[0].Token.Value}$");
-                    var singleRes = new EvaluatedResult(
-                        entry.Source,
-                        entry.ScopeName,
-                        rawString,
-                        singleChild.ResolvedValueJson,
-                        singleChild.ValueType,
-                        anyChildSecure,
-                        false,
-                        diag,
-                        singleChild.RawResolvedObject);
-                    evaluatedCache[propertyName] = (singleRes, localChain);
-                    AppendChainBounded(chain, localChain);
-                    return singleRes;
-                }
-
-                var sb = new StringBuilder();
-                var valueTruncated = false;
-                foreach (var (token, child) in evaluatedParts)
-                {
-                    var chunkText = child != null ? $"{child.RawResolvedObject}" : token.Value;
-                    var remaining = MaxExpandedValueLength - sb.Length;
-                    if (chunkText.Length > remaining)
-                    {
-                        sb.Append(chunkText[..remaining]);
-                        valueTruncated = true;
-                    }
-                    else
-                    {
-                        sb.Append(chunkText);
-                    }
-                }
-
-                var finalStr = sb.ToString();
-                if (childSpecialDiagnostic != null || anyNonStringInConcat || valueTruncated)
-                {
-                    var finalDiag = childSpecialDiagnostic
-                                    ?? (anyNonStringInConcat ? "NonStringInConcatenation" : "ValueTruncated");
-
-                    var specialChainRhs = anyChildSecure
-                        ? RequestPropertyRedaction.Marker
-                        : FormatPreviewSnippet(finalStr);
-                    localChain.Add($"${propertyName}$ ({entry.Source}) -> {specialChainRhs}");
-                    var specialConcatRes = new EvaluatedResult(
-                        entry.Source,
-                        entry.ScopeName,
-                        rawString,
-                        JsonSerializer.Serialize(finalStr),
-                        "String",
-                        anyChildSecure,
-                        false,
-                        finalDiag,
-                        finalStr);
-                    evaluatedCache[propertyName] = (specialConcatRes, localChain);
-                    AppendChainBounded(chain, localChain);
-                    return specialConcatRes;
-                }
-
-                var concatRes = EvaluateCandidateValue(
+                var scalarRes = EvaluateScalarString(
                     propertyName,
                     rawString,
-                    finalStr,
-                    "String",
-                    anyChildSecure,
                     entry,
                     snapshot,
-                    localChain);
-                evaluatedCache[propertyName] = (concatRes, localChain);
+                    activeStack,
+                    evaluatedCache,
+                    localChain,
+                    depth,
+                    ref remainingEvaluations,
+                    cancellationToken);
+
+                if (scalarRes.Diagnostic is not (PropertyResolutionDiagnostic.CircularReference
+                    or PropertyResolutionDiagnostic.DepthLimitExceeded
+                    or PropertyResolutionDiagnostic.BudgetExhausted))
+                {
+                    evaluatedCache[propertyName] = (scalarRes, localChain);
+                }
+
                 AppendChainBounded(chain, localChain);
-                return concatRes;
+                return scalarRes;
             }
             finally
             {
                 activeStack.Remove(propertyName);
+            }
+        }
+
+        private EvaluatedResult EvaluateArrayProperty(
+            string propertyName,
+            string rawString,
+            CandidateEntry entry,
+            ResolutionSnapshot snapshot,
+            HashSet<string> activeStack,
+            Dictionary<string, (EvaluatedResult Result, IReadOnlyList<string> Chain)> evaluatedCache,
+            List<string> localChain,
+            int depth,
+            ref int remainingEvaluations,
+            CancellationToken cancellationToken)
+        {
+            if (TryParseJsonStringArray(rawString, out var parsedElements))
+            {
+                var resolvedElements = new List<string>(parsedElements.Length);
+                var anySecure = entry.IsSecure;
+                var diagnostic = entry.IsFromFallbackDefault
+                    ? PropertyResolutionDiagnostic.FallbackToDefault
+                    : PropertyResolutionDiagnostic.Ok;
+
+                foreach (var element in parsedElements)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var elemRes = EvaluateScalarString(
+                        propertyName,
+                        element ?? string.Empty,
+                        entry,
+                        snapshot,
+                        activeStack,
+                        evaluatedCache,
+                        localChain,
+                        depth,
+                        ref remainingEvaluations,
+                        cancellationToken);
+
+                    if (elemRes.IsRedactedSecret)
+                    {
+                        return new EvaluatedResult(
+                            entry.Source,
+                            entry.ScopeName,
+                            RequestPropertyRedaction.Marker,
+                            JsonSerializer.Serialize(RequestPropertyRedaction.Marker),
+                            PropertyResolutionValueType.StringArray,
+                            true,
+                            true,
+                            PropertyResolutionDiagnostic.Redacted,
+                            RequestPropertyRedaction.Marker);
+                    }
+
+                    if (elemRes.IsSecure)
+                    {
+                        anySecure = true;
+                    }
+
+                    if (elemRes.Diagnostic is not (PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault) &&
+                        diagnostic is PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault)
+                    {
+                        diagnostic = elemRes.Diagnostic;
+                    }
+
+                    if (elemRes.RawResolvedObject is string[] nestedStrings)
+                    {
+                        resolvedElements.AddRange(nestedStrings);
+                    }
+                    else if (elemRes.RawResolvedObject != null)
+                    {
+                        resolvedElements.Add(Convert.ToString(elemRes.RawResolvedObject) ?? string.Empty);
+                    }
+                }
+
+                var finalArray = resolvedElements.ToArray();
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    rawString,
+                    JsonSerializer.Serialize(finalArray),
+                    PropertyResolutionValueType.StringArray,
+                    anySecure,
+                    false,
+                    diagnostic,
+                    finalArray);
+            }
+
+            // Non-JSON-array value on an IsArray property: resolve as scalar and wrap if not already string[]
+            var singleRes = EvaluateScalarString(
+                propertyName,
+                rawString,
+                entry,
+                snapshot,
+                activeStack,
+                evaluatedCache,
+                localChain,
+                depth,
+                ref remainingEvaluations,
+                cancellationToken);
+
+            if (singleRes.IsRedactedSecret || singleRes.RawResolvedObject == null)
+            {
+                return singleRes;
+            }
+
+            if (singleRes.RawResolvedObject is string[] resolvedArr)
+            {
+                return singleRes with
+                {
+                    ValueType = PropertyResolutionValueType.StringArray,
+                    ResolvedValueJson = JsonSerializer.Serialize(resolvedArr)
+                };
+            }
+
+            var wrapped = new[] { Convert.ToString(singleRes.RawResolvedObject) ?? string.Empty };
+            return singleRes with
+            {
+                ValueType = PropertyResolutionValueType.StringArray,
+                ResolvedValueJson = JsonSerializer.Serialize(wrapped),
+                RawResolvedObject = wrapped
+            };
+        }
+
+        private EvaluatedResult EvaluateScalarString(
+            string propertyName,
+            string rawString,
+            CandidateEntry entry,
+            ResolutionSnapshot snapshot,
+            HashSet<string> activeStack,
+            Dictionary<string, (EvaluatedResult Result, IReadOnlyList<string> Chain)> evaluatedCache,
+            List<string> localChain,
+            int depth,
+            ref int remainingEvaluations,
+            CancellationToken cancellationToken)
+        {
+            List<Token> tokens;
+            try
+            {
+                tokens = _parser.Parse(rawString).ToList();
+            }
+            catch (InvalidOperationException)
+            {
+                localChain.Add($"${propertyName}$ ({entry.Source}) -> [UnclosedToken]");
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    rawString,
+                    JsonSerializer.Serialize(rawString),
+                    entry.ValueType,
+                    entry.IsSecure,
+                    false,
+                    PropertyResolutionDiagnostic.UnclosedToken,
+                    rawString);
+            }
+
+            if (!tokens.Any(t => t is PropertyToken))
+            {
+                var unescaped = string.Concat(tokens.Select(t => t.Value));
+                return EvaluateCandidateValue(
+                    propertyName,
+                    rawString,
+                    unescaped,
+                    entry.ValueType,
+                    entry.IsSecure,
+                    entry,
+                    snapshot,
+                    localChain);
+            }
+
+            var evaluatedParts = new List<(Token Token, EvaluatedResult? ChildResult)>(tokens.Count);
+            var anyChildRedactedSecret = false;
+            var anyChildSecure = entry.IsSecure;
+            PropertyResolutionDiagnostic? childStoppingDiagnostic = null;
+            var anyChildMissing = false;
+            var anyNonStringInConcat = false;
+            PropertyResolutionDiagnostic? childSpecialDiagnostic = null;
+
+            foreach (var token in tokens)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (token is PropertyToken propToken)
+                {
+                    var childResult = EvaluateProperty(
+                        propToken.Value,
+                        snapshot,
+                        activeStack,
+                        evaluatedCache,
+                        localChain,
+                        depth + 1,
+                        ref remainingEvaluations,
+                        cancellationToken);
+
+                    evaluatedParts.Add((token, childResult));
+
+                    if (childResult.IsRedactedSecret)
+                    {
+                        anyChildRedactedSecret = true;
+                    }
+
+                    if (childResult.IsSecure)
+                    {
+                        anyChildSecure = true;
+                    }
+
+                    if (childResult.Diagnostic is PropertyResolutionDiagnostic.CircularReference
+                        or PropertyResolutionDiagnostic.DepthLimitExceeded
+                        or PropertyResolutionDiagnostic.BudgetExhausted)
+                    {
+                        childStoppingDiagnostic ??= childResult.Diagnostic;
+                    }
+                    else if (childResult.RawResolvedObject == null)
+                    {
+                        anyChildMissing = true;
+                        childSpecialDiagnostic ??= childResult.Diagnostic;
+                    }
+                    else if (childResult.Diagnostic is not (PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault))
+                    {
+                        childSpecialDiagnostic ??= childResult.Diagnostic;
+                    }
+
+                    if (tokens.Count > 1 &&
+                        childResult.RawResolvedObject is not (string or string[] or ValueType))
+                    {
+                        anyNonStringInConcat = true;
+                    }
+                }
+                else
+                {
+                    evaluatedParts.Add((token, null));
+                }
+            }
+
+            if (anyChildRedactedSecret)
+            {
+                localChain.Add($"${propertyName}$ ({entry.Source}) -> {RequestPropertyRedaction.Marker} (transitive secret)");
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    RequestPropertyRedaction.Marker,
+                    JsonSerializer.Serialize(RequestPropertyRedaction.Marker),
+                    PropertyResolutionValueType.String,
+                    true,
+                    true,
+                    PropertyResolutionDiagnostic.Redacted,
+                    RequestPropertyRedaction.Marker);
+            }
+
+            if (childStoppingDiagnostic != null)
+            {
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    rawString,
+                    null,
+                    PropertyResolutionValueType.String,
+                    anyChildSecure,
+                    false,
+                    childStoppingDiagnostic.Value,
+                    null);
+            }
+
+            if (anyChildMissing)
+            {
+                localChain.Add($"${propertyName}$ ({entry.Source}) -> {FormatPreviewSnippet(rawString)} (unresolved dependency)");
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    rawString,
+                    JsonSerializer.Serialize(rawString),
+                    PropertyResolutionValueType.String,
+                    anyChildSecure,
+                    false,
+                    childSpecialDiagnostic ?? PropertyResolutionDiagnostic.MissingInScope,
+                    rawString);
+            }
+
+            if (evaluatedParts.Count == 1)
+            {
+                var singleChild = evaluatedParts[0].ChildResult!;
+                if (singleChild.RawResolvedObject is string singleValStr &&
+                    singleChild.Diagnostic is PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault &&
+                    singleValStr.StartsWith(ExpressionMarker, StringComparison.Ordinal))
+                {
+                    localChain.Add($"${propertyName}$ ({entry.Source}) -> ${evaluatedParts[0].Token.Value}$");
+                    return EvaluateCandidateValue(
+                        propertyName,
+                        rawString,
+                        singleValStr,
+                        singleChild.ValueType,
+                        anyChildSecure,
+                        entry,
+                        snapshot,
+                        localChain);
+                }
+
+                var diag = singleChild.Diagnostic;
+                if (diag == PropertyResolutionDiagnostic.Ok && entry.IsFromFallbackDefault)
+                {
+                    diag = PropertyResolutionDiagnostic.FallbackToDefault;
+                }
+
+                localChain.Add($"${propertyName}$ ({entry.Source}) -> ${evaluatedParts[0].Token.Value}$");
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    rawString,
+                    singleChild.ResolvedValueJson,
+                    singleChild.ValueType,
+                    anyChildSecure,
+                    false,
+                    diag,
+                    singleChild.RawResolvedObject);
+            }
+
+            // Runtime parity: PropertyEvaluator joins string[] elements with "," when interpolating in text.
+            var sb = new StringBuilder();
+            var valueTruncated = false;
+            foreach (var (token, child) in evaluatedParts)
+            {
+                var chunkText = child != null
+                    ? (child.RawResolvedObject is string[] stringItems
+                        ? string.Join(",", stringItems)
+                        : $"{child.RawResolvedObject}")
+                    : token.Value;
+
+                var remaining = MaxExpandedValueLength - sb.Length;
+                if (chunkText.Length > remaining)
+                {
+                    sb.Append(chunkText[..remaining]);
+                    valueTruncated = true;
+                }
+                else
+                {
+                    sb.Append(chunkText);
+                }
+            }
+
+            var finalStr = sb.ToString();
+            if (childSpecialDiagnostic != null || anyNonStringInConcat || valueTruncated)
+            {
+                var finalDiag = childSpecialDiagnostic
+                                ?? (anyNonStringInConcat
+                                    ? PropertyResolutionDiagnostic.NonStringInConcatenation
+                                    : PropertyResolutionDiagnostic.ValueTruncated);
+
+                var specialChainRhs = anyChildSecure
+                    ? RequestPropertyRedaction.Marker
+                    : FormatPreviewSnippet(finalStr);
+                localChain.Add($"${propertyName}$ ({entry.Source}) -> {specialChainRhs}");
+                return new EvaluatedResult(
+                    entry.Source,
+                    entry.ScopeName,
+                    rawString,
+                    JsonSerializer.Serialize(finalStr),
+                    PropertyResolutionValueType.String,
+                    anyChildSecure,
+                    false,
+                    finalDiag,
+                    finalStr);
+            }
+
+            return EvaluateCandidateValue(
+                propertyName,
+                rawString,
+                finalStr,
+                PropertyResolutionValueType.String,
+                anyChildSecure,
+                entry,
+                snapshot,
+                localChain);
+        }
+
+        private static bool TryParseJsonStringArray(string value, out string[] elements)
+        {
+            elements = Array.Empty<string>();
+            if (!value.TrimStart().StartsWith("[", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            try
+            {
+                elements = JsonSerializer.Deserialize<string[]>(value) ?? Array.Empty<string>();
+                return true;
+            }
+            catch (JsonException)
+            {
+                return false;
             }
         }
 
@@ -734,49 +975,11 @@ namespace Dorc.Core.VariableResolution
             }
         }
 
-        private static string ResolveStoredPropertyString(
-            string storedValue,
-            bool isSecure,
-            bool isArray,
-            bool isRedacted,
-            IPropertyEncryptor? encryptor)
-        {
-            if (isRedacted)
-            {
-                return RequestPropertyRedaction.Marker;
-            }
-
-            if (!isSecure)
-            {
-                return storedValue;
-            }
-
-            try
-            {
-                if (!isArray)
-                {
-                    return encryptor!.DecryptValue(storedValue)!;
-                }
-
-                if (JsonSerializer.Deserialize<string[]>(storedValue) is not { } items)
-                {
-                    return storedValue;
-                }
-
-                var decrypted = items.Select(encryptor!.DecryptValue).ToList();
-                return JsonSerializer.Serialize(decrypted);
-            }
-            catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
-            {
-                return RequestPropertyRedaction.Marker;
-            }
-        }
-
         private EvaluatedResult EvaluateCandidateValue(
             string propertyName,
             string rawString,
             string candidateString,
-            string defaultValueType,
+            PropertyResolutionValueType defaultValueType,
             bool isSecure,
             CandidateEntry entry,
             ResolutionSnapshot snapshot,
@@ -805,20 +1008,23 @@ namespace Dorc.Core.VariableResolution
                         defaultValueType,
                         isSecure,
                         false,
-                        "ExpressionBlockedByOverride",
+                        PropertyResolutionDiagnostic.ExpressionBlockedByOverride,
                         candidateString);
                 }
 
-                if (_expressionPreviewEvaluator.TryEvaluate(candidateString, out var evaluatedValue) &&
-                    evaluatedValue != null)
+                var evalOutcome = _expressionPreviewEvaluator.Evaluate(candidateString);
+                if (evalOutcome.Status == ExpressionPreviewStatus.Evaluated && evalOutcome.Value != null)
                 {
-                    var evaluatedType = GetFriendlyTypeName(evaluatedValue.GetType());
+                    var evaluatedValue = evalOutcome.Value;
+                    var evaluatedType = GetFriendlyValueType(evaluatedValue.GetType());
                     var evaluatedJson = JsonSerializer.Serialize(evaluatedValue);
                     var evaluatedDisplay = evaluatedValue is string evaluatedStr ? evaluatedStr : evaluatedJson;
                     var evaluatedPreview = isSecure
                         ? RequestPropertyRedaction.Marker
                         : FormatPreviewSnippet(evaluatedDisplay);
-                    var evaluatedDiag = entry.IsFromFallbackDefault ? "FallbackToDefault" : "Ok";
+                    var evaluatedDiag = entry.IsFromFallbackDefault
+                        ? PropertyResolutionDiagnostic.FallbackToDefault
+                        : PropertyResolutionDiagnostic.Ok;
                     localChain.Add(
                         $"${propertyName}$ ({entry.Source}) -> {candidatePreview} => {evaluatedPreview}");
                     return new EvaluatedResult(
@@ -833,6 +1039,10 @@ namespace Dorc.Core.VariableResolution
                         evaluatedValue);
                 }
 
+                var exprDiag = evalOutcome.Status == ExpressionPreviewStatus.CompileError
+                    ? PropertyResolutionDiagnostic.ExpressionCompileError
+                    : PropertyResolutionDiagnostic.ExpressionDeferred;
+
                 localChain.Add($"${propertyName}$ ({entry.Source}) -> {candidatePreview}");
                 return new EvaluatedResult(
                     entry.Source,
@@ -842,11 +1052,13 @@ namespace Dorc.Core.VariableResolution
                     defaultValueType,
                     isSecure,
                     false,
-                    "ExpressionDeferred",
+                    exprDiag,
                     candidateString);
             }
 
-            var diagnostic = entry.IsFromFallbackDefault ? "FallbackToDefault" : "Ok";
+            var diagnostic = entry.IsFromFallbackDefault
+                ? PropertyResolutionDiagnostic.FallbackToDefault
+                : PropertyResolutionDiagnostic.Ok;
             localChain.Add($"${propertyName}$ ({entry.Source}) -> {candidatePreview}");
             return new EvaluatedResult(
                 entry.Source,
@@ -860,65 +1072,66 @@ namespace Dorc.Core.VariableResolution
                 candidateString);
         }
 
-        private static string ClassifyExpressionOrFallback(
-            string propertyName,
-            string resolvedString,
-            CandidateEntry entry,
-            ResolutionSnapshot snapshot)
-        {
-            if (resolvedString.StartsWith(ExpressionMarker, StringComparison.Ordinal))
-            {
-                var isInfluenced = snapshot.RequestSuppliedTracker.IsInfluenced(
-                    propertyName,
-                    name => snapshot.Entries.TryGetValue(name, out var candidate) && !candidate.IsSecure
-                        ? candidate.RawValue
-                        : string.Empty);
-                return isInfluenced ? "ExpressionBlockedByOverride" : "ExpressionDeferred";
-            }
-
-            return entry.IsFromFallbackDefault ? "FallbackToDefault" : "Ok";
-        }
-
         private static PropertyResolutionTraceApiModel ToTraceApiModel(
             string propertyName,
             EvaluatedResult evaluated,
             List<string> chain,
-            string? scopeResolutionError)
+            string? requestScopeError,
+            ref int remainingOutputChars)
         {
+            var resolvedJson = evaluated.ResolvedValueJson;
+            var rawValue = evaluated.RawValue;
             var diagnostic = evaluated.Diagnostic;
-            if (scopeResolutionError != null)
+
+            var estimatedChars = (resolvedJson?.Length ?? 0) + (rawValue?.Length ?? 0);
+            if (estimatedChars > remainingOutputChars)
             {
-                diagnostic = "ScopeResolutionError";
-                chain.Add($"ScopeResolutionError: {scopeResolutionError}");
+                if (resolvedJson != null && resolvedJson.Length > Math.Max(0, remainingOutputChars))
+                {
+                    resolvedJson = null;
+                    if (diagnostic is PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault)
+                    {
+                        diagnostic = PropertyResolutionDiagnostic.ValueTruncated;
+                    }
+                }
+
+                remainingOutputChars = 0;
             }
+            else
+            {
+                remainingOutputChars -= estimatedChars;
+            }
+
+            var effectiveScopeError = evaluated.ItemScopeError ?? requestScopeError;
 
             return new PropertyResolutionTraceApiModel
             {
                 PropertyName = propertyName,
-                RawValue = evaluated.RawValue,
-                ResolvedValueJson = evaluated.ResolvedValueJson,
+                RawValue = rawValue,
+                ResolvedValueJson = resolvedJson,
                 ValueType = evaluated.ValueType,
                 Source = evaluated.Source,
                 ScopeName = evaluated.ScopeName,
                 ResolutionChain = chain,
                 IsSecure = evaluated.IsSecure,
-                Diagnostic = diagnostic
+                IsPlaceholder = evaluated.IsPlaceholder,
+                Diagnostic = diagnostic,
+                ScopeResolutionError = effectiveScopeError
             };
         }
 
-        private static string GetFriendlyTypeName(Type type)
+        private static PropertyResolutionValueType GetFriendlyValueType(Type type)
         {
-            if (type == typeof(string))
-            {
-                return "String";
-            }
-
-            if (type.IsArray)
-            {
-                return $"{type.GetElementType()!.Name}[]";
-            }
-
-            return type.Name;
+            if (type == typeof(string)) return PropertyResolutionValueType.String;
+            if (type == typeof(string[])) return PropertyResolutionValueType.StringArray;
+            if (type == typeof(int)) return PropertyResolutionValueType.Int32;
+            if (type == typeof(long)) return PropertyResolutionValueType.Int64;
+            if (type == typeof(double)) return PropertyResolutionValueType.Double;
+            if (type == typeof(decimal)) return PropertyResolutionValueType.Decimal;
+            if (type == typeof(bool)) return PropertyResolutionValueType.Boolean;
+            if (type == typeof(char)) return PropertyResolutionValueType.Char;
+            if (type.IsArray) return PropertyResolutionValueType.Array;
+            return PropertyResolutionValueType.Object;
         }
 
         private static string FormatPreviewSnippet(string value) =>
@@ -927,24 +1140,32 @@ namespace Dorc.Core.VariableResolution
         private sealed record CandidateEntry(
             string? RawValue,
             object? TypedValue,
-            string ValueType,
-            string Source,
+            PropertyResolutionValueType ValueType,
+            PropertyResolutionSource Source,
             string? ScopeName,
             bool IsSecure,
             bool IsRedactedSecret,
             bool IsFromFallbackDefault,
-            bool IsGlobalPlaceholder = false);
+            bool IsArray,
+            bool IsGlobalPlaceholder = false,
+            string? CollisionDiagnostic = null);
 
         private sealed record EvaluatedResult(
-            string Source,
+            PropertyResolutionSource Source,
             string? ScopeName,
             string? RawValue,
             string? ResolvedValueJson,
-            string ValueType,
+            PropertyResolutionValueType ValueType,
             bool IsSecure,
             bool IsRedactedSecret,
-            string Diagnostic,
-            object? RawResolvedObject);
+            PropertyResolutionDiagnostic Diagnostic,
+            object? RawResolvedObject,
+            bool IsPlaceholder = false,
+            string? ItemScopeError = null);
+
+        private sealed record BaseResolutionSnapshot(
+            Dictionary<string, CandidateEntry> Entries,
+            string? ScopeResolutionError = null);
 
         private sealed record ResolutionSnapshot(
             Dictionary<string, CandidateEntry> Entries,
@@ -954,7 +1175,7 @@ namespace Dorc.Core.VariableResolution
         private sealed class ScopeOptionsCollector : IVariableResolver
         {
             public Dictionary<string, VariableValue> Collected { get; } =
-                new(StringComparer.Ordinal);
+                new(StringComparer.OrdinalIgnoreCase);
 
             public bool PropertiesLoaded() => true;
 

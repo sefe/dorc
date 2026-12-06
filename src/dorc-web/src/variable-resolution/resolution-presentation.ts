@@ -4,12 +4,11 @@ import type {
   PropertyValueScopeOptionApiModel
 } from '../apis/dorc-api';
 import {
-  findClosingVariableTokenDollar,
-  isAdminShareDollarAt,
   isValidVariableTokenName,
   ParsedVariableToken,
   parseVariableTokens
 } from './variable-token-parser';
+import { findDollarTokenSpanAtCaret } from './dollar-token-autocomplete-controller';
 
 export type ResolutionSeverity =
   'resolved' | 'warning' | 'masked' | 'unresolved' | 'pending';
@@ -114,10 +113,11 @@ export function inspectUnescapedDollars(
         continue;
       }
 
-      const closingDollarIdx = findClosingVariableTokenDollar(raw, i + 1);
+      const closingDollarIdx = raw.indexOf('$', i + 1);
       if (
         closingDollarIdx !== -1 &&
-        isValidVariableTokenName(raw.slice(i + 1, closingDollarIdx))
+        isValidVariableTokenName(raw.slice(i + 1, closingDollarIdx)) &&
+        !/[\\\r\n{}]/.test(raw.slice(i + 1, closingDollarIdx))
       ) {
         const tokenText = raw.slice(i, closingDollarIdx + 1);
         hasOtherVariableTokens = true;
@@ -192,7 +192,7 @@ export const FN_EXPRESSION_CAPABILITY_SUMMARY = {
     {
       label: 'Paths, Math & Indexing',
       detail:
-        'System.IO.Path.Combine, Math.Max/Min/Round, int.Parse, + - * / %, array[0]'
+        'System.IO.Path.Combine, System.Math.Max/Min/Round, int.Parse, + - * / %, array[0]'
     },
     {
       label: 'Dates & GUIDs (Deploy-Time)',
@@ -374,7 +374,11 @@ export function presentTrace(
 
   const sourceLabel = formatResolutionSource(trace);
 
-  if (trace.IsSecure || trace.Diagnostic === 'Masked') {
+  if (
+    trace.IsSecure ||
+    trace.Diagnostic === 'Masked' ||
+    trace.Diagnostic === 'Redacted'
+  ) {
     return {
       severity: 'masked',
       effectiveDisplayValue: '•••••••• (Secure)',
@@ -382,7 +386,20 @@ export function presentTrace(
       sourceLabel,
       diagnosticTitle: 'Encrypted Secret',
       diagnosticDetail:
-        'This variable is marked Secure and its value is masked.',
+        'This variable is marked Secure and its value is redacted.',
+      hasBlockedTokensByUnescapedDollar: false
+    };
+  }
+
+  if (trace.Diagnostic === 'ExpressionCompileError') {
+    return {
+      severity: 'unresolved',
+      effectiveDisplayValue: trace.RawValue ?? '(compile error)',
+      hasEffectiveValue: false,
+      sourceLabel,
+      diagnosticTitle: 'fn: Expression Compile Error',
+      diagnosticDetail:
+        'The fn: C# expression failed Roslyn compilation check.',
       hasBlockedTokensByUnescapedDollar: false
     };
   }
@@ -422,6 +439,32 @@ export function presentTrace(
     };
   }
 
+  if (trace.Diagnostic === 'DepthLimitExceeded') {
+    return {
+      severity: 'unresolved',
+      effectiveDisplayValue: trace.RawValue ?? '(depth limit exceeded)',
+      hasEffectiveValue: false,
+      sourceLabel,
+      diagnosticTitle: 'Depth Limit Exceeded',
+      diagnosticDetail:
+        'Variable expansion exceeded the maximum nesting depth.',
+      hasBlockedTokensByUnescapedDollar: false
+    };
+  }
+
+  if (trace.Diagnostic === 'BudgetExhausted') {
+    return {
+      severity: 'unresolved',
+      effectiveDisplayValue: trace.RawValue ?? '(budget exhausted)',
+      hasEffectiveValue: false,
+      sourceLabel,
+      diagnosticTitle: 'Expansion Budget Exhausted',
+      diagnosticDetail:
+        'Variable preview exceeded the maximum expansion budget.',
+      hasBlockedTokensByUnescapedDollar: false
+    };
+  }
+
   if (trace.Source === 'RuntimeOnly') {
     return {
       severity: 'warning',
@@ -447,6 +490,7 @@ export function presentTrace(
         sourceLabel,
         diagnosticTitle: 'Scope Options Resolution Error',
         diagnosticDetail:
+          trace.ScopeResolutionError ||
           'An error occurred resolving built-in scope options (such as duplicate server or database tags) for this environment.',
         hasBlockedTokensByUnescapedDollar: false
       };
@@ -538,6 +582,7 @@ export function presentTrace(
       sourceLabel,
       diagnosticTitle: 'Scope Options Resolution Error',
       diagnosticDetail:
+        trace.ScopeResolutionError ||
         'An error occurred resolving built-in scope options (such as duplicate server or database tags) for this environment.',
       hasBlockedTokensByUnescapedDollar: false
     };
@@ -769,51 +814,19 @@ export function detectActiveDollarCompletion(
     };
   }
 
-  let idx = trimmedPrefix.startsWith(EXPRESSION_PREFIX)
-    ? leadingWs + EXPRESSION_PREFIX.length
-    : 0;
-
-  while (idx < prefix.length) {
-    if (prefix[idx] !== '$') {
-      idx++;
-      continue;
-    }
-
-    if (idx + 1 < prefix.length && prefix[idx + 1] === '$') {
-      idx += 2;
-      continue;
-    }
-
-    if (isAdminShareDollarAt(rawValue, idx)) {
-      idx++;
-      continue;
-    }
-
-    const closingIdx = findClosingVariableTokenDollar(prefix, idx + 1);
-
-    if (closingIdx > idx + 1) {
-      idx = closingIdx + 1;
-      continue;
-    }
-
-    const candidateQuery = prefix.slice(idx + 1);
-    if (/^[A-Za-z0-9_.\-/ ]*$/.test(candidateQuery)) {
-      const replaceEnd =
-        clampedCaret < rawValue.length && rawValue[clampedCaret] === '$'
-          ? clampedCaret + 1
-          : clampedCaret;
-      return {
-        dollarStartIndex: idx,
-        replaceEndIndex: replaceEnd,
-        queryText: candidateQuery,
-        triggerKind: 'dollar'
-      };
-    }
-
-    idx++;
+  // S1: Require at least one identifier char after `$` and capture the whole
+  // token span around the caret (including trailing chars and closing `$`).
+  const span = findDollarTokenSpanAtCaret(rawValue, clampedCaret);
+  if (!span) {
+    return undefined;
   }
 
-  return undefined;
+  return {
+    dollarStartIndex: span.start,
+    replaceEndIndex: span.end,
+    queryText: span.query,
+    triggerKind: 'dollar'
+  };
 }
 
 export function filterInsertableDollarTokens(
