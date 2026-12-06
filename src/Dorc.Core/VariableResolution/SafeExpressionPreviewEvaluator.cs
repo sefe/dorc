@@ -967,10 +967,22 @@ namespace Dorc.Core.VariableResolution
             }
 
             var methodName = memberAccess.Name.Identifier.ValueText;
+            IMethodSymbol? boundMethod = null;
+            if (context.SemanticModel != null && context.ScriptTree != null)
+            {
+                var scriptInvocation = context.ScriptTree.GetRoot()
+                    .DescendantNodes()
+                    .OfType<InvocationExpressionSyntax>()
+                    .FirstOrDefault(n => n.Span == invocation.Span);
+                if (scriptInvocation != null)
+                {
+                    boundMethod = context.SemanticModel.GetSymbolInfo(scriptInvocation).Symbol as IMethodSymbol;
+                }
+            }
 
             if (TryGetStaticReceiver(memberAccess.Expression, out var staticReceiver))
             {
-                return TryEvaluateStaticMethod(staticReceiver, methodName, evaluatedArgs, context, out result);
+                return TryEvaluateStaticMethod(staticReceiver, methodName, boundMethod, evaluatedArgs, context, out result);
             }
 
             if (!TryEvaluateNode(memberAccess.Expression, depth + 1, context, out var target) ||
@@ -1000,6 +1012,7 @@ namespace Dorc.Core.VariableResolution
         private static bool TryEvaluateStaticMethod(
             AllowedStaticReceiver receiver,
             string methodName,
+            IMethodSymbol? boundMethod,
             object?[] args,
             EvaluationContext context,
             out object? result)
@@ -1009,10 +1022,10 @@ namespace Dorc.Core.VariableResolution
             switch (receiver)
             {
                 case AllowedStaticReceiver.String:
-                    return TryEvaluateStringStaticMethod(methodName, args, context, out result);
+                    return TryEvaluateStringStaticMethod(methodName, boundMethod, args, context, out result);
 
                 case AllowedStaticReceiver.Math:
-                    return TryEvaluateMathStaticMethod(methodName, args, out result);
+                    return TryEvaluateMathStaticMethod(methodName, boundMethod, args, out result);
 
                 case AllowedStaticReceiver.Int32 when methodName == "Parse" && args is [string intText]:
                     if (int.TryParse(intText, NumberStyles.Integer, CultureInfo.CurrentCulture, out var parsedInt))
@@ -1075,6 +1088,7 @@ namespace Dorc.Core.VariableResolution
 
         private static bool TryEvaluateStringStaticMethod(
             string methodName,
+            IMethodSymbol? boundMethod,
             object?[] args,
             EvaluationContext context,
             out object? result)
@@ -1122,6 +1136,17 @@ namespace Dorc.Core.VariableResolution
 
                 case "Join" when args.Length >= 2 && TryFormatSeparator(args[0], out var separator):
                 {
+                    // Dispatch only on the non-generic 2-parameter array/params overloads:
+                    // Join(string|char, params string[]|object[]). Defer slice overloads
+                    // (Join(sep, arr, startIndex, count)) and generic IEnumerable<T> overloads.
+                    if (boundMethod == null ||
+                        boundMethod.IsGenericMethod ||
+                        boundMethod.Parameters.Length != 2 ||
+                        boundMethod.Parameters[1].Type is not IArrayTypeSymbol)
+                    {
+                        return false;
+                    }
+
                     if (args.Length == 2 && args[1] is null)
                     {
                         // Runtime binds string.Join(sep, null) to an array/IEnumerable overload and throws ArgumentNullException.
@@ -1198,6 +1223,7 @@ namespace Dorc.Core.VariableResolution
 
         private static bool TryEvaluateMathStaticMethod(
             string methodName,
+            IMethodSymbol? boundMethod,
             object?[] args,
             out object? result)
         {
@@ -1224,13 +1250,11 @@ namespace Dorc.Core.VariableResolution
                             return false;
                     }
 
-                case "Min" when args.Length == 2 && TryCompareNumeric(args[0], args[1], out var minCmp):
-                    result = minCmp <= 0 ? PromoteNumericPair(args[0]!, args[1]!, true) : PromoteNumericPair(args[0]!, args[1]!, false);
-                    return result != null;
+                case "Min" when args.Length == 2 && boundMethod?.Parameters.Length == 2:
+                    return TryEvaluateMathMinMax(boundMethod.Parameters[0].Type.SpecialType, args[0], args[1], isMin: true, out result);
 
-                case "Max" when args.Length == 2 && TryCompareNumeric(args[0], args[1], out var maxCmp):
-                    result = maxCmp >= 0 ? PromoteNumericPair(args[0]!, args[1]!, true) : PromoteNumericPair(args[0]!, args[1]!, false);
-                    return result != null;
+                case "Max" when args.Length == 2 && boundMethod?.Parameters.Length == 2:
+                    return TryEvaluateMathMinMax(boundMethod.Parameters[0].Type.SpecialType, args[0], args[1], isMin: false, out result);
 
                 case "Clamp" when args.Length == 3 &&
                                   TryCompareNumeric(args[1], args[2], out var boundsCmp) &&
@@ -1288,6 +1312,39 @@ namespace Dorc.Core.VariableResolution
                     result = Math.Round(mVal, mDigits);
                     return true;
 
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TryEvaluateMathMinMax(
+            SpecialType targetType,
+            object? left,
+            object? right,
+            bool isMin,
+            out object? result)
+        {
+            result = null;
+            if (!TryCoerceToSpecialType(left, targetType, out var coercedLeft) ||
+                !TryCoerceToSpecialType(right, targetType, out var coercedRight))
+            {
+                return false;
+            }
+
+            switch (targetType)
+            {
+                case SpecialType.System_Int32 when coercedLeft is int li && coercedRight is int ri:
+                    result = isMin ? Math.Min(li, ri) : Math.Max(li, ri);
+                    return true;
+                case SpecialType.System_Int64 when coercedLeft is long ll && coercedRight is long rl:
+                    result = isMin ? Math.Min(ll, rl) : Math.Max(ll, rl);
+                    return true;
+                case SpecialType.System_Double when coercedLeft is double ld && coercedRight is double rd:
+                    result = isMin ? Math.Min(ld, rd) : Math.Max(ld, rd);
+                    return true;
+                case SpecialType.System_Decimal when coercedLeft is decimal lm && coercedRight is decimal rm:
+                    result = isMin ? Math.Min(lm, rm) : Math.Max(lm, rm);
+                    return true;
                 default:
                     return false;
             }

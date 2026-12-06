@@ -35,6 +35,7 @@ namespace Dorc.Api.Controllers
         private readonly IVariablePreviewAuthorizer _variablePreviewAuthorizer;
         private readonly IConfigurationSettings? _configurationSettings;
         private readonly IPreviewSnapshotCache? _previewSnapshotCache;
+        private readonly Dorc.PersistentData.IRolePrivilegesChecker? _rolePrivilegesChecker;
         private readonly IActiveDirectorySearcher _directorySearcher;
         private readonly ILogger<PropertyValuesController> _logger;
 
@@ -49,7 +50,8 @@ namespace Dorc.Api.Controllers
             IVariableDependencyFinder variableDependencyFinder,
             IVariablePreviewAuthorizer variablePreviewAuthorizer,
             IConfigurationSettings? configurationSettings = null,
-            IPreviewSnapshotCache? previewSnapshotCache = null)
+            IPreviewSnapshotCache? previewSnapshotCache = null,
+            Dorc.PersistentData.IRolePrivilegesChecker? rolePrivilegesChecker = null)
         {
             _variableScopeOptionsResolver = variableScopeOptionsResolver;
             _environmentsPersistentSource = environmentsPersistentSource;
@@ -63,6 +65,7 @@ namespace Dorc.Api.Controllers
             _variablePreviewAuthorizer = variablePreviewAuthorizer;
             _configurationSettings = configurationSettings;
             _previewSnapshotCache = previewSnapshotCache;
+            _rolePrivilegesChecker = rolePrivilegesChecker;
         }
 
         /// <summary>
@@ -141,13 +144,11 @@ namespace Dorc.Api.Controllers
 
             if (string.IsNullOrWhiteSpace(propertyValueScope))
             {
-                var userKey = User?.FindFirst("oid")?.Value
-                    ?? User?.FindFirst("sub")?.Value
-                    ?? User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-                    ?? User?.Identity?.Name
-                    ?? "anonymous";
-                var cacheKey = $"globalScopeDescriptors|{userKey}";
-                if (_previewSnapshotCache != null &&
+                var isAdmin = _rolePrivilegesChecker?.IsAdmin(User) ?? User?.IsInRole("Admin") ?? false;
+                var principalKey = PreviewSnapshotCache.BuildGlobalPrincipalCacheKey(User, isAdmin);
+                var cacheKey = principalKey != null ? $"globalScopeDescriptors|{principalKey}" : null;
+                if (cacheKey != null &&
+                    _previewSnapshotCache != null &&
                     _previewSnapshotCache.TryGet<List<ScopeOptionDescriptorApiModel>>(cacheKey, out var cached) &&
                     cached != null)
                 {
@@ -159,7 +160,10 @@ namespace Dorc.Api.Controllers
                     ? concreteResolver.GetGlobalScopeOptionDescriptors(User!, cancellationToken)
                     : _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(User!)).ToList();
 
-                _previewSnapshotCache?.SetIfVersion(cacheKey, descriptors, TimeSpan.FromSeconds(30), cacheVersion);
+                if (cacheKey != null)
+                {
+                    _previewSnapshotCache?.SetIfVersion(cacheKey, descriptors, TimeSpan.FromSeconds(30), cacheVersion);
+                }
                 return Ok(descriptors);
             }
 

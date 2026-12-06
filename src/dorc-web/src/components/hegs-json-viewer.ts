@@ -1064,6 +1064,7 @@ export class HegsJsonViewer extends LitElement {
   }
 
   private lastResolutionContextKey = '';
+  private lastDataStructuralKey: string | null = null;
   private traceAbortController?: AbortController;
   private compareAbortController?: AbortController;
 
@@ -1084,8 +1085,21 @@ export class HegsJsonViewer extends LitElement {
         contextActuallyChanged = true;
       }
     }
+    let dataActuallyChanged = false;
+    if (changedProps.has('data')) {
+      let nextDataKey: string | null;
+      try {
+        nextDataKey = JSON.stringify(this.data) ?? 'undefined';
+      } catch {
+        nextDataKey = null;
+      }
+      if (nextDataKey === null || nextDataKey !== this.lastDataStructuralKey) {
+        this.lastDataStructuralKey = nextDataKey;
+        dataActuallyChanged = true;
+      }
+    }
     if (
-      changedProps.has('data') ||
+      dataActuallyChanged ||
       contextActuallyChanged ||
       changedProps.has('resolutionCache')
     ) {

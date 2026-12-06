@@ -25,10 +25,31 @@ namespace Dorc.Core.VariableResolution
 
         private sealed record CacheEntry(object Value, DateTimeOffset ExpiresAt);
 
-        private readonly ConcurrentDictionary<string, CacheEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, CacheEntry> _entries = new(StringComparer.Ordinal);
         private readonly object _evictionLock = new();
         private readonly int _maxEntries;
         private long _version;
+
+        public static string? BuildGlobalPrincipalCacheKey(System.Security.Claims.ClaimsPrincipal? user, bool isAdmin)
+        {
+            if (user == null)
+            {
+                return null;
+            }
+
+            var claim = user.FindFirst("oid")
+                ?? user.FindFirst("http://schemas.microsoft.com/identity/claims/objectidentifier")
+                ?? user.FindFirst("sub")
+                ?? user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier);
+
+            if (claim == null || string.IsNullOrWhiteSpace(claim.Value))
+            {
+                return null;
+            }
+
+            var issuer = string.IsNullOrWhiteSpace(claim.Issuer) ? "local" : claim.Issuer.Trim();
+            return $"{issuer}|{claim.Type}|{claim.Value.Trim()}|admin:{isAdmin}";
+        }
 
         public PreviewSnapshotCache()
             : this(DefaultMaxEntries)

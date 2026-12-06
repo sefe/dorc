@@ -185,13 +185,13 @@ namespace Dorc.Core.VariableResolution
             string? cacheKey;
             if (!string.IsNullOrEmpty(envName))
             {
-                cacheKey = $"env:{envName}|admin:{canReadConfigValues}";
+                cacheKey = $"env:{envName.Trim().ToLowerInvariant()}|admin:{canReadConfigValues}";
             }
             else
             {
-                var stableUserId = GetStableUserCacheKey(user);
-                cacheKey = stableUserId != null
-                    ? $"global:{stableUserId}|admin:{canReadConfigValues}"
+                var principalKey = PreviewSnapshotCache.BuildGlobalPrincipalCacheKey(user, canReadConfigValues);
+                cacheKey = principalKey != null
+                    ? $"global:{principalKey}"
                     : null;
             }
 
@@ -211,25 +211,6 @@ namespace Dorc.Core.VariableResolution
             }
 
             return built;
-        }
-
-        private static string? GetStableUserCacheKey(ClaimsPrincipal? user)
-        {
-            if (user == null)
-            {
-                return null;
-            }
-
-            var claim = user.FindFirst("oid")
-                ?? user.FindFirst("http://schemas.microsoft.com/identity/claims/objectidentifier")
-                ?? user.FindFirst("sub")
-                ?? user.FindFirst(ClaimTypes.NameIdentifier);
-            if (claim == null || string.IsNullOrWhiteSpace(claim.Value))
-            {
-                return null;
-            }
-
-            return $"{claim.Issuer ?? string.Empty}\0{claim.Type}\0{claim.Value}";
         }
 
         private BaseResolutionSnapshot BuildBaseSnapshotUncached(
@@ -315,32 +296,30 @@ namespace Dorc.Core.VariableResolution
                             continue;
                         }
 
-                        var isRedacted = configValue.Secure || !canReadConfigValues;
+                        var hasExisting = entries.TryGetValue(configValue.Key, out var existingEntry);
+                        var isArray = hasExisting && existingEntry!.IsArray;
+                        var isSecure = configValue.Secure || (hasExisting && existingEntry!.IsSecure);
+                        var isRedacted = isSecure || !canReadConfigValues;
                         var rawVal = isRedacted ? RequestPropertyRedaction.Marker : configValue.Value;
-                        var isArray = entries.TryGetValue(configValue.Key, out var existingEntry) && existingEntry.IsArray;
                         entries[configValue.Key] = new CandidateEntry(
                             rawVal,
                             rawVal,
                             isArray ? PropertyResolutionValueType.StringArray : PropertyResolutionValueType.String,
                             PropertyResolutionSource.ConfigValue,
                             envName,
-                            configValue.Secure || isRedacted,
+                            isSecure || isRedacted,
                             isRedacted,
                             false,
                             isArray);
                     }
                 }
 
-                entries[PropertyValueScopeOptionsFixed.EnvironmentName] = new CandidateEntry(
-                    envName,
+                ApplyBuiltInEntry(
+                    entries,
+                    PropertyValueScopeOptionsFixed.EnvironmentName,
                     envName,
                     PropertyResolutionValueType.String,
-                    PropertyResolutionSource.BuiltInScopeOption,
-                    envName,
-                    false,
-                    false,
-                    false,
-                    false);
+                    envName);
 
                 var scopeCollector = new ScopeOptionsCollector();
                 try
@@ -363,18 +342,7 @@ namespace Dorc.Core.VariableResolution
                         valType = PropertyResolutionValueType.String;
                     }
 
-                    var strRepr = valObj is string s ? s : JsonSerializer.Serialize(valObj);
-
-                    entries[kvp.Key] = new CandidateEntry(
-                        strRepr,
-                        valObj,
-                        valType,
-                        PropertyResolutionSource.BuiltInScopeOption,
-                        envName,
-                        false,
-                        false,
-                        false,
-                        valObj is string[]);
+                    ApplyBuiltInEntry(entries, kvp.Key, valObj, valType, envName);
                 }
             }
             else if (user != null)
@@ -420,6 +388,53 @@ namespace Dorc.Core.VariableResolution
             }
 
             return new BaseResolutionSnapshot(entries, scopeResolutionError);
+        }
+
+        private static void ApplyBuiltInEntry(
+            Dictionary<string, CandidateEntry> entries,
+            string key,
+            object? valObj,
+            PropertyResolutionValueType valType,
+            string? envName)
+        {
+            var hasExisting = entries.TryGetValue(key, out var existingEntry);
+            var existingIsArray = hasExisting && existingEntry!.IsArray;
+            var existingIsSecure = hasExisting && existingEntry!.IsSecure;
+            var existingIsRedacted = hasExisting && existingEntry!.IsRedactedSecret;
+
+            if (existingIsArray && valObj is string singleString)
+            {
+                valObj = new[] { singleString };
+                valType = PropertyResolutionValueType.StringArray;
+            }
+
+            var isArray = existingIsArray || valObj is string[];
+            if (existingIsRedacted)
+            {
+                entries[key] = new CandidateEntry(
+                    RequestPropertyRedaction.Marker,
+                    RequestPropertyRedaction.Marker,
+                    PropertyResolutionValueType.String,
+                    PropertyResolutionSource.BuiltInScopeOption,
+                    envName,
+                    true,
+                    true,
+                    false,
+                    isArray);
+                return;
+            }
+
+            var strRepr = valObj is string s ? s : JsonSerializer.Serialize(valObj);
+            entries[key] = new CandidateEntry(
+                strRepr,
+                valObj,
+                valType,
+                PropertyResolutionSource.BuiltInScopeOption,
+                envName,
+                existingIsSecure,
+                false,
+                false,
+                isArray);
         }
 
         private EvaluatedResult EvaluateProperty(
@@ -1023,6 +1038,28 @@ namespace Dorc.Core.VariableResolution
 
             if (anyChildMissing)
             {
+                if (rawString.StartsWith(ExpressionMarker, StringComparison.Ordinal) &&
+                    childSpecialDiagnostic is null or PropertyResolutionDiagnostic.MissingInScope)
+                {
+                    // Runtime preserves the original string on a missing dependency and still passes it to fn: evaluation.
+                    var missingEval = EvaluateCandidateValue(
+                        propertyName,
+                        rawString,
+                        rawString,
+                        PropertyResolutionValueType.String,
+                        anyChildSecure,
+                        entry,
+                        snapshot,
+                        localChain);
+                    if (missingEval.Diagnostic is PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault)
+                    {
+                        return missingEval with
+                        {
+                            Diagnostic = PropertyResolutionDiagnostic.MissingInScope
+                        };
+                    }
+                }
+
                 localChain.Add($"${propertyName}$ ({entry.Source}) -> {FormatPreviewSnippet(rawString)} (unresolved dependency)");
                 return new EvaluatedResult(
                     entry.Source,
@@ -1251,7 +1288,8 @@ namespace Dorc.Core.VariableResolution
                     isSecure,
                     false,
                     exprDiag,
-                    candidateString);
+                    // At runtime a compile error returns null from GetPropertyValue so parent interpolations keep their literal token.
+                    exprDiag == PropertyResolutionDiagnostic.ExpressionCompileError ? null : candidateString);
             }
 
             var diagnostic = entry.IsFromFallbackDefault

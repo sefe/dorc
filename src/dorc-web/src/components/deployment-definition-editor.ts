@@ -1797,7 +1797,12 @@ export class DeploymentDefinitionEditor extends LitElement {
 
   private setGenericArgument(
     baseScriptPath: string,
-    currentArgs: Array<{ key: string; value: string }>,
+    currentArgs: Array<{
+      key: string;
+      value: string;
+      extraEntries?: Record<string, unknown>;
+      rawEntry?: unknown;
+    }>,
     paramName: string,
     paramValue: string,
     isJsonPath: boolean
@@ -1807,7 +1812,13 @@ export class DeploymentDefinitionEditor extends LitElement {
       item => item.key.toLowerCase() === paramName.toLowerCase()
     );
     if (existingIndex >= 0) {
-      updated[existingIndex] = { key: paramName, value: paramValue };
+      updated[existingIndex] = {
+        key: paramName,
+        value: paramValue,
+        ...(updated[existingIndex].extraEntries
+          ? { extraEntries: updated[existingIndex].extraEntries }
+          : {})
+      };
     } else if (paramValue.trim().length > 0) {
       updated.push({ key: paramName, value: paramValue });
     }
@@ -2469,9 +2480,14 @@ export class DeploymentDefinitionEditor extends LitElement {
                                 arg.key !== originalKey
                               ) {
                                 const nextArgs = [...parsed.arguments];
+                                const existingExtra =
+                                  parsed.arguments[rawIndex]?.extraEntries;
                                 nextArgs[rawIndex] = {
                                   key: originalKey,
-                                  value: arg.value
+                                  value: arg.value,
+                                  ...(existingExtra
+                                    ? { extraEntries: existingExtra }
+                                    : {})
                                 };
                                 this.change({
                                   ScriptPath: serializeScriptPathValue(
@@ -2544,9 +2560,14 @@ export class DeploymentDefinitionEditor extends LitElement {
                                 this.renameErrorByRowId = nextErrors;
                                 if (!originalTaken && arg.key !== originalKey) {
                                   const nextArgs = [...parsed.arguments];
+                                  const existingExtra =
+                                    parsed.arguments[rawIndex]?.extraEntries;
                                   nextArgs[rawIndex] = {
                                     key: originalKey,
-                                    value: arg.value
+                                    value: arg.value,
+                                    ...(existingExtra
+                                      ? { extraEntries: existingExtra }
+                                      : {})
                                   };
                                   this.change({
                                     ScriptPath: serializeScriptPathValue(
@@ -2596,9 +2617,14 @@ export class DeploymentDefinitionEditor extends LitElement {
                                 );
                             }
                             const nextArgs = [...parsed.arguments];
+                            const existingExtra =
+                              parsed.arguments[rawIndex]?.extraEntries;
                             nextArgs[rawIndex] = {
                               key: newKey,
-                              value: arg.value
+                              value: arg.value,
+                              ...(existingExtra
+                                ? { extraEntries: existingExtra }
+                                : {})
                             };
                             this.change({
                               ScriptPath: serializeScriptPathValue(
@@ -2624,9 +2650,14 @@ export class DeploymentDefinitionEditor extends LitElement {
                               return;
                             }
                             const nextArgs = [...parsed.arguments];
+                            const existingExtra =
+                              parsed.arguments[rawIndex]?.extraEntries;
                             nextArgs[rawIndex] = {
                               key: arg.key,
-                              value: newVal
+                              value: newVal,
+                              ...(existingExtra
+                                ? { extraEntries: existingExtra }
+                                : {})
                             };
                             this.change({
                               ScriptPath: serializeScriptPathValue(

@@ -745,5 +745,117 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(PropertyResolutionSource.Unresolved, traceB[0].Source);
             Assert.AreEqual(PropertyResolutionSource.Unresolved, traceAnon[0].Source);
         }
+
+        [TestMethod]
+        public void Round5ConvergenceHardening_CacheCaseSensitivity_MetadataOverlays_FnParity_AndOverloadDispatch()
+        {
+            // 1. PreviewSnapshotCache compares principal keys with Ordinal (case-sensitive subjects)
+            var cache = new PreviewSnapshotCache();
+            var upperSub = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "AbC") }, "Test"));
+            var lowerSub = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "abc") }, "Test"));
+            var keyUpper = PreviewSnapshotCache.BuildGlobalPrincipalCacheKey(upperSub, isAdmin: false)!;
+            var keyLower = PreviewSnapshotCache.BuildGlobalPrincipalCacheKey(lowerSub, isAdmin: false)!;
+            cache.Set(keyUpper, "upper-val", TimeSpan.FromMinutes(1));
+            Assert.IsFalse(cache.TryGet<string>(keyLower, out _));
+            Assert.IsTrue(cache.TryGet<string>(keyUpper, out var hit) && hit == "upper-val");
+
+            // 2. SafeExpressionPreviewEvaluator: Join slice/generic overloads defer; Math.Min/Max preserve CLR tie semantics
+            var evaluator = new SafeExpressionPreviewEvaluator();
+            Assert.AreEqual(
+                ExpressionPreviewStatus.Deferred,
+                evaluator.Evaluate("fn:string.Join(\",\", (string[]?)null, 0, 1)").Status);
+            Assert.AreEqual(
+                ExpressionPreviewStatus.Deferred,
+                evaluator.Evaluate("fn:string.Join<char>(\"-\", \"abc\")").Status);
+            var decMin = evaluator.Evaluate("fn:System.Math.Min(1.00m, 1.0m).ToString()");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, decMin.Status);
+            Assert.AreEqual("1.0", decMin.Value);
+            var dblMax = evaluator.Evaluate("fn:System.Math.Max(-0.0, 0.0).ToString()");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, dblMax.Status);
+            Assert.AreEqual("0", dblMax.Value);
+
+            // 3. PropertyResolutionTracer:
+            //    - ConfigValue overlay over Secure DB property stays redacted even for admin
+            //    - Built-in overlay over IsArray DB property wraps scalar into string[]
+            //    - Child compile error keeps parent literal token instead of interpolating broken source
+            //    - Missing token inside fn: still evaluates the fn: expression while keeping MissingInScope diagnostic
+            var propsSource = Substitute.For<IPropertyValuesPersistentSource>();
+            propsSource.GetGlobalProperties().Returns(Array.Empty<PropertyValueDto>());
+            propsSource.GetEnvironmentProperties("R5-ENV", null).Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "SecretCfg", Secure = true, IsArray = false },
+                    PropertyValueFilter = "R5-ENV",
+                    Value = "enc"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "EnvironmentName", Secure = false, IsArray = true },
+                    PropertyValueFilter = "R5-ENV",
+                    Value = "[\"fallback\"]"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "Broken", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R5-ENV",
+                    Value = "fn:1 +"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "ParentOfBroken", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R5-ENV",
+                    Value = "prefix-$Broken$"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "MissingInFn", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R5-ENV",
+                    Value = "fn:\"$DoesNotExist$\""
+                }
+            });
+
+            var configSource = Substitute.For<IConfigValuesPersistentSource>();
+            configSource.GetAllConfigValues(false).Returns(new[]
+            {
+                new ConfigValueApiModel { Key = "SecretCfg", Value = "fn:1+1", Secure = false, IsForProd = null }
+            });
+
+            var roleChecker = Substitute.For<Dorc.PersistentData.IRolePrivilegesChecker>();
+            var adminUser = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("oid", "r5-admin") }, "Test"));
+            roleChecker.IsAdmin(adminUser).Returns(true);
+
+            var scopeResolver = Substitute.For<IVariableScopeOptionsResolver>();
+            var tracer = new PropertyResolutionTracer(
+                propsSource, scopeResolver, configSource, null, null, roleChecker, new PreviewSnapshotCache());
+
+            var traces = tracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    EnvironmentName = "R5-ENV",
+                    PropertyNames = new List<string>
+                    {
+                        "SecretCfg",
+                        "EnvironmentName",
+                        "ParentOfBroken",
+                        "MissingInFn"
+                    }
+                },
+                new EnvironmentApiModel { EnvironmentName = "R5-ENV", EnvironmentIsProd = false },
+                adminUser).ToDictionary(t => t.PropertyName, StringComparer.OrdinalIgnoreCase);
+
+            Assert.IsTrue(traces["SecretCfg"].IsSecure);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Redacted, traces["SecretCfg"].Diagnostic);
+            Assert.AreEqual($"\"{RequestPropertyRedaction.Marker}\"", traces["SecretCfg"].ResolvedValueJson);
+
+            Assert.AreEqual(PropertyResolutionValueType.StringArray, traces["EnvironmentName"].ValueType);
+            Assert.AreEqual("[\"R5-ENV\"]", traces["EnvironmentName"].ResolvedValueJson);
+
+            Assert.AreEqual("\"prefix-$Broken$\"", traces["ParentOfBroken"].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionCompileError, traces["ParentOfBroken"].Diagnostic);
+
+            Assert.AreEqual("\"$DoesNotExist$\"", traces["MissingInFn"].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, traces["MissingInFn"].Diagnostic);
+        }
     }
 }

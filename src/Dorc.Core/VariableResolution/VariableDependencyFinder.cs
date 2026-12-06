@@ -96,12 +96,10 @@ namespace Dorc.Core.VariableResolution
                 if (environmentsByName == null)
                 {
                     environmentsByName = new Dictionary<string, EnvironmentApiModel>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var env in _environmentsPersistentSource!.GetEnvironments(user) ?? Enumerable.Empty<EnvironmentApiModel>())
+                    foreach (var env in (_environmentsPersistentSource!.GetEnvironments(user) ?? Enumerable.Empty<EnvironmentApiModel>())
+                                 .Where(env => !string.IsNullOrWhiteSpace(env.EnvironmentName)))
                     {
-                        if (!string.IsNullOrWhiteSpace(env.EnvironmentName))
-                        {
-                            environmentsByName[env.EnvironmentName.Trim()] = env;
-                        }
+                        environmentsByName[env.EnvironmentName.Trim()] = env;
                     }
                 }
 
