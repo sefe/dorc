@@ -1,3 +1,7 @@
+import {
+  PropertyResolutionDiagnostic,
+  PropertyResolutionSource
+} from '../../../src/apis/dorc-api';
 import { expect, fixture, html, settle } from '../../_helpers';
 import {
   collectDeployReferencedVariables,
@@ -81,16 +85,16 @@ describe('DeployEnv responsive layout', () => {
         'ServerNames_Web',
         {
           PropertyName: 'ServerNames_Web',
-          Source: 'Unresolved',
-          Diagnostic: 'MissingInScope'
+          Source: PropertyResolutionSource.Unresolved,
+          Diagnostic: PropertyResolutionDiagnostic.MissingInScope
         }
       ],
       [
         'AppPort',
         {
           PropertyName: 'AppPort',
-          Source: 'GlobalDefault',
-          Diagnostic: 'FallbackToDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
+          Diagnostic: PropertyResolutionDiagnostic.FallbackToDefault,
           ResolvedValueJson: '"8080"'
         }
       ]
@@ -141,8 +145,8 @@ describe('DeployEnv responsive layout', () => {
       // Now update trace so all variables resolve cleanly
       tracesMap.set('ServerNames_Web', {
         PropertyName: 'ServerNames_Web',
-        Source: 'BuiltInScopeOption',
-        Diagnostic: 'Ok',
+        Source: PropertyResolutionSource.BuiltInScopeOption,
+        Diagnostic: PropertyResolutionDiagnostic.Ok,
         ResolvedValueJson: '["web01.dev"]'
       });
       await el.refreshPreflightResolution();
@@ -195,24 +199,24 @@ describe('DeployEnv responsive layout', () => {
             'CyclicVar',
             {
               PropertyName: 'CyclicVar',
-              Source: 'EnvironmentScope',
-              Diagnostic: 'CircularReference'
+              Source: PropertyResolutionSource.EnvironmentScope,
+              Diagnostic: PropertyResolutionDiagnostic.CircularReference
             }
           ],
           [
             'ScopeErrVar',
             {
               PropertyName: 'ScopeErrVar',
-              Source: 'Unresolved',
-              Diagnostic: 'ScopeResolutionError'
+              Source: PropertyResolutionSource.Unresolved,
+              Diagnostic: PropertyResolutionDiagnostic.ScopeResolutionError
             }
           ],
           [
             'DeferredVar',
             {
               PropertyName: 'DeferredVar',
-              Source: 'EnvironmentScope',
-              Diagnostic: 'ExpressionDeferred'
+              Source: PropertyResolutionSource.EnvironmentScope,
+              Diagnostic: PropertyResolutionDiagnostic.ExpressionDeferred
             }
           ]
         ])

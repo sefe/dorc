@@ -50,11 +50,11 @@ export interface ApiPropertyValuesResolvePreviewPostRequest {
     propertyResolutionPreviewRequestApiModel?: PropertyResolutionPreviewRequestApiModel;
 }
 
-export interface ApiPropertyValuesScopeOptionsGetRequest {
+export interface ApiPropertyValuesScopeOptionDescriptorsGetRequest {
     propertyValueScope?: string;
 }
 
-export interface ApiPropertyValuesScopeOptionDescriptorsGetRequest {
+export interface ApiPropertyValuesScopeOptionsGetRequest {
     propertyValueScope?: string;
 }
 
@@ -87,11 +87,11 @@ export interface PropertyValuesResolvePreviewPostRequest {
     propertyResolutionPreviewRequestApiModel?: PropertyResolutionPreviewRequestApiModel;
 }
 
-export interface PropertyValuesScopeOptionsGetRequest {
+export interface PropertyValuesScopeOptionDescriptorsGetRequest {
     propertyValueScope?: string;
 }
 
-export interface PropertyValuesScopeOptionDescriptorsGetRequest {
+export interface PropertyValuesScopeOptionsGetRequest {
     propertyValueScope?: string;
 }
 
@@ -263,6 +263,34 @@ export class PropertyValuesApi extends BaseAPI {
 
     /**
      */
+    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest): Observable<Array<ScopeOptionDescriptorApiModel>>
+    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<ScopeOptionDescriptorApiModel>>>
+    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<Array<ScopeOptionDescriptorApiModel> | AjaxResponse<Array<ScopeOptionDescriptorApiModel>>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (propertyValueScope != null) { query['propertyValueScope'] = propertyValueScope; }
+
+        return this.request<Array<ScopeOptionDescriptorApiModel>>({
+            url: '/api/PropertyValues/ScopeOptionDescriptors',
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
     apiPropertyValuesScopeOptionsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionsGetRequest): Observable<Array<PropertyValueScopeOptionApiModel>>
     apiPropertyValuesScopeOptionsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<PropertyValueScopeOptionApiModel>>>
     apiPropertyValuesScopeOptionsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<Array<PropertyValueScopeOptionApiModel> | AjaxResponse<Array<PropertyValueScopeOptionApiModel>>> {
@@ -283,34 +311,6 @@ export class PropertyValuesApi extends BaseAPI {
 
         return this.request<Array<PropertyValueScopeOptionApiModel>>({
             url: '/api/PropertyValues/ScopeOptions',
-            method: 'GET',
-            headers,
-            query,
-        }, opts?.responseOpts);
-    };
-
-    /**
-     */
-    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }?: ApiPropertyValuesScopeOptionDescriptorsGetRequest): Observable<Array<ScopeOptionDescriptorApiModel>>
-    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<ScopeOptionDescriptorApiModel>>>
-    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest = {}, opts?: OperationOpts): Observable<Array<ScopeOptionDescriptorApiModel> | AjaxResponse<Array<ScopeOptionDescriptorApiModel>>> {
-
-        const headers: HttpHeaders = {
-            // oauth required
-            ...(this.configuration.accessToken != null
-                ? { Authorization: typeof this.configuration.accessToken === 'function'
-                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
-                    : this.configuration.accessToken }
-                : undefined
-            ),
-        };
-
-        const query: HttpQuery = {};
-
-        if (propertyValueScope != null) { query['propertyValueScope'] = propertyValueScope; }
-
-        return this.request<Array<ScopeOptionDescriptorApiModel>>({
-            url: '/api/PropertyValues/ScopeOptionDescriptors',
             method: 'GET',
             headers,
             query,
@@ -504,6 +504,34 @@ export class PropertyValuesApi extends BaseAPI {
 
     /**
      */
+    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest): Observable<Array<ScopeOptionDescriptorApiModel>>
+    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<ScopeOptionDescriptorApiModel>>>
+    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<Array<ScopeOptionDescriptorApiModel> | AjaxResponse<Array<ScopeOptionDescriptorApiModel>>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (propertyValueScope != null) { query['propertyValueScope'] = propertyValueScope; }
+
+        return this.request<Array<ScopeOptionDescriptorApiModel>>({
+            url: '/PropertyValues/ScopeOptionDescriptors',
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
     propertyValuesScopeOptionsGet({ propertyValueScope }: PropertyValuesScopeOptionsGetRequest): Observable<Array<PropertyValueScopeOptionApiModel>>
     propertyValuesScopeOptionsGet({ propertyValueScope }: PropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<PropertyValueScopeOptionApiModel>>>
     propertyValuesScopeOptionsGet({ propertyValueScope }: PropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<Array<PropertyValueScopeOptionApiModel> | AjaxResponse<Array<PropertyValueScopeOptionApiModel>>> {
@@ -524,34 +552,6 @@ export class PropertyValuesApi extends BaseAPI {
 
         return this.request<Array<PropertyValueScopeOptionApiModel>>({
             url: '/PropertyValues/ScopeOptions',
-            method: 'GET',
-            headers,
-            query,
-        }, opts?.responseOpts);
-    };
-
-    /**
-     */
-    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }?: PropertyValuesScopeOptionDescriptorsGetRequest): Observable<Array<ScopeOptionDescriptorApiModel>>
-    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<ScopeOptionDescriptorApiModel>>>
-    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest = {}, opts?: OperationOpts): Observable<Array<ScopeOptionDescriptorApiModel> | AjaxResponse<Array<ScopeOptionDescriptorApiModel>>> {
-
-        const headers: HttpHeaders = {
-            // oauth required
-            ...(this.configuration.accessToken != null
-                ? { Authorization: typeof this.configuration.accessToken === 'function'
-                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
-                    : this.configuration.accessToken }
-                : undefined
-            ),
-        };
-
-        const query: HttpQuery = {};
-
-        if (propertyValueScope != null) { query['propertyValueScope'] = propertyValueScope; }
-
-        return this.request<Array<ScopeOptionDescriptorApiModel>>({
-            url: '/PropertyValues/ScopeOptionDescriptors',
             method: 'GET',
             headers,
             query,

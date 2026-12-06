@@ -120,10 +120,10 @@ namespace Dorc.Core.Tests
             });
             var collisionDescriptors = resolver.GetGlobalScopeOptionDescriptors(user)
                 .ToDictionary(d => d.TokenName, StringComparer.OrdinalIgnoreCase);
-            Assert.IsTrue(collisionDescriptors.ContainsKey("ServerNames_A_B"));
-            Assert.IsTrue(collisionDescriptors["ServerNames_A_B"].HasCollision);
-            Assert.IsTrue(collisionDescriptors.ContainsKey("ServerNames_SafeTag"));
-            Assert.IsFalse(collisionDescriptors["ServerNames_SafeTag"].HasCollision);
+            Assert.IsTrue(collisionDescriptors.TryGetValue("ServerNames_A_B", out var collidingDescriptor));
+            Assert.IsTrue(collidingDescriptor.HasCollision);
+            Assert.IsTrue(collisionDescriptors.TryGetValue("ServerNames_SafeTag", out var safeTagDescriptor));
+            Assert.IsFalse(safeTagDescriptor.HasCollision);
         }
     }
 }

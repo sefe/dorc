@@ -49,6 +49,30 @@ namespace Dorc.Core.VariableResolution
         }
 
         /// <summary>
+        /// Returns true if <paramref name="candidate"/> is allowed inside a parsed <c>$...$</c> token.
+        /// Accepts canonical names (<see cref="IsValidTokenName"/>) as well as legacy single-line
+        /// space-separated variable names (e.g. <c>$valid property name$</c>) without leading or
+        /// trailing spaces, while still rejecting newlines, tabs, slashes, and control characters.
+        /// </summary>
+        public static bool IsValidParsableTokenName(string? candidate)
+        {
+            if (string.IsNullOrEmpty(candidate) || candidate[0] == ' ' || candidate[^1] == ' ')
+            {
+                return false;
+            }
+
+            foreach (var c in candidate)
+            {
+                if (c != ' ' && !IsValidTokenNameCharacter(c))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Validates a user-defined variable name for creation.
         /// </summary>
         public static bool TryValidateVariableName(string? name, out string error)

@@ -11,18 +11,9 @@
  * Do not edit the class manually.
  */
 
-/**
- * @export
- * @enum {string}
- */
-export enum ScopeOptionDescriptorKind {
-    BuiltIn = 'BuiltIn',
-    ComponentTag = 'ComponentTag',
-    RuntimeOnly = 'RuntimeOnly',
-    Placeholder = 'Placeholder',
-    EnvironmentValue = 'EnvironmentValue',
-    Collision = 'Collision'
-}
+import type {
+    ScopeOptionDescriptorKind,
+} from './';
 
 /**
  * @export
@@ -70,3 +61,5 @@ export interface ScopeOptionDescriptorApiModel {
      */
     CollisionDiagnostic?: string | null;
 }
+
+

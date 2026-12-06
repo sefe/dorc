@@ -26,11 +26,6 @@ export interface PropertyResolutionPreviewRequestApiModel {
      */
     EnvironmentName?: string | null;
     /**
-     * @type {string}
-     * @memberof PropertyResolutionPreviewRequestApiModel
-     */
-    ProjectName?: string | null;
-    /**
      * @type {Array<string>}
      * @memberof PropertyResolutionPreviewRequestApiModel
      */

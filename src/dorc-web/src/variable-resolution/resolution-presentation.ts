@@ -1,7 +1,9 @@
-import type {
-  PropertyApiModel,
-  PropertyResolutionTraceApiModel,
-  PropertyValueScopeOptionApiModel
+import {
+  PropertyResolutionDiagnostic,
+  PropertyResolutionSource,
+  type PropertyApiModel,
+  type PropertyResolutionTraceApiModel,
+  type PropertyValueScopeOptionApiModel
 } from '../apis/dorc-api';
 import {
   isValidVariableTokenName,
@@ -376,8 +378,7 @@ export function presentTrace(
 
   if (
     trace.IsSecure ||
-    trace.Diagnostic === 'Masked' ||
-    trace.Diagnostic === 'Redacted'
+    trace.Diagnostic === PropertyResolutionDiagnostic.Redacted
   ) {
     return {
       severity: 'masked',
@@ -917,9 +918,9 @@ export function synthesizeScopePreviewTraces(
   for (const rt of RUNTIME_DOLLAR_TOKENS) {
     merged.set(rt.name, {
       PropertyName: rt.name,
-      Source: 'RuntimeOnly',
+      Source: PropertyResolutionSource.RuntimeOnly,
       ScopeName: scopeName,
-      Diagnostic: 'RuntimeOnly'
+      Diagnostic: PropertyResolutionDiagnostic.RuntimeOnly
     });
   }
 
@@ -928,10 +929,10 @@ export function synthesizeScopePreviewTraces(
     if (!name || !prop.Secure) continue;
     merged.set(name, {
       PropertyName: name,
-      Source: 'EnvironmentScope',
+      Source: PropertyResolutionSource.EnvironmentScope,
       ScopeName: scopeName,
       IsSecure: true,
-      Diagnostic: 'Masked'
+      Diagnostic: PropertyResolutionDiagnostic.Redacted
     });
   }
 
@@ -944,10 +945,10 @@ export function synthesizeScopePreviewTraces(
     if (!propName || propName.includes(';')) continue;
     merged.set(propName, {
       PropertyName: propName,
-      Source: 'EnvironmentScope',
+      Source: PropertyResolutionSource.EnvironmentScope,
       ScopeName: scopeName,
       ResolvedValueJson: JSON.stringify(opt.SampleResolvedValue ?? ''),
-      Diagnostic: 'None'
+      Diagnostic: PropertyResolutionDiagnostic.Ok
     });
   }
 
@@ -1065,7 +1066,7 @@ export function segmentizeDollarValueWithTraces(
 
     const presented = presentTrace(trace);
 
-    if (trace.IsSecure || trace.Diagnostic === 'Masked') {
+    if (trace.IsSecure || trace.Diagnostic === PropertyResolutionDiagnostic.Redacted) {
       const scopeProvenance = trace.ScopeName
         ? `Env (${trace.ScopeName})`
         : formatResolutionSource(trace);

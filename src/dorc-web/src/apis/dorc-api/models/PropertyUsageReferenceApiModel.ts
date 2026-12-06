@@ -40,11 +40,6 @@ export interface PropertyUsageReferenceApiModel {
      * @type {boolean}
      * @memberof PropertyUsageReferenceApiModel
      */
-    IsIncomplete?: boolean;
-    /**
-     * @type {boolean}
-     * @memberof PropertyUsageReferenceApiModel
-     */
     IsSecure?: boolean;
     /**
      * @type {boolean}

@@ -10,7 +10,10 @@ import {
 import { customElement, property, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
-import type { PropertyResolutionTraceApiModel } from '../apis/dorc-api';
+import {
+  PropertyResolutionDiagnostic,
+  type PropertyResolutionTraceApiModel
+} from '../apis/dorc-api';
 import { appConfig } from '../app-config';
 import {
   computeResolutionContextKey,
@@ -148,7 +151,7 @@ export function evaluateStringWithTraces(
         resolvedDisplayString: raw
       };
     }
-    if (trace.IsSecure || trace.Diagnostic === 'Masked') {
+    if (trace.IsSecure || trace.Diagnostic === PropertyResolutionDiagnostic.Redacted) {
       continue;
     }
     if (
@@ -172,7 +175,7 @@ export function evaluateStringWithTraces(
 
   if (tokens.length === 1 && tokens[0].kind === 'variable') {
     const singleTrace = lookupTrace(traces, tokens[0].variableName)!;
-    if (singleTrace.IsSecure || singleTrace.Diagnostic === 'Masked') {
+    if (singleTrace.IsSecure || singleTrace.Diagnostic === PropertyResolutionDiagnostic.Redacted) {
       return {
         status: 'resolved',
         resolvedValue: '•••••••• (Secure)',
@@ -193,7 +196,7 @@ export function evaluateStringWithTraces(
   for (const token of tokens) {
     if (token.kind === 'variable') {
       const trace = lookupTrace(traces, token.variableName)!;
-      if (trace.IsSecure || trace.Diagnostic === 'Masked') {
+      if (trace.IsSecure || trace.Diagnostic === PropertyResolutionDiagnostic.Redacted) {
         out += '•••••••• (Secure)';
         continue;
       }
@@ -450,7 +453,7 @@ export function getTokenBadgeAppearance(
     return { cssClass: 'token-error', badgeLabel: 'Scope Options Error' };
   }
 
-  if (trace.IsSecure || trace.Diagnostic === 'Masked') {
+  if (trace.IsSecure || trace.Diagnostic === PropertyResolutionDiagnostic.Redacted) {
     return {
       cssClass: 'token-secure',
       badgeLabel: `Secret (${getBadgeFallback(trace.ScopeName, 'Redacted')})`
@@ -1536,7 +1539,7 @@ export class HegsJsonViewer extends LitElement {
       if (!trace) {
         continue;
       }
-      if (trace.IsSecure || trace.Diagnostic === 'Masked') {
+      if (trace.IsSecure || trace.Diagnostic === PropertyResolutionDiagnostic.Redacted) {
         secretCount++;
       }
       if (
@@ -1698,7 +1701,7 @@ export class HegsJsonViewer extends LitElement {
     )}${rawScope ? `&scope=${encodeURIComponent(rawScope)}` : ''}`;
 
     const isMaskedOrSecure = Boolean(
-      trace?.IsSecure || trace?.Diagnostic === 'Masked'
+      trace?.IsSecure || trace?.Diagnostic === PropertyResolutionDiagnostic.Redacted
     );
     const rawDisplay = isMaskedOrSecure
       ? presented.effectiveDisplayValue

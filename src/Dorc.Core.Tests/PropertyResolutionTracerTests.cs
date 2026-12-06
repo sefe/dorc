@@ -1056,8 +1056,14 @@ namespace Dorc.Core.Tests
             Assert.HasCount(1, tokens3);
             Assert.AreEqual(@"\\srv\ADMIN$\System32\IPC$", ((StaticToken)tokens3[0]).Value);
 
-            // Strict identifier grammar rejects spaces, slashes, and newlines inside $...$
-            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse(@"https://$Web Tier$:8443").ToList());
+            // Legacy single-line space-separated variable tokens remain parsable for backwards compatibility
+            var legacySpaceTokens = parser.Parse(@"https://$Web Tier$:8443").ToList();
+            Assert.HasCount(3, legacySpaceTokens);
+            Assert.IsInstanceOfType<PropertyToken>(legacySpaceTokens[1]);
+            Assert.AreEqual("Web Tier", ((PropertyToken)legacySpaceTokens[1]).Value);
+
+            // Slashes, leading/trailing spaces, and newlines inside $...$ are rejected
+            Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse(@"https://$ Leading$:8443").ToList());
             Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse(@"https://host/$Service/Url$").ToList());
             Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\r\n$").ToList());
             Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse("$Unclosed\n$").ToList());

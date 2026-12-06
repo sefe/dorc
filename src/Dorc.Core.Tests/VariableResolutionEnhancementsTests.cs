@@ -121,15 +121,15 @@ namespace Dorc.Core.Tests
             Assert.IsFalse(cache.TryGet<int>("env:DEV|props", out _));
             Assert.IsFalse(cache.TryGet<string>("env:DEV|props", out _));
 
-            // Invalidate specific environment removes that env and global entries, leaving other envs intact
+            // InvalidateEnvironment conservatively clears all snapshots (including descendant environments)
             cache.Set("env:DEV|props", "dev-val", TimeSpan.FromMinutes(1));
             cache.InvalidateEnvironment("DEV");
             Assert.IsFalse(cache.TryGet<string>("env:DEV|props", out _));
             Assert.IsFalse(cache.TryGet<string>("global:props", out _));
-            Assert.IsTrue(cache.TryGet<string>("env:QA", out var qaVal));
-            Assert.AreEqual("qa-val", qaVal);
+            Assert.IsFalse(cache.TryGet<string>("env:QA", out _));
 
             // InvalidateEnvironment with null/whitespace clears all
+            cache.Set("env:QA", "qa-val", TimeSpan.FromMinutes(1));
             cache.InvalidateEnvironment("   ");
             Assert.IsFalse(cache.TryGet<string>("env:QA", out _));
 
@@ -137,6 +137,15 @@ namespace Dorc.Core.Tests
             cache.Set("short", "v", TimeSpan.FromMilliseconds(1));
             Thread.Sleep(15);
             Assert.IsFalse(cache.TryGet<string>("short", out _));
+
+            // Bounded capacity evicts oldest/expired entries
+            var bounded = new PreviewSnapshotCache(maxEntries: 2);
+            bounded.Set("k1", "v1", TimeSpan.FromSeconds(10));
+            bounded.Set("k2", "v2", TimeSpan.FromSeconds(20));
+            bounded.Set("k3", "v3", TimeSpan.FromSeconds(30));
+            Assert.IsFalse(bounded.TryGet<string>("k1", out _));
+            Assert.IsTrue(bounded.TryGet<string>("k2", out _));
+            Assert.IsTrue(bounded.TryGet<string>("k3", out _));
         }
 
         [TestMethod]
@@ -166,17 +175,19 @@ namespace Dorc.Core.Tests
                 new PropertyValueDto { Id = 4, Property = new PropertyApiModel { Name = "Escaped", Secure = false }, Value = "$$DbHost$$" },
                 new PropertyValueDto { Id = 5, Property = new PropertyApiModel { Name = "ConnStr", Secure = false }, PropertyValueFilter = null!, Value = "Server=$DbHost$" },
                 new PropertyValueDto { Id = 6, Property = new PropertyApiModel { Name = "LongUrl", Secure = false }, PropertyValueFilter = "QA-01", Value = $"{longPrefix}://$DBHOST$/api" },
-                new PropertyValueDto { Id = 7, Property = new PropertyApiModel { Name = "FallbackMatch", Secure = false }, PropertyValueFilter = "QA-01", Value = "Cost=$50;Host=$DbHost$" }
+                new PropertyValueDto { Id = 7, Property = new PropertyApiModel { Name = "FallbackMatch", Secure = false }, PropertyValueFilter = "QA-01", Value = "Cost=$50;Host=$DbHost$" },
+                new PropertyValueDto { Id = 8, Property = new PropertyApiModel { Name = "AdjacentFallback", Secure = false }, PropertyValueFilter = "QA-01", Value = "Cost=$50;Host=$DbHost$$Port$" }
             });
-            valuesSource.GetNonSecurePropertyValuesAfterId(7, 500, "DbHost").Returns(Array.Empty<PropertyValueDto>());
+            valuesSource.GetNonSecurePropertyValuesAfterId(8, 500, "DbHost").Returns(Array.Empty<PropertyValueDto>());
 
             var found = finder.FindDependents("  DbHost ", user);
             Assert.IsTrue(found.PropertyExists);
             Assert.IsTrue(found.Response.IsComplete);
-            Assert.AreEqual(3, found.Response.Items.Count);
+            Assert.AreEqual(4, found.Response.Items.Count);
             Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "ConnStr" && i.Scope == "Default"));
             Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "LongUrl" && i.RawValueSnippet.Length == 120 && i.RawValueSnippet.EndsWith("...")));
-            Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "FallbackMatch"));
+            Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "FallbackMatch" && i.IsUnparseable));
+            Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "AdjacentFallback" && i.IsUnparseable));
 
             // Exception mid-scan sets IsComplete = false
             valuesSource.GetNonSecurePropertyValuesAfterId(0, 500, "DbHost").Returns(_ => throw new InvalidOperationException("DB timeout"));

@@ -417,9 +417,7 @@ export class VariableValueControls extends LitElement {
     const validReferences = references
       ? references.filter(ref => Boolean(ref.PropertyName?.trim()))
       : [];
-    const isIncomplete =
-      !this._whereUsedIsComplete ||
-      Boolean(references && references.some(ref => Boolean(ref.IsIncomplete)));
+    const isIncomplete = !this._whereUsedIsComplete;
     const hasDependents = validReferences.length > 0;
     const incompleteSuffix = isIncomplete
       ? ' (partial: scan limit or unreadable rows)'
@@ -507,7 +505,7 @@ export class VariableValueControls extends LitElement {
             ? payload.Items
             : [];
         const isComplete = Array.isArray(payload)
-          ? !references.some(ref => Boolean(ref.IsIncomplete))
+          ? true
           : payload?.IsComplete !== false;
         this._whereUsedReferences = references;
         this._whereUsedIsComplete = isComplete;
@@ -517,8 +515,7 @@ export class VariableValueControls extends LitElement {
         const validReferences = references.filter(ref =>
           Boolean(ref.PropertyName?.trim())
         );
-        const isIncomplete =
-          !isComplete || references.some(ref => Boolean(ref.IsIncomplete));
+        const isIncomplete = !isComplete;
         const incompleteSuffix = isIncomplete
           ? ' (partial: scan limit or unreadable rows)'
           : '';
@@ -780,7 +777,19 @@ export class VariableValueControls extends LitElement {
       return;
     }
     const dtoToSave: PropertyValueDto = { ...this.value };
-    if (dtoToSave.Property?.Secure && (!dtoToSave.Value || dtoToSave.Value.length === 0)) {
+    const isClearingSecure = dtoToSave.Property?.Secure
+      ? dtoToSave.Property.IsArray
+        ? (() => {
+            if (!dtoToSave.Value || dtoToSave.Value.trim().length === 0) {
+              return true;
+            }
+            const items = VariableValueControls.parseArrayItems(dtoToSave.Value);
+            return items.length === 0 || items.every(item => item.length === 0);
+          })()
+        : !dtoToSave.Value || dtoToSave.Value.length === 0
+      : false;
+
+    if (isClearingSecure) {
       const confirmed = await confirmPrompt(
         `Clear the secret value for variable "${dtoToSave.Property?.Name ?? ''}"? This will overwrite the stored secret with an empty value.`
       );

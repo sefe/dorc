@@ -12,21 +12,7 @@
  */
 
 /**
- * @export
- * @enum {string}
- */
-export enum PropertyResolutionSource {
-    Unresolved = 'Unresolved',
-    RequestOverride = 'RequestOverride',
-    EnvironmentScope = 'EnvironmentScope',
-    AncestorEnvironmentScope = 'AncestorEnvironmentScope',
-    GlobalDefault = 'GlobalDefault',
-    ConfigValue = 'ConfigValue',
-    BuiltInScopeOption = 'BuiltInScopeOption',
-    RuntimeOnly = 'RuntimeOnly'
-}
-
-/**
+ * 
  * @export
  * @enum {string}
  */
@@ -48,21 +34,3 @@ export enum PropertyResolutionDiagnostic {
     Redacted = 'Redacted'
 }
 
-/**
- * @export
- * @enum {string}
- */
-export enum PropertyResolutionValueType {
-    String = 'String',
-    StringArray = 'StringArray',
-    Array = 'Array',
-    Int32 = 'Int32',
-    Int64 = 'Int64',
-    Double = 'Double',
-    Decimal = 'Decimal',
-    Number = 'Number',
-    Boolean = 'Boolean',
-    Char = 'Char',
-    Object = 'Object',
-    Null = 'Null'
-}

@@ -15,7 +15,7 @@ import type {
     PropertyResolutionDiagnostic,
     PropertyResolutionSource,
     PropertyResolutionValueType,
-} from './PropertyResolutionEnums';
+} from './';
 
 /**
  * @export
@@ -38,15 +38,15 @@ export interface PropertyResolutionTraceApiModel {
      */
     ResolvedValueJson?: string | null;
     /**
-     * @type {PropertyResolutionValueType | string}
+     * @type {PropertyResolutionValueType}
      * @memberof PropertyResolutionTraceApiModel
      */
-    ValueType?: PropertyResolutionValueType | string | null;
+    ValueType?: PropertyResolutionValueType;
     /**
-     * @type {PropertyResolutionSource | string}
+     * @type {PropertyResolutionSource}
      * @memberof PropertyResolutionTraceApiModel
      */
-    Source?: PropertyResolutionSource | string | null;
+    Source?: PropertyResolutionSource;
     /**
      * @type {string}
      * @memberof PropertyResolutionTraceApiModel
@@ -63,18 +63,20 @@ export interface PropertyResolutionTraceApiModel {
      */
     IsSecure?: boolean;
     /**
-     * @type {PropertyResolutionDiagnostic | string}
-     * @memberof PropertyResolutionTraceApiModel
-     */
-    Diagnostic?: PropertyResolutionDiagnostic | string | null;
-    /**
      * @type {boolean}
      * @memberof PropertyResolutionTraceApiModel
      */
     IsPlaceholder?: boolean;
+    /**
+     * @type {PropertyResolutionDiagnostic}
+     * @memberof PropertyResolutionTraceApiModel
+     */
+    Diagnostic?: PropertyResolutionDiagnostic;
     /**
      * @type {string}
      * @memberof PropertyResolutionTraceApiModel
      */
     ScopeResolutionError?: string | null;
 }
+
+

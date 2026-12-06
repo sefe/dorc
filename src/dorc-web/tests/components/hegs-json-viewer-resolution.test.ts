@@ -1,3 +1,8 @@
+import {
+  PropertyResolutionDiagnostic,
+  PropertyResolutionSource,
+  PropertyResolutionValueType
+} from '../../src/apis/dorc-api';
 import { vi } from 'vitest';
 import { of } from 'rxjs';
 import { expect, fixture, html, settle } from '../_helpers';
@@ -174,77 +179,77 @@ describe('variable-token-parser', () => {
     );
 
     expect(formatResolutionSource(undefined)).to.equal('Resolving…');
-    expect(formatResolutionSource({ Source: 'RequestOverride' })).to.equal(
+    expect(formatResolutionSource({ Source: PropertyResolutionSource.RequestOverride })).to.equal(
       'Request Override'
     );
     expect(
-      formatResolutionSource({ Source: 'EnvironmentScope', ScopeName: 'UT1' })
+      formatResolutionSource({ Source: PropertyResolutionSource.EnvironmentScope, ScopeName: 'UT1' })
     ).to.equal('Set on UT1');
-    expect(formatResolutionSource({ Source: 'EnvironmentScope' })).to.equal(
+    expect(formatResolutionSource({ Source: PropertyResolutionSource.EnvironmentScope })).to.equal(
       'Set on Current'
     );
     expect(
       formatResolutionSource({
-        Source: 'AncestorEnvironmentScope',
+        Source: PropertyResolutionSource.AncestorEnvironmentScope,
         ScopeName: 'ParentEnv'
       })
     ).to.equal('Inherited from ParentEnv');
     expect(
-      formatResolutionSource({ Source: 'AncestorEnvironmentScope' })
+      formatResolutionSource({ Source: PropertyResolutionSource.AncestorEnvironmentScope })
     ).to.equal('Inherited from Parent');
-    expect(formatResolutionSource({ Source: 'GlobalDefault' })).to.equal(
+    expect(formatResolutionSource({ Source: PropertyResolutionSource.GlobalDefault })).to.equal(
       'Default (Global)'
     );
     expect(
       formatResolutionSource({
-        Source: 'BuiltInScopeOption',
-        ValueType: 'Server'
+        Source: PropertyResolutionSource.BuiltInScopeOption,
+        ValueType: PropertyResolutionValueType.Array
       })
-    ).to.equal('Built-in (Server)');
-    expect(formatResolutionSource({ Source: 'BuiltInScopeOption' })).to.equal(
+    ).to.equal('Built-in (Array)');
+    expect(formatResolutionSource({ Source: PropertyResolutionSource.BuiltInScopeOption })).to.equal(
       'Built-in (Scope)'
     );
     expect(
-      formatResolutionSource({ Source: 'ConfigValue', ScopeName: 'Prod' })
+      formatResolutionSource({ Source: PropertyResolutionSource.ConfigValue, ScopeName: 'Prod' })
     ).to.equal('Config (Prod)');
-    expect(formatResolutionSource({ Source: 'ConfigValue' })).to.equal(
+    expect(formatResolutionSource({ Source: PropertyResolutionSource.ConfigValue })).to.equal(
       'Config (Fallback)'
     );
-    expect(formatResolutionSource({ Source: 'RuntimeOnly' })).to.equal(
+    expect(formatResolutionSource({ Source: PropertyResolutionSource.RuntimeOnly })).to.equal(
       'Deploy-Time Runtime'
     );
-    expect(formatResolutionSource({ Source: 'Unresolved' })).to.equal(
+    expect(formatResolutionSource({ Source: PropertyResolutionSource.Unresolved })).to.equal(
       'Not Set in Scope'
     );
 
     expect(presentTrace(undefined).severity).to.equal('pending');
     expect(presentTrace({ IsSecure: true }).severity).to.equal('masked');
-    expect(presentTrace({ Diagnostic: 'Masked' }).severity).to.equal('masked');
+    expect(presentTrace({ Diagnostic: PropertyResolutionDiagnostic.Redacted }).severity).to.equal('masked');
     expect(
       presentTrace({
-        Diagnostic: 'ExpressionDeferred',
+        Diagnostic: PropertyResolutionDiagnostic.ExpressionDeferred,
         RawValue: 'fn:1+1'
       }).diagnosticTitle
     ).to.equal('fn: Evaluated at Deploy Time');
     expect(
       presentTrace({
-        Diagnostic: 'ExpressionBlockedByOverride'
+        Diagnostic: PropertyResolutionDiagnostic.ExpressionBlockedByOverride
       }).diagnosticTitle
     ).to.equal('fn: Expression Blocked by Override');
     expect(
       presentTrace({
-        Diagnostic: 'CircularReference',
+        Diagnostic: PropertyResolutionDiagnostic.CircularReference,
         RawValue: '$A$'
       }).diagnosticTitle
     ).to.equal('Circular Reference');
     expect(
       presentTrace({
-        Diagnostic: 'CircularReference'
+        Diagnostic: PropertyResolutionDiagnostic.CircularReference
       }).effectiveDisplayValue
     ).to.equal('(circular reference)');
     expect(
       presentTrace({
-        Diagnostic: 'ScopeResolutionError'
+        Diagnostic: PropertyResolutionDiagnostic.ScopeResolutionError
       })
     ).to.deep.include({
       severity: 'unresolved',
@@ -253,8 +258,8 @@ describe('variable-token-parser', () => {
     });
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'ScopeResolutionError',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.ScopeResolutionError,
         ResolvedValueJson: '"partial-val"'
       })
     ).to.deep.include({
@@ -268,8 +273,8 @@ describe('variable-token-parser', () => {
           'ServerNames_Web',
           {
             PropertyName: 'ServerNames_Web',
-            Source: 'Unresolved',
-            Diagnostic: 'MissingInScope'
+            Source: PropertyResolutionSource.Unresolved,
+            Diagnostic: PropertyResolutionDiagnostic.MissingInScope
           }
         ]
       ]),
@@ -285,16 +290,16 @@ describe('variable-token-parser', () => {
     expect(synthMerged.get('ServerNames_Web')?.Source).to.equal(
       'EnvironmentScope'
     );
-    expect(presentTrace({ Source: 'RuntimeOnly' }).diagnosticTitle).to.equal(
+    expect(presentTrace({ Source: PropertyResolutionSource.RuntimeOnly }).diagnosticTitle).to.equal(
       'Populated at Deploy Time'
     );
-    expect(presentTrace({ Source: 'Unresolved' }).diagnosticTitle).to.equal(
+    expect(presentTrace({ Source: PropertyResolutionSource.Unresolved }).diagnosticTitle).to.equal(
       'Not Defined in Scope'
     );
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'UnclosedToken',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.UnclosedToken,
         RawValue: '\\\\$Server$\\E$\\Apps',
         ResolvedValueJson: '"\\\\\\\\$Server$\\\\E$\\\\Apps"'
       })
@@ -305,8 +310,8 @@ describe('variable-token-parser', () => {
     });
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'UnclosedToken',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.UnclosedToken,
         ResolvedValueJson: '"\\\\\\\\host\\\\E$\\\\Apps"'
       })
     ).to.deep.include({
@@ -316,8 +321,8 @@ describe('variable-token-parser', () => {
     });
     expect(
       presentTrace({
-        Source: 'GlobalDefault',
-        Diagnostic: 'FallbackToDefault',
+        Source: PropertyResolutionSource.GlobalDefault,
+        Diagnostic: PropertyResolutionDiagnostic.FallbackToDefault,
         ResolvedValueJson: '123'
       })
     ).to.deep.include({
@@ -327,36 +332,36 @@ describe('variable-token-parser', () => {
     });
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'Ok',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.Ok,
         ResolvedValueJson: 'not-valid-json'
       }).effectiveDisplayValue
     ).to.equal('not-valid-json');
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'MissingInScope',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.MissingInScope,
         ResolvedValueJson: '"$MissingChild$"'
       }).severity
     ).to.equal('unresolved');
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'RuntimeOnly',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.RuntimeOnly,
         ResolvedValueJson: '"$DropFolder$"'
       }).severity
     ).to.equal('warning');
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'NonStringInConcatenation',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.NonStringInConcatenation,
         ResolvedValueJson: '"$ServerNames_App$"'
       }).severity
     ).to.equal('warning');
     expect(
       presentTrace({
-        Source: 'EnvironmentScope',
-        Diagnostic: 'ValueTruncated',
+        Source: PropertyResolutionSource.EnvironmentScope,
+        Diagnostic: PropertyResolutionDiagnostic.ValueTruncated,
         ResolvedValueJson: '"long"'
       }).severity
     ).to.equal('warning');
@@ -471,10 +476,21 @@ describe('variable-token-parser', () => {
       { kind: 'unclosed-token', rawText: '$Unclosed' }
     ]);
 
-    // Variable tokens allow [A-Za-z0-9_.-] and disallow whitespace ($Web Tier$) or slashes ($Service/Url$)
+    // Legacy single-line space-separated names ($Web Tier$) remain parsable;
+    // leading/trailing spaces ($ Web Tier$) and slashes ($Service/Url$) are rejected.
     expect(parseVariableTokens('https://$Web Tier$:8443')).to.deep.equal([
       { kind: 'static', value: 'https://', rawText: 'https://' },
-      { kind: 'unclosed-token', rawText: '$Web Tier$:8443' }
+      {
+        kind: 'variable',
+        variableName: 'Web Tier',
+        rawText: '$Web Tier$',
+        syntax: 'dollar'
+      },
+      { kind: 'static', value: ':8443', rawText: ':8443' }
+    ]);
+    expect(parseVariableTokens('https://$ Web Tier$:8443')).to.deep.equal([
+      { kind: 'static', value: 'https://', rawText: 'https://' },
+      { kind: 'unclosed-token', rawText: '$ Web Tier$:8443' }
     ]);
     expect(parseVariableTokens('$Service/Url$/api')).to.deep.equal([
       { kind: 'unclosed-token', rawText: '$Service/Url$/api' }
@@ -517,8 +533,8 @@ describe('variable-token-parser', () => {
         'Host',
         {
           PropertyName: 'Host',
-          Source: 'EnvironmentScope',
-          Diagnostic: 'Ok',
+          Source: PropertyResolutionSource.EnvironmentScope,
+          Diagnostic: PropertyResolutionDiagnostic.Ok,
           ResolvedValueJson: '"app01.corp"'
         }
       ],
@@ -526,8 +542,8 @@ describe('variable-token-parser', () => {
         'MissingPort',
         {
           PropertyName: 'MissingPort',
-          Source: 'Unresolved',
-          Diagnostic: 'MissingInScope'
+          Source: PropertyResolutionSource.Unresolved,
+          Diagnostic: PropertyResolutionDiagnostic.MissingInScope
         }
       ]
     ]);
@@ -620,7 +636,7 @@ describe('VariableResolutionClientCache', () => {
       of([
         {
           PropertyName: 'Host',
-          Source: 'EnvironmentScope',
+          Source: PropertyResolutionSource.EnvironmentScope,
           ScopeName: 'UT1',
           ResolvedValueJson: '"ut1.internal"'
         },
@@ -672,7 +688,7 @@ describe('VariableResolutionClientCache', () => {
         return [
           {
             PropertyName: 'Host',
-            Source: 'RequestOverride',
+            Source: PropertyResolutionSource.RequestOverride,
             ResolvedValueJson: JSON.stringify(
               req.RequestOverrides?.[0]?.PropertyValue ?? ''
             )
@@ -711,7 +727,7 @@ describe('VariableResolutionClientCache', () => {
       of([
         {
           PropertyName: 'NewProp',
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           ResolvedValueJson: '"new-val"'
         }
       ])
@@ -735,7 +751,7 @@ describe('VariableResolutionClientCache', () => {
         chunkCalls.push(names.length);
         return names.map(n => ({
           PropertyName: n,
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           ResolvedValueJson: `"val-${n}"`
         }));
       }
@@ -758,7 +774,7 @@ describe('VariableResolutionClientCache', () => {
       transport: async req =>
         (req.PropertyNames ?? []).map(n => ({
           PropertyName: n,
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           IsSecure: n === 'SecProp',
           ResolvedValueJson: `"val-${n}"`
         }))
@@ -783,7 +799,7 @@ describe('VariableResolutionClientCache', () => {
       transport: async req =>
         (req.PropertyNames ?? []).map(n => ({
           PropertyName: n,
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           ResolvedValueJson: `"val-${n}"`
         }))
     });
@@ -825,45 +841,45 @@ describe('hegs-json-viewer contextual variable resolution', () => {
         'Host',
         {
           PropertyName: 'Host',
-          Source: 'EnvironmentScope',
+          Source: PropertyResolutionSource.EnvironmentScope,
           ScopeName: 'UT1',
           ResolvedValueJson: '"ut1.local"',
-          Diagnostic: 'Ok'
+          Diagnostic: PropertyResolutionDiagnostic.Ok
         }
       ],
       [
         'Port',
         {
           PropertyName: 'Port',
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           ResolvedValueJson: '8443',
-          Diagnostic: 'Ok'
+          Diagnostic: PropertyResolutionDiagnostic.Ok
         }
       ],
       [
         'ServerArr',
         {
           PropertyName: 'ServerArr',
-          Source: 'BuiltInScopeOption',
+          Source: PropertyResolutionSource.BuiltInScopeOption,
           ResolvedValueJson: '["web-1"]',
-          Diagnostic: 'Ok'
+          Diagnostic: PropertyResolutionDiagnostic.Ok
         }
       ],
       [
         'DeferredExpr',
         {
           PropertyName: 'DeferredExpr',
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           ResolvedValueJson: '"fn:DateTime.UtcNow"',
-          Diagnostic: 'ExpressionDeferred'
+          Diagnostic: PropertyResolutionDiagnostic.ExpressionDeferred
         }
       ],
       [
         'Unresolved',
         {
           PropertyName: 'Unresolved',
-          Source: 'Unresolved',
-          Diagnostic: 'NotFound'
+          Source: PropertyResolutionSource.Unresolved,
+          Diagnostic: PropertyResolutionDiagnostic.MissingInScope
         }
       ]
     ]);
@@ -925,9 +941,9 @@ describe('hegs-json-viewer contextual variable resolution', () => {
 
     traces.set('SecretProp', {
       PropertyName: 'SecretProp',
-      Source: 'EnvironmentScope',
+      Source: PropertyResolutionSource.EnvironmentScope,
       IsSecure: true,
-      Diagnostic: 'Ok',
+      Diagnostic: PropertyResolutionDiagnostic.Ok,
       ResolvedValueJson: '"super-secret-plaintext"'
     });
     expect(evaluateStringWithTraces('$SecretProp$', traces)).to.deep.equal({
@@ -949,17 +965,17 @@ describe('hegs-json-viewer contextual variable resolution', () => {
       'Resolving...'
     );
     expect(
-      getTokenBadgeAppearance({ Diagnostic: 'ExpressionDeferred' }).badgeLabel
+      getTokenBadgeAppearance({ Diagnostic: PropertyResolutionDiagnostic.ExpressionDeferred }).badgeLabel
     ).to.equal('fn: Deferred to Deploy');
     expect(
-      getTokenBadgeAppearance({ Diagnostic: 'ExpressionBlockedByOverride' })
+      getTokenBadgeAppearance({ Diagnostic: PropertyResolutionDiagnostic.ExpressionBlockedByOverride })
         .badgeLabel
     ).to.equal('fn: Blocked by Override');
     expect(
-      getTokenBadgeAppearance({ Diagnostic: 'CircularReference' }).badgeLabel
+      getTokenBadgeAppearance({ Diagnostic: PropertyResolutionDiagnostic.CircularReference }).badgeLabel
     ).to.equal('Circular Reference');
     expect(
-      getTokenBadgeAppearance({ Diagnostic: 'ScopeResolutionError' }).badgeLabel
+      getTokenBadgeAppearance({ Diagnostic: PropertyResolutionDiagnostic.ScopeResolutionError }).badgeLabel
     ).to.equal('Scope Options Error');
     expect(
       getTokenBadgeAppearance({ IsSecure: true, ScopeName: 'Prod' }).badgeLabel
@@ -968,60 +984,60 @@ describe('hegs-json-viewer contextual variable resolution', () => {
       getTokenBadgeAppearance({ IsSecure: true, ScopeName: null }).badgeLabel
     ).to.equal('Secret (Redacted)');
     expect(
-      getTokenBadgeAppearance({ Source: 'RequestOverride' }).badgeLabel
+      getTokenBadgeAppearance({ Source: PropertyResolutionSource.RequestOverride }).badgeLabel
     ).to.equal('Request Override');
     expect(
-      getTokenBadgeAppearance({ Source: 'EnvironmentScope', ScopeName: 'UT1' })
+      getTokenBadgeAppearance({ Source: PropertyResolutionSource.EnvironmentScope, ScopeName: 'UT1' })
         .badgeLabel
     ).to.equal('Env (UT1)');
     expect(
-      getTokenBadgeAppearance({ Source: 'EnvironmentScope', ScopeName: null })
+      getTokenBadgeAppearance({ Source: PropertyResolutionSource.EnvironmentScope, ScopeName: null })
         .badgeLabel
     ).to.equal('Env (Current)');
     expect(
       getTokenBadgeAppearance({
-        Source: 'AncestorEnvironmentScope',
+        Source: PropertyResolutionSource.AncestorEnvironmentScope,
         ScopeName: 'ParentEnv'
       }).badgeLabel
     ).to.equal('Inherited (ParentEnv)');
     expect(
       getTokenBadgeAppearance({
-        Source: 'AncestorEnvironmentScope',
+        Source: PropertyResolutionSource.AncestorEnvironmentScope,
         ScopeName: null
       }).badgeLabel
     ).to.equal('Inherited (Parent)');
     expect(
-      getTokenBadgeAppearance({ Source: 'GlobalDefault' }).badgeLabel
+      getTokenBadgeAppearance({ Source: PropertyResolutionSource.GlobalDefault }).badgeLabel
     ).to.equal('Default (Global)');
     expect(
       getTokenBadgeAppearance({
-        Source: 'BuiltInScopeOption',
-        ValueType: 'String'
+        Source: PropertyResolutionSource.BuiltInScopeOption,
+        ValueType: PropertyResolutionValueType.String
       }).badgeLabel
     ).to.equal('Built-in (String)');
     expect(
       getTokenBadgeAppearance({
-        Source: 'BuiltInScopeOption',
-        ValueType: null
+        Source: PropertyResolutionSource.BuiltInScopeOption,
+        ValueType: undefined
       }).badgeLabel
     ).to.equal('Built-in (Scope)');
     expect(
       getTokenBadgeAppearance({
-        Source: 'ConfigValue',
+        Source: PropertyResolutionSource.ConfigValue,
         ScopeName: 'UT1'
       }).badgeLabel
     ).to.equal('Config (UT1)');
     expect(
       getTokenBadgeAppearance({
-        Source: 'ConfigValue',
+        Source: PropertyResolutionSource.ConfigValue,
         ScopeName: null
       }).badgeLabel
     ).to.equal('Config (Fallback)');
     expect(
-      getTokenBadgeAppearance({ Source: 'RuntimeOnly' }).badgeLabel
+      getTokenBadgeAppearance({ Source: PropertyResolutionSource.RuntimeOnly }).badgeLabel
     ).to.equal('Monitor Runtime');
     expect(
-      getTokenBadgeAppearance({ Source: 'Unresolved' }).badgeLabel
+      getTokenBadgeAppearance({ Source: PropertyResolutionSource.Unresolved }).badgeLabel
     ).to.equal('Missing in Scope');
   });
 
@@ -1033,45 +1049,45 @@ describe('hegs-json-viewer contextual variable resolution', () => {
           PropertyName: 'ApiHost',
           RawValue: '$BaseHost$.corp',
           ResolvedValueJson: '"api.ut1.corp"',
-          ValueType: 'String',
-          Source: 'EnvironmentScope',
+          ValueType: PropertyResolutionValueType.String,
+          Source: PropertyResolutionSource.EnvironmentScope,
           ScopeName: 'Endur-UT1',
           ResolutionChain: ['BaseHost', 'ApiHost'],
           IsSecure: false,
-          Diagnostic: 'Ok'
+          Diagnostic: PropertyResolutionDiagnostic.Ok
         },
         {
           PropertyName: 'GlobalProp',
           RawValue: 'global-val',
           ResolvedValueJson: '"global-val"',
-          ValueType: 'String',
-          Source: 'GlobalDefault',
+          ValueType: PropertyResolutionValueType.String,
+          Source: PropertyResolutionSource.GlobalDefault,
           ScopeName: 'Default',
           ResolutionChain: ['GlobalProp'],
           IsSecure: false,
-          Diagnostic: 'Ok'
+          Diagnostic: PropertyResolutionDiagnostic.Ok
         },
         {
           PropertyName: 'DbPassword',
           RawValue: '[REDACTED]',
           ResolvedValueJson: '"[REDACTED]"',
-          ValueType: 'String',
-          Source: 'EnvironmentScope',
+          ValueType: PropertyResolutionValueType.String,
+          Source: PropertyResolutionSource.EnvironmentScope,
           ScopeName: 'Endur-UT1',
           ResolutionChain: ['DbPassword'],
           IsSecure: true,
-          Diagnostic: 'SecretRedacted'
+          Diagnostic: PropertyResolutionDiagnostic.Redacted
         },
         {
           PropertyName: 'MissingVar',
           RawValue: null,
           ResolvedValueJson: null,
-          ValueType: 'Unresolved',
-          Source: 'Unresolved',
+          ValueType: undefined,
+          Source: PropertyResolutionSource.Unresolved,
           ScopeName: null,
           ResolutionChain: [],
           IsSecure: false,
-          Diagnostic: 'NotFound'
+          Diagnostic: PropertyResolutionDiagnostic.MissingInScope
         }
       ]
     });
@@ -1253,7 +1269,7 @@ describe('hegs-json-viewer contextual variable resolution', () => {
     await settle();
     await new Promise(r => setTimeout(r, 10));
     rejectSlow(new Error('Stale error'));
-    resolveSlow([{ PropertyName: 'ApiHost', Source: 'GlobalDefault' }]);
+    resolveSlow([{ PropertyName: 'ApiHost', Source: PropertyResolutionSource.GlobalDefault }]);
     await settle();
     await new Promise(r => setTimeout(r, 20));
     await settle();
@@ -1530,12 +1546,12 @@ describe('hegs-json-viewer contextual variable resolution', () => {
       tracesDifferAcrossEnvironments(
         {
           PropertyName: 'Host',
-          Source: 'EnvironmentScope',
+          Source: PropertyResolutionSource.EnvironmentScope,
           ResolvedValueJson: '"ut1.corp"'
         },
         {
           PropertyName: 'Host',
-          Source: 'EnvironmentScope',
+          Source: PropertyResolutionSource.EnvironmentScope,
           ResolvedValueJson: '"prod.corp"'
         }
       )
@@ -1544,12 +1560,12 @@ describe('hegs-json-viewer contextual variable resolution', () => {
       tracesDifferAcrossEnvironments(
         {
           PropertyName: 'Port',
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           ResolvedValueJson: '"8443"'
         },
         {
           PropertyName: 'Port',
-          Source: 'GlobalDefault',
+          Source: PropertyResolutionSource.GlobalDefault,
           ResolvedValueJson: '"8443"'
         }
       )
@@ -1565,17 +1581,17 @@ describe('hegs-json-viewer contextual variable resolution', () => {
               PropertyName: 'ApiHost',
               RawValue: 'api.prod.corp',
               ResolvedValueJson: '"api.prod.corp"',
-              Source: 'EnvironmentScope',
+              Source: PropertyResolutionSource.EnvironmentScope,
               ScopeName: 'PROD',
-              Diagnostic: 'Ok'
+              Diagnostic: PropertyResolutionDiagnostic.Ok
             },
             {
               PropertyName: 'SharedPort',
               RawValue: '8443',
               ResolvedValueJson: '"8443"',
-              Source: 'GlobalDefault',
+              Source: PropertyResolutionSource.GlobalDefault,
               ScopeName: 'Default',
-              Diagnostic: 'Ok'
+              Diagnostic: PropertyResolutionDiagnostic.Ok
             }
           ];
         }
@@ -1584,17 +1600,17 @@ describe('hegs-json-viewer contextual variable resolution', () => {
             PropertyName: 'ApiHost',
             RawValue: 'api.ut1.corp',
             ResolvedValueJson: '"api.ut1.corp"',
-            Source: 'EnvironmentScope',
+            Source: PropertyResolutionSource.EnvironmentScope,
             ScopeName: 'Endur-UT1',
-            Diagnostic: 'Ok'
+            Diagnostic: PropertyResolutionDiagnostic.Ok
           },
           {
             PropertyName: 'SharedPort',
             RawValue: '8443',
             ResolvedValueJson: '"8443"',
-            Source: 'GlobalDefault',
+            Source: PropertyResolutionSource.GlobalDefault,
             ScopeName: 'Default',
-            Diagnostic: 'Ok'
+            Diagnostic: PropertyResolutionDiagnostic.Ok
           }
         ];
       }

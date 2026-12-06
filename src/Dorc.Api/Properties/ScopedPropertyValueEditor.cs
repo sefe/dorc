@@ -318,7 +318,7 @@ namespace Dorc.Api.Properties
                         : propertyValueDto.Value;
 
                     if (dbPropertyValueModel.Property.Secure &&
-                        string.IsNullOrEmpty(incomingPlaintext) &&
+                        IsClearingSecureValue(dbPropertyValueModel.Property.IsArray, propertyValueDto.Value, incomingPlaintext) &&
                         !propertyValueDto.ClearSecureValue)
                     {
                         result.Add(new Response
@@ -382,6 +382,34 @@ namespace Dorc.Api.Properties
                 }
 
             return result;
+        }
+
+        internal static bool IsClearingSecureValue(
+            bool isArray,
+            string? rawSubmittedValue,
+            string? normalizedPlaintext)
+        {
+            if (!isArray)
+            {
+                return string.IsNullOrEmpty(normalizedPlaintext);
+            }
+
+            if (string.IsNullOrWhiteSpace(rawSubmittedValue) ||
+                string.IsNullOrEmpty(normalizedPlaintext) ||
+                normalizedPlaintext == "[]")
+            {
+                return true;
+            }
+
+            try
+            {
+                var items = System.Text.Json.JsonSerializer.Deserialize<string[]>(normalizedPlaintext);
+                return items == null || items.Length == 0 || items.All(string.IsNullOrEmpty);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return false;
+            }
         }
     }
 }

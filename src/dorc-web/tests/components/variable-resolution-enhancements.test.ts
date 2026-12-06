@@ -17,8 +17,11 @@ import {
   sanitizeRequestOverridesForPreview,
   VariableResolutionClientCache
 } from '../../src/variable-resolution/variable-resolution-client-cache';
+import { PropertyResolutionSource } from '../../src/apis/dorc-api';
 import '../../src/components/tag-token-hints';
 import type { TagTokenHints } from '../../src/components/tag-token-hints';
+import { resolveResourceTagTokens } from '../../src/components/resource-tags';
+import { resolveDatabaseTagTokens } from '../../src/components/database-tags';
 
 interface SharedParserCase {
   name: string;
@@ -388,7 +391,7 @@ describe('VariableResolutionClientCache enhancements', () => {
         });
         return (req.PropertyNames ?? []).map(name => ({
           PropertyName: name,
-          Source: 'EnvironmentScope',
+          Source: PropertyResolutionSource.EnvironmentScope,
           ResolvedValueJson: JSON.stringify(`val:${name}`)
         }));
       }
@@ -430,5 +433,25 @@ describe('VariableResolutionClientCache enhancements', () => {
     expect(lastSignal?.aborted).to.equal(true);
     const clearErr = await p3Result;
     expect(clearErr).not.to.equal(undefined);
+  });
+});
+
+describe('Tag token deduplication vs normalization collisions', () => {
+  it('deduplicates case-only repeats while flagging genuine space/underscore collisions', () => {
+    const resCaseOnly = resolveResourceTagTokens('ContainerNames_', ['web', 'WEB', '  Web  ']);
+    expect(resCaseOnly.conflicts).to.deep.equal([]);
+    expect(resCaseOnly.tokens).to.deep.equal(['$ContainerNames_web$']);
+
+    const resCollision = resolveResourceTagTokens('ContainerNames_', ['A B', 'A_B', 'safe']);
+    expect(resCollision.conflicts).to.deep.equal(["'A B' and 'A_B'"]);
+    expect(resCollision.tokens).to.deep.equal(['$ContainerNames_safe$']);
+
+    const dbCaseOnly = resolveDatabaseTagTokens(['web', 'WEB']);
+    expect(dbCaseOnly.conflicts).to.deep.equal([]);
+    expect(dbCaseOnly.tokens).to.deep.equal(['$DbServer_web$', '$DbName_web$']);
+
+    const dbCollision = resolveDatabaseTagTokens(['A B', 'A_B', 'Safe']);
+    expect(dbCollision.conflicts).to.deep.equal(["'A B' and 'A_B'"]);
+    expect(dbCollision.tokens).to.deep.equal(['$DbServer_Safe$', '$DbName_Safe$']);
   });
 });

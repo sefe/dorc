@@ -23,7 +23,7 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void PropertyParser_MatchesSharedJsonParityFixture()
         {
-            var fixturePath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "variable-token-parser-cases.json");
+            var fixturePath = Path.Join(AppContext.BaseDirectory, "Fixtures", "variable-token-parser-cases.json");
             Assert.IsTrue(File.Exists(fixturePath), $"Shared fixture not found at {fixturePath}");
 
             var json = File.ReadAllText(fixturePath);

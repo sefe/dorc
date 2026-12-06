@@ -20,8 +20,19 @@ export function resolveResourceTagTokens(
   prefix: string,
   tags: string[]
 ): { tokens: string[]; conflicts: string[] } {
-  const tagsByToken = new Map<string, string[]>();
+  const dedupedTags: string[] = [];
+  const seenExact = new Set<string>();
   for (const tag of tags) {
+    const trimmed = tag.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seenExact.has(lower)) continue;
+    seenExact.add(lower);
+    dedupedTags.push(trimmed);
+  }
+
+  const tagsByToken = new Map<string, string[]>();
+  for (const tag of dedupedTags) {
     const token = formatResourceTagToken(prefix, tag);
     if (!token) continue;
     const key = token.toLowerCase();

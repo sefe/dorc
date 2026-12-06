@@ -518,10 +518,11 @@ namespace Dorc.Api.Controllers
                 return NotFound($"Property '{propertyName.Trim()}' does not exist");
             }
 
+            var sanitizedPropertyName = propertyName.Trim().Replace("\r", string.Empty).Replace("\n", string.Empty);
             _logger.LogInformation(
                 "WhereUsed completed in {ElapsedMs}ms for property '{PropertyName}' ({ItemCount} references, IsComplete={IsComplete}).",
                 stopwatch.ElapsedMilliseconds,
-                propertyName.Trim(),
+                sanitizedPropertyName,
                 lookup.Response.Items.Count,
                 lookup.Response.IsComplete);
 

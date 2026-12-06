@@ -40,9 +40,20 @@ export function resolveDatabaseTagTokens(tags: string[]): {
   tokens: string[];
   conflicts: string[];
 } {
-  const tagsByNorm = new Map<string, string[]>();
+  const dedupedTags: string[] = [];
+  const seenExact = new Set<string>();
   for (const tag of tags) {
-    const norm = tag.trim().replace(/ /g, '_').toLowerCase();
+    const trimmed = tag.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seenExact.has(lower)) continue;
+    seenExact.add(lower);
+    dedupedTags.push(trimmed);
+  }
+
+  const tagsByNorm = new Map<string, string[]>();
+  for (const tag of dedupedTags) {
+    const norm = tag.replace(/ /g, '_').toLowerCase();
     if (!norm) continue;
     tagsByNorm.set(norm, [...(tagsByNorm.get(norm) ?? []), tag]);
   }
@@ -56,10 +67,9 @@ export function resolveDatabaseTagTokens(tags: string[]): {
   }
   const tokens = Array.from(
     new Set(
-      tags
+      dedupedTags
         .filter(
-          tag =>
-            !conflictingNorms.has(tag.trim().replace(/ /g, '_').toLowerCase())
+          tag => !conflictingNorms.has(tag.replace(/ /g, '_').toLowerCase())
         )
         .flatMap(tag => formatDatabaseTagTokens(tag))
     )

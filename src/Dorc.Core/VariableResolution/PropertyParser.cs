@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text;
 
 namespace Dorc.Core.VariableResolution
@@ -42,20 +43,23 @@ namespace Dorc.Core.VariableResolution
                     continue;
                 }
 
-                // Standard $TokenName$ where TokenName matches ^[A-Za-z0-9_.-]+$
+                // Standard $TokenName$ (canonical or legacy single-line space-separated name)
                 var nextDollar = FindClosingPropertyTokenDollar(value, i + 1);
                 if (nextDollar > i + 1)
                 {
                     var candidate = value.Substring(i + 1, nextDollar - (i + 1));
-                    if (currentValue.Length > 0)
+                    if (VariableTokenRules.IsValidParsableTokenName(candidate))
                     {
-                        yield return new StaticToken(currentValue.ToString());
-                        currentValue.Clear();
-                    }
+                        if (currentValue.Length > 0)
+                        {
+                            yield return new StaticToken(currentValue.ToString());
+                            currentValue.Clear();
+                        }
 
-                    yield return new PropertyToken(candidate);
-                    i = nextDollar + 1;
-                    continue;
+                        yield return new PropertyToken(candidate);
+                        i = nextDollar + 1;
+                        continue;
+                    }
                 }
 
                 throw new InvalidOperationException($"Cannot parse property string '{value}'");
@@ -77,7 +81,7 @@ namespace Dorc.Core.VariableResolution
                     return idx;
                 }
 
-                if (!VariableTokenRules.IsValidTokenNameCharacter(ch))
+                if (ch != ' ' && !VariableTokenRules.IsValidTokenNameCharacter(ch))
                 {
                     return -1;
                 }
@@ -107,20 +111,15 @@ namespace Dorc.Core.VariableResolution
             }
 
             // ADMIN$ or IPC$ at start or after \ or /
-            foreach (var shareName in AdminShareNames)
-            {
-                if (dollarIndex >= shareName.Length &&
+            return AdminShareNames
+                .Where(shareName =>
+                    dollarIndex >= shareName.Length &&
                     string.Compare(value, dollarIndex - shareName.Length, shareName, 0, shareName.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                .Any(shareName =>
                 {
                     var prefixIdx = dollarIndex - shareName.Length;
-                    if (prefixIdx == 0 || value[prefixIdx - 1] == '\\' || value[prefixIdx - 1] == '/')
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            return false;
+                    return prefixIdx == 0 || value[prefixIdx - 1] == '\\' || value[prefixIdx - 1] == '/';
+                });
         }
     }
 }

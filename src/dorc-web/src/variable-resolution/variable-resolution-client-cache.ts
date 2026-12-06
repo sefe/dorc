@@ -348,7 +348,6 @@ export class VariableResolutionClientCache {
           this.transport(
             {
               EnvironmentName: bucket.context.environmentName ?? null,
-              ProjectName: bucket.context.projectName ?? null,
               PropertyNames: chunk,
               RequestOverrides: sanitizedOverrides
             },

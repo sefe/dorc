@@ -1,5 +1,4 @@
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 using Dorc.ApiModel;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -62,11 +61,6 @@ namespace Dorc.Core.VariableResolution
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var isComplete = true;
 
-            var tokenRegex = new Regex(
-                $@"(?<!\$)\${Regex.Escape(targetPropertyName)}\$(?!\$)",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-                TimeSpan.FromMilliseconds(250));
-
             long afterId = 0;
             while (true)
             {
@@ -86,7 +80,7 @@ namespace Dorc.Core.VariableResolution
                         ex,
                         "WhereUsed scan halted after PropertyValueId {AfterId} for property '{PropertyName}'.",
                         afterId,
-                        targetPropertyName);
+                        SanitizeForLog(targetPropertyName));
                     isComplete = false;
                     break;
                 }
@@ -105,14 +99,15 @@ namespace Dorc.Core.VariableResolution
                         afterId = prop.Id;
                     }
 
-                    var candidateName = prop.Property?.Name;
+                    var property = prop.Property;
+                    var candidateName = property?.Name;
                     if (string.IsNullOrWhiteSpace(candidateName) || string.IsNullOrWhiteSpace(prop.Value))
                     {
                         continue;
                     }
 
                     // Defense-in-depth: never inspect or leak secure values even if a mock returns one.
-                    if (prop.Property?.Secure == true)
+                    if (property!.Secure)
                     {
                         continue;
                     }
@@ -121,7 +116,7 @@ namespace Dorc.Core.VariableResolution
                     bool isUnparseable;
                     try
                     {
-                        (matched, isUnparseable) = MatchesPropertyToken(prop.Value, targetPropertyName, tokenRegex);
+                        (matched, isUnparseable) = MatchesPropertyToken(prop.Value, targetPropertyName);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -182,8 +177,7 @@ namespace Dorc.Core.VariableResolution
 
         private (bool Matched, bool IsUnparseable) MatchesPropertyToken(
             string rawValue,
-            string targetPropertyName,
-            Regex tokenRegex)
+            string targetPropertyName)
         {
             try
             {
@@ -200,11 +194,75 @@ namespace Dorc.Core.VariableResolution
             }
             catch (InvalidOperationException)
             {
-                // Unclosed/malformed $ token: fall back to regex match and flag row as unparseable.
-                var withoutEscapedDollarPairs = rawValue.Replace("$$", "\u0000");
-                var regexMatched = tokenRegex.IsMatch(withoutEscapedDollarPairs);
-                return (regexMatched, regexMatched);
+                // Unclosed/malformed $ token: fall back to token-aware scan so adjacent
+                // tokens such as $DbHost$$Port$ remain detectable, and flag row as unparseable.
+                var fallbackMatched = FallbackMatchesPropertyToken(rawValue, targetPropertyName);
+                return (fallbackMatched, fallbackMatched);
             }
+        }
+
+        private static bool FallbackMatchesPropertyToken(string rawValue, string targetPropertyName)
+        {
+            var i = 0;
+            while (i < rawValue.Length)
+            {
+                if (rawValue[i] != '$')
+                {
+                    i++;
+                    continue;
+                }
+
+                // Escaped literal $$ outside a token
+                if (i + 1 < rawValue.Length && rawValue[i + 1] == '$')
+                {
+                    i += 2;
+                    continue;
+                }
+
+                var closing = FindFallbackClosingDollar(rawValue, i + 1);
+                if (closing > i + 1)
+                {
+                    var candidate = rawValue.Substring(i + 1, closing - (i + 1));
+                    if (VariableTokenRules.IsValidParsableTokenName(candidate))
+                    {
+                        if (string.Equals(candidate, targetPropertyName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+
+                        i = closing + 1;
+                        continue;
+                    }
+                }
+
+                i++;
+            }
+
+            return false;
+        }
+
+        private static int FindFallbackClosingDollar(string value, int startIndex)
+        {
+            for (var idx = startIndex; idx < value.Length; idx++)
+            {
+                var ch = value[idx];
+                if (ch == '$')
+                {
+                    return idx;
+                }
+
+                if (ch != ' ' && !VariableTokenRules.IsValidTokenNameCharacter(ch))
+                {
+                    return -1;
+                }
+            }
+
+            return -1;
+        }
+
+        private static string SanitizeForLog(string value)
+        {
+            return value.Replace("\r", string.Empty).Replace("\n", string.Empty);
         }
 
         private static string BuildRawValueSnippet(string rawValue)

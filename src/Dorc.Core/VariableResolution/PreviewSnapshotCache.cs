@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Linq;
 
 namespace Dorc.Core.VariableResolution
 {
@@ -15,9 +16,22 @@ namespace Dorc.Core.VariableResolution
 
     public sealed class PreviewSnapshotCache : IPreviewSnapshotCache
     {
-        private sealed record CacheEntry(object Value, DateTimeOffset ExpiresAt, string? EnvironmentName);
+        internal const int DefaultMaxEntries = 256;
+
+        private sealed record CacheEntry(object Value, DateTimeOffset ExpiresAt);
 
         private readonly ConcurrentDictionary<string, CacheEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+        private readonly int _maxEntries;
+
+        public PreviewSnapshotCache()
+            : this(DefaultMaxEntries)
+        {
+        }
+
+        internal PreviewSnapshotCache(int maxEntries)
+        {
+            _maxEntries = Math.Max(1, maxEntries);
+        }
 
         public bool TryGet<T>(string key, out T? value)
         {
@@ -43,26 +57,26 @@ namespace Dorc.Core.VariableResolution
                 return;
             }
 
-            var envName = ExtractEnvironmentTag(key);
-            _entries[key] = new CacheEntry(value, DateTimeOffset.UtcNow.Add(ttl), envName);
+            var now = DateTimeOffset.UtcNow;
+            EvictExpired(now);
+
+            if (_entries.Count >= _maxEntries && !_entries.ContainsKey(key))
+            {
+                var overflow = _entries.Count - _maxEntries + 1;
+                foreach (var oldest in _entries.OrderBy(kvp => kvp.Value.ExpiresAt).Take(overflow))
+                {
+                    _entries.TryRemove(oldest.Key, out _);
+                }
+            }
+
+            _entries[key] = new CacheEntry(value, now.Add(ttl));
         }
 
         public void InvalidateEnvironment(string? environmentName)
         {
-            if (string.IsNullOrWhiteSpace(environmentName))
-            {
-                InvalidateAll();
-                return;
-            }
-
-            foreach (var kvp in _entries)
-            {
-                if (string.Equals(kvp.Value.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase) ||
-                    kvp.Value.EnvironmentName == null)
-                {
-                    _entries.TryRemove(kvp.Key, out _);
-                }
-            }
+            // Environment snapshots inherit values from ancestor environments, so any
+            // scoped edit can affect descendant previews; clear all snapshots conservatively.
+            InvalidateAll();
         }
 
         public void InvalidateAll()
@@ -70,17 +84,12 @@ namespace Dorc.Core.VariableResolution
             _entries.Clear();
         }
 
-        private static string? ExtractEnvironmentTag(string key)
+        private void EvictExpired(DateTimeOffset now)
         {
-            const string prefix = "env:";
-            if (!key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            foreach (var expired in _entries.Where(kvp => kvp.Value.ExpiresAt <= now))
             {
-                return null;
+                _entries.TryRemove(expired.Key, out _);
             }
-
-            var rest = key.Substring(prefix.Length);
-            var sep = rest.IndexOf('|');
-            return sep >= 0 ? rest.Substring(0, sep) : rest;
         }
     }
 }
