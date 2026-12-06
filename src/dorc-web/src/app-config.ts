@@ -37,6 +37,8 @@ export default class AppConfig {
 
   pauseDeploymentEnabled = false;
   isProduction = false;
+  variablePreviewEnabled = true;
+  whereUsedEnabled = true;
 }
 
 export const appConfig = new AppConfig();

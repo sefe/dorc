@@ -23,6 +23,7 @@ import { joinTags, splitTags } from '../../helpers/tag-parser';
 import { map } from 'lit/directives/map.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 import { navigate } from '../../router/router';
 import { PageEnvBase } from './page-env-base';
 import { confirmSharedResourceChange } from '../../helpers/shared-resource-confirm';
@@ -287,6 +288,7 @@ export class EnvCloud extends PageEnvBase {
     this.tagsItem
       ? html`<resource-tags
           .tags="${this.tagsItem.Tags}"
+          tokenPrefix="CloudResourceNames_"
           @resource-tags-save="${this.saveTags}"
         ></resource-tags>`
       : nothing;
@@ -460,6 +462,7 @@ export class EnvCloud extends PageEnvBase {
             position: 'bottom-start',
             duration: 5000
           });
+          defaultVariableResolutionClientCache.clear();
           this.tagsDialogOpened = false;
           this.loadCloudResources();
         },
@@ -481,6 +484,7 @@ export class EnvCloud extends PageEnvBase {
       })
       .subscribe({
         next: () => {
+          defaultVariableResolutionClientCache.clear();
           Notification.show(`Cloud resource ${item.Name} detached`, {
             theme: 'success',
             position: 'bottom-start',
@@ -503,7 +507,10 @@ export class EnvCloud extends PageEnvBase {
     new RefDataCloudResourcesApi(dorcApiConfiguration)
       .refDataCloudResourcesIdDelete({ id: item.Id })
       .subscribe({
-        next: () => this.loadCloudResources(),
+        next: () => {
+          defaultVariableResolutionClientCache.clear();
+          this.loadCloudResources();
+        },
         error: (err: any) =>
           Notification.show(
             `Failed to delete cloud resource definition: ${err.response ?? err.message ?? err}`,
@@ -514,6 +521,7 @@ export class EnvCloud extends PageEnvBase {
 
   private onMutated(e: CustomEvent) {
     this.attachDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     if (e.detail?.message) {
       Notification.show(e.detail.message, {
         theme: 'success',
@@ -526,6 +534,7 @@ export class EnvCloud extends PageEnvBase {
 
   private onSaved() {
     this.editDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     this.loadCloudResources();
   }
 }

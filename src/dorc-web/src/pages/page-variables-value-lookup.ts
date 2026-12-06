@@ -97,7 +97,7 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
         column-reordering-allowed
         multi-sort
         theme="compact row-stripes no-row-borders no-border"
-        .dataProvider="${this.getPropertyValues}"
+        .dataProvider="${this.getVariableValues}"
         style="width: 100%;"
       >
         <vaadin-grid-column
@@ -123,6 +123,19 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
         ></vaadin-grid-column>
       </vaadin-grid>
     `;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    const params = new URLSearchParams(window.location.search);
+    const nameParam = params.get('name');
+    const scopeParam = params.get('scope');
+    if (nameParam) {
+      this.nameFilterValue = nameParam;
+    }
+    if (scopeParam) {
+      this.scopeFilterValue = scopeParam;
+    }
   }
 
   protected firstUpdated(_changedProperties: PropertyValues) {
@@ -191,6 +204,7 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
           focus-target
           style="width: 100px"
           theme="small"
+          .value="${this.nameFilterValue}"
           @input="${(e: InputEvent) => {
             const textField = e.target as HTMLInputElement;
             this.nameFilterValue = textField?.value ?? '';
@@ -211,6 +225,7 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
           focus-target
           style="width: 100px"
           theme="small"
+          .value="${this.scopeFilterValue}"
           @input="${(e: InputEvent) => {
             const textField = e.target as HTMLInputElement;
             this.scopeFilterValue = textField?.value ?? '';
@@ -252,7 +267,7 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
     this.shadowRoot?.querySelector('vaadin-grid')?.clearCache();
   }
 
-  getPropertyValues = (
+  getVariableValues = (
     params: GridDataProviderParams<PropertyValueAuditApiModel>,
     callback: GridDataProviderCallback<PropertyValueAuditApiModel>
   ) => {

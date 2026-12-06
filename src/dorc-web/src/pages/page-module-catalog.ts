@@ -932,14 +932,14 @@ export class PageModuleCatalog extends PageElement {
             <vaadin-icon icon="dorc:credentials"></vaadin-icon>
             Before you deploy: set the target environment's cloud credentials
             <span class="hint"
-              >Environment page &rsaquo; Cloud tab &amp; Properties</span
+              >Environment page &rsaquo; Cloud tab &amp; Variables</span
             >
           </summary>
           <div class="setup-body">
             <p>
               Each DOrc environment authenticates Terraform with its own
-              credentials, configured as properties on the target environment.
-              Secrets must be created as <strong>secure</strong> properties.
+              credentials, configured as variables on the target environment.
+              Secrets must be created as <strong>secure</strong> variables.
             </p>
             <div>
               <h3>Azure modules (azurerm)</h3>
@@ -948,11 +948,11 @@ export class PageModuleCatalog extends PageElement {
                 the environment (Environment page &rsaquo; Cloud tab): resource
                 type <code>Subscription</code> with the subscription GUID as the
                 resource identifier. The legacy
-                <code>TerraformSubscriptionId</code> property is used only when
+                <code>TerraformSubscriptionId</code> variable is used only when
                 no subscription cloud resource is attached.
               </p>
               <p>
-                Then set all three service-principal properties, or none to fall
+                Then set all three service-principal variables, or none to fall
                 back to the runner host's ambient identity. The actual Terraform
                 Azure identity needs workload RBAC on the target subscription
                 and Storage Blob Data Contributor on the project's selected
@@ -965,7 +965,7 @@ export class PageModuleCatalog extends PageElement {
                 </tr>
                 <tr>
                   <td><code>TerraformClientSecret</code></td>
-                  <td>Client secret — <strong>secure property</strong></td>
+                  <td>Client secret — <strong>secure variable</strong></td>
                 </tr>
                 <tr>
                   <td><code>TerraformTenantId</code></td>
@@ -988,7 +988,7 @@ export class PageModuleCatalog extends PageElement {
                 selected backend through plan and apply. Existing backend moves
                 require an operator-reviewed state migration, not just a
                 settings edit. Keep credentials in secure environment
-                properties, not backend fields.
+                variables, not backend fields.
               </p>
             </div>
             <div>
@@ -997,7 +997,7 @@ export class PageModuleCatalog extends PageElement {
                 <tr>
                   <td><code>TerraformAivenApiToken</code></td>
                   <td>
-                    Aiven API token — <strong>secure property</strong>, passed
+                    Aiven API token — <strong>secure variable</strong>, passed
                     to terraform as <code>AIVEN_TOKEN</code>
                   </td>
                 </tr>

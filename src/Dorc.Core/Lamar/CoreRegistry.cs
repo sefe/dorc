@@ -29,6 +29,9 @@ namespace Dorc.Core.Lamar
 
             For<IEnvBackups>().Use<EnvSnapBackups>();
             For<IPropertyExpressionEvaluator>().Use<PropertyExpressionEvaluator>();
+            For<IPreviewSnapshotCache>().Use<PreviewSnapshotCache>().Singleton();
+            For<IPropertyResolutionTracer>().Use<PropertyResolutionTracer>();
+            For<IVariableDependencyFinder>().Use<VariableDependencyFinder>();
         }
     }
 }

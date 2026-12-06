@@ -10,5 +10,6 @@
         public int Priority { get; set; }
         public bool DefaultValue { get; set; }
         public bool UserEditable { get; set; }
+        public bool ClearSecureValue { get; set; }
     }
 }

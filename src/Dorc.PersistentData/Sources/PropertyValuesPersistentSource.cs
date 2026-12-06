@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
 using Dorc.ApiModel;
@@ -8,6 +9,8 @@ using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Environment = Dorc.PersistentData.Model.Environment;
 using Property = Dorc.PersistentData.Model.Property;
 
@@ -21,16 +24,19 @@ namespace Dorc.PersistentData.Sources
         private readonly IPropertyEncryptor _encrypt;
         private readonly Dictionary<PropertyFilter, string> _filters = new Dictionary<PropertyFilter, string>();
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly ILogger<PropertyValuesPersistentSource> _logger;
 
         public PropertyValuesPersistentSource(
             IDeploymentContextFactory contextFactory,
             IPropertyEncryptor propertyEncrypt,
-            IClaimsPrincipalReader claimsPrincipalReader
+            IClaimsPrincipalReader claimsPrincipalReader,
+            ILogger<PropertyValuesPersistentSource>? logger = null
             )
         {
             _contextFactory = contextFactory;
             _encrypt = propertyEncrypt;
             _claimsPrincipalReader = claimsPrincipalReader;
+            _logger = logger ?? NullLogger<PropertyValuesPersistentSource>.Instance;
         }
 
         public bool Remove(long? propertyValueId)
@@ -153,6 +159,37 @@ namespace Dorc.PersistentData.Sources
                     var res = values.Where(x => !x.Filters.Any());
                     return res.Select(x => MapToPropertyValueDto(x, decryptProperty)).ToList();                    
                 }
+            }
+        }
+
+        public PropertyValueDto[] GetNonSecurePropertyValuesAfterId(long afterId, int limit, string? valueContains = null)
+        {
+            if (limit <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(limit), "Limit must be positive.");
+            }
+
+            using (var context = _contextFactory.GetContext())
+            {
+                IQueryable<PropertyValue> query = context.PropertyValues
+                    .Include(pv => pv.Filters)
+                    .Include(pv => pv.Property)
+                    .Where(pv => !pv.Property.Secure && pv.Id > afterId && pv.Value != null);
+
+                if (!string.IsNullOrEmpty(valueContains))
+                {
+                    query = query.Where(pv =>
+                        EF.Functions.Collate(pv.Value!, DeploymentContext.CaseInsensitiveCollation)
+                            .Contains(valueContains));
+                }
+
+                return query
+                    .OrderBy(pv => pv.Id)
+                    .Take(limit)
+                    .AsNoTracking()
+                    .ToList()
+                    .SelectMany(MapToNonSecureScopedPropertyValueDtos)
+                    .ToArray();
             }
         }
 
@@ -745,6 +782,43 @@ namespace Dorc.PersistentData.Sources
             return properties;
         }
 
+        private static PropertyValueDto[] MapToNonSecureScopedPropertyValueDtos(PropertyValue pv)
+        {
+            var propertyModel = new PropertyApiModel
+            {
+                Id = pv.Property.Id,
+                Name = pv.Property.Name,
+                Secure = pv.Property.Secure,
+                IsArray = pv.Property.IsArray
+            };
+
+            if (pv.Filters == null || pv.Filters.Count == 0)
+            {
+                return new[]
+                {
+                    new PropertyValueDto
+                    {
+                        Id = pv.Id,
+                        Value = pv.Value,
+                        Property = propertyModel,
+                        PropertyValueFilter = null,
+                        PropertyValueFilterId = null
+                    }
+                };
+            }
+
+            return pv.Filters
+                .Select(filter => new PropertyValueDto
+                {
+                    Id = pv.Id,
+                    Value = pv.Value,
+                    Property = propertyModel,
+                    PropertyValueFilter = filter.Value,
+                    PropertyValueFilterId = filter.Id
+                })
+                .ToArray();
+        }
+
         private PropertyValueDto MapToPropertyValueDto(PropertyValue pv, bool decryptProperty = false)
         {
             if (pv == null)
@@ -787,8 +861,11 @@ namespace Dorc.PersistentData.Sources
             };
         }
 
-        private static bool IsValidJsonArray(string value)
+        private static bool IsValidJsonArray(string? value)
         {
+            if (string.IsNullOrEmpty(value))
+                return false;
+
             var trimmed = value.TrimStart();
             if (!trimmed.StartsWith("[", StringComparison.Ordinal))
                 return false;
