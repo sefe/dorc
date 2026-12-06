@@ -939,7 +939,10 @@ export function serializeScriptPathValue(
       };
       if (arg.extraEntries) {
         for (const [k, v] of Object.entries(arg.extraEntries)) {
-          if (!(k in obj)) {
+          if (
+            k !== '__proto__' &&
+            !Object.prototype.hasOwnProperty.call(obj, k)
+          ) {
             obj[k] = v;
           }
         }

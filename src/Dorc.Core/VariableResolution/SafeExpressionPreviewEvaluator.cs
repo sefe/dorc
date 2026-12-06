@@ -1250,10 +1250,10 @@ namespace Dorc.Core.VariableResolution
                             return false;
                     }
 
-                case "Min" when args.Length == 2 && boundMethod?.Parameters.Length == 2:
+                case "Min" when args.Length == 2 && boundMethod != null && boundMethod.Parameters.Length == 2:
                     return TryEvaluateMathMinMax(boundMethod.Parameters[0].Type.SpecialType, args[0], args[1], isMin: true, out result);
 
-                case "Max" when args.Length == 2 && boundMethod?.Parameters.Length == 2:
+                case "Max" when args.Length == 2 && boundMethod != null && boundMethod.Parameters.Length == 2:
                     return TryEvaluateMathMinMax(boundMethod.Parameters[0].Type.SpecialType, args[0], args[1], isMin: false, out result);
 
                 case "Clamp" when args.Length == 3 &&

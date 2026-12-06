@@ -94,7 +94,10 @@ export class ArgumentGridModel {
         };
         if (row.extraEntries) {
           for (const [k, v] of Object.entries(row.extraEntries)) {
-            if (!(k in obj)) {
+            if (
+              k !== '__proto__' &&
+              !Object.prototype.hasOwnProperty.call(obj, k)
+            ) {
               obj[k] = v;
             }
           }

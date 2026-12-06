@@ -418,7 +418,7 @@ namespace Dorc.Core.VariableResolution
             entries[key] = new CandidateEntry(
                 strRepr,
                 valObj,
-                isArray ? PropertyResolutionValueType.StringArray : valType,
+                isArray && valObj is string or string[] ? PropertyResolutionValueType.StringArray : valType,
                 PropertyResolutionSource.BuiltInScopeOption,
                 envName,
                 existingIsSecure,
@@ -800,7 +800,7 @@ namespace Dorc.Core.VariableResolution
                             resolvedElements.Add(val);
                         }
                     }
-                    else if (elemRes.Diagnostic == PropertyResolutionDiagnostic.ExpressionCompileError)
+                    else if (elemRes.RawResolvedObject == null)
                     {
                         return new EvaluatedResult(
                             entry.Source,
@@ -810,10 +810,10 @@ namespace Dorc.Core.VariableResolution
                             PropertyResolutionValueType.StringArray,
                             anySecure,
                             false,
-                            PropertyResolutionDiagnostic.ExpressionCompileError,
+                            elemRes.Diagnostic,
                             null);
                     }
-                    else if (elemRes.RawResolvedObject != null)
+                    else
                     {
                         var val = Convert.ToString(elemRes.RawResolvedObject) ?? string.Empty;
                         accumulatedChars += val.Length;
@@ -1152,6 +1152,31 @@ namespace Dorc.Core.VariableResolution
                                 ?? (anyNonStringInConcat
                                     ? PropertyResolutionDiagnostic.NonStringInConcatenation
                                     : PropertyResolutionDiagnostic.ValueTruncated);
+
+                if (childSpecialDiagnostic != null &&
+                    !anyNonStringInConcat &&
+                    !valueTruncated &&
+                    finalStr.StartsWith(ExpressionMarker, StringComparison.Ordinal))
+                {
+                    var recoveredEval = EvaluateCandidateValue(
+                        propertyName,
+                        rawString,
+                        finalStr,
+                        PropertyResolutionValueType.String,
+                        anyChildSecure,
+                        entry,
+                        snapshot,
+                        localChain);
+                    if (recoveredEval.Diagnostic is PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault)
+                    {
+                        return recoveredEval with { Diagnostic = finalDiag };
+                    }
+
+                    if (recoveredEval.Diagnostic == PropertyResolutionDiagnostic.ExpressionCompileError)
+                    {
+                        return recoveredEval;
+                    }
+                }
 
                 var specialChainRhs = anyChildSecure
                     ? RequestPropertyRedaction.Marker
