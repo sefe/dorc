@@ -109,12 +109,10 @@
     "tokens": []
   },
   {
-    "name": "legacy-space-in-token-name",
+    "name": "rejects-space-in-token-name",
     "input": "$Has Space$",
-    "throwsInCSharp": false,
-    "tokens": [
-      { "kind": "variable", "value": "Has Space" }
-    ]
+    "throwsInCSharp": true,
+    "tokens": []
   },
   {
     "name": "rejects-leading-space-in-token-name",

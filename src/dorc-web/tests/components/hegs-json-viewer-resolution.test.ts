@@ -476,21 +476,10 @@ describe('variable-token-parser', () => {
       { kind: 'unclosed-token', rawText: '$Unclosed' }
     ]);
 
-    // Legacy single-line space-separated names ($Web Tier$) remain parsable;
-    // leading/trailing spaces ($ Web Tier$) and slashes ($Service/Url$) are rejected.
+    // Variable tokens allow [A-Za-z0-9_.-] and disallow whitespace ($Web Tier$) or slashes ($Service/Url$)
     expect(parseVariableTokens('https://$Web Tier$:8443')).to.deep.equal([
       { kind: 'static', value: 'https://', rawText: 'https://' },
-      {
-        kind: 'variable',
-        variableName: 'Web Tier',
-        rawText: '$Web Tier$',
-        syntax: 'dollar'
-      },
-      { kind: 'static', value: ':8443', rawText: ':8443' }
-    ]);
-    expect(parseVariableTokens('https://$ Web Tier$:8443')).to.deep.equal([
-      { kind: 'static', value: 'https://', rawText: 'https://' },
-      { kind: 'unclosed-token', rawText: '$ Web Tier$:8443' }
+      { kind: 'unclosed-token', rawText: '$Web Tier$:8443' }
     ]);
     expect(parseVariableTokens('$Service/Url$/api')).to.deep.equal([
       { kind: 'unclosed-token', rawText: '$Service/Url$/api' }

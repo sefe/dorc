@@ -223,7 +223,7 @@ namespace Dorc.Core.VariableResolution
                 if (closing > i + 1)
                 {
                     var candidate = rawValue.Substring(i + 1, closing - (i + 1));
-                    if (VariableTokenRules.IsValidParsableTokenName(candidate))
+                    if (VariableTokenRules.IsValidTokenName(candidate))
                     {
                         if (string.Equals(candidate, targetPropertyName, StringComparison.OrdinalIgnoreCase))
                         {
@@ -251,7 +251,7 @@ namespace Dorc.Core.VariableResolution
                     return idx;
                 }
 
-                if (ch != ' ' && !VariableTokenRules.IsValidTokenNameCharacter(ch))
+                if (!VariableTokenRules.IsValidTokenNameCharacter(ch))
                 {
                     return -1;
                 }

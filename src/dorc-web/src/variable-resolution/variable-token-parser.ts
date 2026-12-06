@@ -46,19 +46,6 @@ export function isValidVariableTokenName(candidate: string): boolean {
   return VARIABLE_TOKEN_NAME_PATTERN.test(candidate);
 }
 
-export function isValidParsableVariableTokenName(candidate: string): boolean {
-  if (!candidate || candidate.startsWith(' ') || candidate.endsWith(' ')) {
-    return false;
-  }
-  for (let idx = 0; idx < candidate.length; idx++) {
-    const ch = candidate[idx];
-    if (ch !== ' ' && !isValidTokenNameChar(ch)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export function validateVariableName(name: string | null | undefined): string | null {
   if (!name || name.trim().length === 0) {
     return 'Please specify a Variable Name';
@@ -117,7 +104,7 @@ function findClosingVariableTokenDollar(value: string, startIndex: number): numb
     if (ch === '$') {
       return idx;
     }
-    if (ch !== ' ' && !isValidTokenNameChar(ch)) {
+    if (!isValidTokenNameChar(ch)) {
       return -1;
     }
   }
@@ -220,11 +207,11 @@ export function parseVariableTokens(
       continue;
     }
 
-    // Standard $TokenName$ (canonical or legacy single-line space-separated name)
+    // Standard $TokenName$ with allowed token characters [A-Za-z0-9_.-]+
     const nextDollar = findClosingVariableTokenDollar(input, i + 1);
     if (nextDollar > i + 1) {
       const varName = input.slice(i + 1, nextDollar);
-      if (isValidParsableVariableTokenName(varName)) {
+      if (isValidVariableTokenName(varName)) {
         flushStatic();
         tokens.push({
           kind: 'variable',

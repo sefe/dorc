@@ -1057,10 +1057,7 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(@"\\srv\ADMIN$\System32\IPC$", ((StaticToken)tokens3[0]).Value);
 
             // Legacy single-line space-separated variable tokens remain parsable for backwards compatibility
-            var legacySpaceTokens = parser.Parse(@"https://$Web Tier$:8443").ToList();
-            Assert.HasCount(3, legacySpaceTokens);
-            Assert.IsInstanceOfType<PropertyToken>(legacySpaceTokens[1]);
-            Assert.AreEqual("Web Tier", ((PropertyToken)legacySpaceTokens[1]).Value);
+            Assert.Throws<InvalidOperationException>(() => parser.Parse(@"https://$Web Tier$:8443").ToList());
 
             // Slashes, leading/trailing spaces, and newlines inside $...$ are rejected
             Assert.ThrowsExactly<InvalidOperationException>(() => parser.Parse(@"https://$ Leading$:8443").ToList());

@@ -43,12 +43,12 @@ namespace Dorc.Core.VariableResolution
                     continue;
                 }
 
-                // Standard $TokenName$ (canonical or legacy single-line space-separated name)
+                // Standard $TokenName$ with allowed token characters [A-Za-z0-9_.-]+
                 var nextDollar = FindClosingPropertyTokenDollar(value, i + 1);
                 if (nextDollar > i + 1)
                 {
                     var candidate = value.Substring(i + 1, nextDollar - (i + 1));
-                    if (VariableTokenRules.IsValidParsableTokenName(candidate))
+                    if (VariableTokenRules.IsValidTokenName(candidate))
                     {
                         if (currentValue.Length > 0)
                         {
@@ -81,7 +81,7 @@ namespace Dorc.Core.VariableResolution
                     return idx;
                 }
 
-                if (ch != ' ' && !VariableTokenRules.IsValidTokenNameCharacter(ch))
+                if (!VariableTokenRules.IsValidTokenNameCharacter(ch))
                 {
                     return -1;
                 }

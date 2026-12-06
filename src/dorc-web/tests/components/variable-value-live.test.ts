@@ -109,17 +109,19 @@ describe('variable value cell', () => {
     await settle();
     expect(ctrl.value.Value).to.equal('\\\\$BaseHost$\\E$$\\Apps');
 
-    // 3. Where Used with dependents + IsIncomplete = true
+    // 3. Where Used with dependents + IsComplete = false
     whereUsedSpy.mockReturnValueOnce(
-      of([
-        {
-          PropertyName: 'ConsumerUrl',
-          Scope: 'Endur-UT1',
-          PropertyValueFilter: 'Endur-UT1',
-          RawValueSnippet: 'https://$BaseHost$/api',
-          IsIncomplete: true
-        }
-      ]) as any
+      of({
+        Items: [
+          {
+            PropertyName: 'ConsumerUrl',
+            Scope: 'Endur-UT1',
+            PropertyValueFilter: 'Endur-UT1',
+            RawValueSnippet: 'https://$BaseHost$/api'
+          }
+        ],
+        IsComplete: false
+      }) as any
     );
 
     const whereUsedBtn = ctrl.shadowRoot?.querySelector(

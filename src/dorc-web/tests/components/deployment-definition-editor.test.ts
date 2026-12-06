@@ -113,8 +113,8 @@ describe('deployment-definition-editor', () => {
         'Secret_Token',
         {
           PropertyName: 'Secret_Token',
-          Source: 'Environment',
-          Diagnostic: 'Masked'
+          Source: 'EnvironmentScope',
+          Diagnostic: 'Redacted'
         }
       ],
       [
