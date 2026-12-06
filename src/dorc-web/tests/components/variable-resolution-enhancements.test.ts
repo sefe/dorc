@@ -263,33 +263,29 @@ describe('DollarTokenAutocompleteController', () => {
 });
 
 describe('ArgumentGridModel', () => {
-  it('preserves multi-key objects, raw entries, and handles edits without data loss', () => {
-    const model = new ArgumentGridModel([
+  it('preserves typed values, empty objects, multi-key objects, raw entries, and handles edits without data loss', () => {
+    const original = [
       { sourcePath: 'C:\\Build' },
       { destinationPath: '${Dest}', extraMeta: 42 },
       {},
+      { count: 2 },
+      { nested: { flag: true } },
       { nullableVal: null },
       'raw-positional-arg',
       123
-    ]);
+    ];
+    const model = new ArgumentGridModel(original);
 
-    expect(model.getRows()).to.deep.equal([
-      { key: 'sourcePath', value: 'C:\\Build', extraEntries: undefined },
-      {
-        key: 'destinationPath',
-        value: '${Dest}',
-        extraEntries: { extraMeta: 42 }
-      },
-      { key: '', value: '', extraEntries: undefined },
-      { key: 'nullableVal', value: '', extraEntries: undefined },
-      {
-        key: '',
-        value: 'raw-positional-arg',
-        extraEntries: undefined,
-        rawEntry: 'raw-positional-arg'
-      },
-      { key: '', value: '123', extraEntries: undefined, rawEntry: 123 }
-    ]);
+    // Unedited round-trip preserves exact types, nested objects, nulls, and empty objects
+    expect(model.toJsonArray()).to.deep.equal(original);
+
+    const rows = model.getRows();
+    expect(rows[3].value).to.equal('2');
+    expect(rows[4].value).to.equal('{"flag":true}');
+
+    // No-op setRow preserves rawEntry
+    model.setRow(3, 'count', '2');
+    expect(model.toJsonArray()[3]).to.deep.equal({ count: 2 });
 
     model.setRow(-1, 'ignored', 'ignored');
     model.setRow(99, 'ignored', 'ignored');
@@ -302,7 +298,9 @@ describe('ArgumentGridModel', () => {
     expect(model.toJsonArray()).to.deep.equal([
       { sourcePath: 'C:\\Build' },
       { destinationPath: '${NewDest}', extraMeta: 42 },
-      { nullableVal: '' },
+      { count: 2 },
+      { nested: { flag: true } },
+      { nullableVal: null },
       'raw-positional-arg',
       123,
       { addedKey: 'addedVal' }

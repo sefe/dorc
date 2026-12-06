@@ -25,17 +25,24 @@ export class ArgumentGridModel {
       if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
         const entries = Object.entries(item as Record<string, unknown>);
         if (entries.length === 0) {
-          return { key: '', value: '' };
+          return { key: '', value: '', rawEntry: item };
         }
         const [firstKey, firstValue] = entries[0];
         const extraEntries: Record<string, unknown> = {};
         for (let i = 1; i < entries.length; i++) {
           extraEntries[entries[i][0]] = entries[i][1];
         }
+        const displayValue =
+          firstValue === null || firstValue === undefined
+            ? ''
+            : typeof firstValue === 'object'
+              ? JSON.stringify(firstValue)
+              : String(firstValue);
         return {
           key: firstKey,
-          value: firstValue === null || firstValue === undefined ? '' : String(firstValue),
-          extraEntries: Object.keys(extraEntries).length > 0 ? extraEntries : undefined
+          value: displayValue,
+          extraEntries: Object.keys(extraEntries).length > 0 ? extraEntries : undefined,
+          rawEntry: item
         };
       }
       return {
@@ -56,6 +63,9 @@ export class ArgumentGridModel {
   setRow(index: number, key: string, value: string): void {
     if (index < 0 || index >= this.rows.length) return;
     const existing = this.rows[index];
+    if (key === existing.key && value === existing.value) {
+      return;
+    }
     this.rows[index] = {
       key,
       value,
@@ -76,7 +86,7 @@ export class ArgumentGridModel {
     return this.rows
       .filter(row => row.rawEntry !== undefined || row.key.trim().length > 0 || row.value.length > 0)
       .map(row => {
-        if (row.rawEntry !== undefined && row.key.trim().length === 0) {
+        if (row.rawEntry !== undefined) {
           return row.rawEntry;
         }
         const obj: Record<string, unknown> = {
