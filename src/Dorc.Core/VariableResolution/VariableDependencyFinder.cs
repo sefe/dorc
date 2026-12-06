@@ -181,7 +181,10 @@ namespace Dorc.Core.VariableResolution
         {
             try
             {
-                foreach (var token in _parser.Parse(rawValue))
+                // Materialize all tokens so trailing malformed tokens (e.g. "$Target$ $Unclosed")
+                // are always validated before returning a match.
+                var tokens = _parser.Parse(rawValue).ToList();
+                foreach (var token in tokens)
                 {
                     if (token is PropertyToken propertyToken &&
                         string.Equals(propertyToken.Value, targetPropertyName, StringComparison.OrdinalIgnoreCase))

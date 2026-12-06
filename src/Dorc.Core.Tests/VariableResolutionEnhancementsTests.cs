@@ -96,6 +96,19 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(1, nonThrowing.Count);
             Assert.IsNotNull(nonThrowing[0].CollisionDiagnostic);
             StringAssert.Contains(nonThrowing[0].CollisionDiagnostic, "ServerNames_A_B");
+
+            // Tags containing characters disallowed in variable tokens (e.g. '/') are skipped in
+            // deployment mode and reported with a diagnostic in preview mode.
+            var unsupportedTag = new (string? Name, IEnumerable<string> Tags)[]
+            {
+                ("SRV-1", new[] { "Web/API" })
+            };
+            Assert.AreEqual(0, TagTokenNamer.GroupByNormalizedTag("ServerNames_", unsupportedTag, throwOnCollision: true).Count);
+            var unsupportedPreview = TagTokenNamer.GroupByNormalizedTag("ServerNames_", unsupportedTag, throwOnCollision: false);
+            Assert.AreEqual(1, unsupportedPreview.Count);
+            Assert.AreEqual(0, unsupportedPreview[0].Values.Count);
+            Assert.IsNotNull(unsupportedPreview[0].CollisionDiagnostic);
+            StringAssert.Contains(unsupportedPreview[0].CollisionDiagnostic, "Web/API");
         }
 
         [TestMethod]
@@ -176,18 +189,20 @@ namespace Dorc.Core.Tests
                 new PropertyValueDto { Id = 5, Property = new PropertyApiModel { Name = "ConnStr", Secure = false }, PropertyValueFilter = null!, Value = "Server=$DbHost$" },
                 new PropertyValueDto { Id = 6, Property = new PropertyApiModel { Name = "LongUrl", Secure = false }, PropertyValueFilter = "QA-01", Value = $"{longPrefix}://$DBHOST$/api" },
                 new PropertyValueDto { Id = 7, Property = new PropertyApiModel { Name = "FallbackMatch", Secure = false }, PropertyValueFilter = "QA-01", Value = "Cost=$50;Host=$DbHost$" },
-                new PropertyValueDto { Id = 8, Property = new PropertyApiModel { Name = "AdjacentFallback", Secure = false }, PropertyValueFilter = "QA-01", Value = "Cost=$50;Host=$DbHost$$Port$" }
+                new PropertyValueDto { Id = 8, Property = new PropertyApiModel { Name = "AdjacentFallback", Secure = false }, PropertyValueFilter = "QA-01", Value = "Cost=$50;Host=$DbHost$$Port$" },
+                new PropertyValueDto { Id = 9, Property = new PropertyApiModel { Name = "TrailingUnclosed", Secure = false }, PropertyValueFilter = "QA-01", Value = "$DbHost$ $Unclosed" }
             });
-            valuesSource.GetNonSecurePropertyValuesAfterId(8, 500, "DbHost").Returns(Array.Empty<PropertyValueDto>());
+            valuesSource.GetNonSecurePropertyValuesAfterId(9, 500, "DbHost").Returns(Array.Empty<PropertyValueDto>());
 
             var found = finder.FindDependents("  DbHost ", user);
             Assert.IsTrue(found.PropertyExists);
             Assert.IsTrue(found.Response.IsComplete);
-            Assert.AreEqual(4, found.Response.Items.Count);
+            Assert.AreEqual(5, found.Response.Items.Count);
             Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "ConnStr" && i.Scope == "Default"));
             Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "LongUrl" && i.RawValueSnippet.Length == 120 && i.RawValueSnippet.EndsWith("...")));
             Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "FallbackMatch" && i.IsUnparseable));
             Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "AdjacentFallback" && i.IsUnparseable));
+            Assert.IsTrue(found.Response.Items.Any(i => i.PropertyName == "TrailingUnclosed" && i.IsUnparseable));
 
             // Exception mid-scan sets IsComplete = false
             valuesSource.GetNonSecurePropertyValuesAfterId(0, 500, "DbHost").Returns(_ => throw new InvalidOperationException("DB timeout"));

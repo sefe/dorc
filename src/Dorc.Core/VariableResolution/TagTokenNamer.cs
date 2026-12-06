@@ -60,6 +60,20 @@ namespace Dorc.Core.VariableResolution
                 var normalizedTag = NormalizeTag(kvp.Key);
                 var tokenName = $"{prefix}{normalizedTag}";
 
+                if (!VariableTokenRules.IsValidTokenName(tokenName))
+                {
+                    if (!throwOnCollision)
+                    {
+                        groups[normalizedTag] = new TagTokenGroup(
+                            tokenName,
+                            normalizedTag,
+                            Array.Empty<string>(),
+                            $"Tag '{kvp.Key}' contains characters not allowed in variable tokens ('{tokenName}'). Only letters, digits, '_', '.', and '-' are supported.");
+                    }
+
+                    continue;
+                }
+
                 if (emittedKeys.TryGetValue(normalizedTag, out var conflictingTag))
                 {
                     var diagnostic =
