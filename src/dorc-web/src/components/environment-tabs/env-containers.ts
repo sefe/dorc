@@ -460,6 +460,7 @@ export class EnvContainers extends PageEnvBase {
       })
       .subscribe({
         next: () => {
+          defaultVariableResolutionClientCache.clear();
           Notification.show(`Container ${item.Name} detached`, {
             theme: 'success',
             position: 'bottom-start',
@@ -482,7 +483,10 @@ export class EnvContainers extends PageEnvBase {
     new RefDataContainersApi(dorcApiConfiguration)
       .refDataContainersIdDelete({ id: item.Id })
       .subscribe({
-        next: () => this.loadContainers(),
+        next: () => {
+          defaultVariableResolutionClientCache.clear();
+          this.loadContainers();
+        },
         error: (err: any) =>
           Notification.show(
             `Failed to delete container definition: ${err.response ?? err.message ?? err}`,
@@ -493,6 +497,7 @@ export class EnvContainers extends PageEnvBase {
 
   private onMutated(e: CustomEvent) {
     this.attachDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     if (e.detail?.message) {
       Notification.show(e.detail.message, {
         theme: 'success',
@@ -505,6 +510,7 @@ export class EnvContainers extends PageEnvBase {
 
   private onSaved() {
     this.editDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     this.loadContainers();
   }
 }

@@ -346,6 +346,15 @@ namespace Dorc.Core
 
         public IReadOnlyList<ScopeOptionDescriptorApiModel> GetGlobalScopeOptionDescriptors(System.Security.Principal.IPrincipal user)
         {
+            return GetGlobalScopeOptionDescriptors(user, CancellationToken.None);
+        }
+
+        public IReadOnlyList<ScopeOptionDescriptorApiModel> GetGlobalScopeOptionDescriptors(
+            System.Security.Principal.IPrincipal user,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
             var descriptors = new List<ScopeOptionDescriptorApiModel>
             {
                 BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentName, "Environment", "Target environment name (select a Scope to preview)"),
@@ -365,20 +374,47 @@ namespace Dorc.Core
                 BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvOwnerEmails, "Environment", "Environment owner email addresses (semicolon-delimited)")
             };
 
-            var servers = (_serversPersistentSource.GetServers(user) ?? Array.Empty<ServerApiModel>()).ToArray();
-            AddTagDescriptors(
-                descriptors,
-                PropertyValueScopeOptionsFixed.ServerNames,
-                "Servers",
-                servers.Select(s => ((string?)s.Name, (IEnumerable<string>)(s.Tags ?? Array.Empty<string>()))));
-
             var accessibleEnvironments = _environmentsPersistentSource?.GetEnvironments(user)?.ToArray()
                                          ?? Array.Empty<EnvironmentApiModel>();
 
-            var databasesByEnv = accessibleEnvironments
-                .Select(env => (_databasesPersistentSource.GetDatabasesForEnvId(env.EnvironmentId) ?? Array.Empty<DatabaseApiModel>())
-                    .ToArray())
-                .ToArray();
+            if (_environmentsPersistentSource != null)
+            {
+                var serversByEnv = new List<ServerApiModel[]>(accessibleEnvironments.Length);
+                foreach (var env in accessibleEnvironments)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    serversByEnv.Add((_serversPersistentSource.GetServersForEnvId(env.EnvironmentId) ?? Array.Empty<ServerApiModel>()).ToArray());
+                }
+
+                AddEnvScopedTagDescriptors(
+                    descriptors,
+                    PropertyValueScopeOptionsFixed.ServerNames,
+                    "Servers",
+                    serversByEnv.Select(srvs => srvs.Select(s => ((string?)s.Name, (IEnumerable<string>)(s.Tags ?? Array.Empty<string>())))));
+            }
+            else
+            {
+                var servers = (_serversPersistentSource.GetServers(user) ?? Array.Empty<ServerApiModel>()).ToArray();
+                AddTagDescriptors(
+                    descriptors,
+                    PropertyValueScopeOptionsFixed.ServerNames,
+                    "Servers",
+                    servers.Select(s => ((string?)s.Name, (IEnumerable<string>)(s.Tags ?? Array.Empty<string>()))));
+            }
+
+            var databasesByEnv = new List<DatabaseApiModel[]>(accessibleEnvironments.Length);
+            var containersByEnv = new List<ContainerApiModel[]>(accessibleEnvironments.Length);
+            var cloudResourcesByEnv = new List<CloudResourceApiModel[]>(accessibleEnvironments.Length);
+            var apiRegistrationsByEnv = new List<ApiRegistrationApiModel[]>(accessibleEnvironments.Length);
+
+            foreach (var env in accessibleEnvironments)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                databasesByEnv.Add((_databasesPersistentSource.GetDatabasesForEnvId(env.EnvironmentId) ?? Array.Empty<DatabaseApiModel>()).ToArray());
+                containersByEnv.Add((_containersPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ContainerApiModel>()).ToArray());
+                cloudResourcesByEnv.Add((_cloudResourcesPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<CloudResourceApiModel>()).ToArray());
+                apiRegistrationsByEnv.Add((_apiRegistrationsPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ApiRegistrationApiModel>()).ToArray());
+            }
 
             AddEnvScopedTagDescriptors(
                 descriptors,
@@ -391,10 +427,6 @@ namespace Dorc.Core
                 "Databases",
                 databasesByEnv.Select(dbs => dbs.Select(d => ((string?)d.Name, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>())))));
 
-            var containersByEnv = accessibleEnvironments
-                .Select(env => (_containersPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ContainerApiModel>())
-                    .ToArray())
-                .ToArray();
             if (containersByEnv.Any(c => c.Length > 0))
             {
                 descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentContainers, "Containers", "Container details attached to the target environment"));
@@ -405,10 +437,6 @@ namespace Dorc.Core
                     containersByEnv.Select(cs => cs.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags)))));
             }
 
-            var cloudResourcesByEnv = accessibleEnvironments
-                .Select(env => (_cloudResourcesPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<CloudResourceApiModel>())
-                    .ToArray())
-                .ToArray();
             if (cloudResourcesByEnv.Any(c => c.Length > 0))
             {
                 descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentCloudResources, "CloudResources", "Cloud resource details attached to the target environment"));
@@ -419,10 +447,6 @@ namespace Dorc.Core
                     cloudResourcesByEnv.Select(cs => cs.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags)))));
             }
 
-            var apiRegistrationsByEnv = accessibleEnvironments
-                .Select(env => (_apiRegistrationsPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ApiRegistrationApiModel>())
-                    .ToArray())
-                .ToArray();
             if (apiRegistrationsByEnv.Any(a => a.Length > 0))
             {
                 descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentApiRegistrations, "ApiRegistrations", "API registration details attached to the target environment"));

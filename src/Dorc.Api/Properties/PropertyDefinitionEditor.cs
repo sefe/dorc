@@ -320,6 +320,8 @@ namespace Dorc.Api.Properties
                     };
                 }
 
+                _previewSnapshotCache?.InvalidateAll();
+
                 foreach (var (id, encryptedValue) in encryptedUpdates)
                 {
                     _propertyValuesPersistentSource.UpdatePropertyValue(id, encryptedValue);

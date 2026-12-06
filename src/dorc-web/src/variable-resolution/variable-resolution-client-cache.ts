@@ -341,13 +341,15 @@ export class VariableResolutionClientCache {
       resolveBatch = res;
       rejectBatch = rej;
     });
+    // Prevent unhandled rejection events if transport fails or clear() aborts
+    // when no second concurrent caller awaits the derived inFlightMap entries.
+    batchPromise.catch(() => undefined);
 
     for (const name of namesToFetch) {
       const lower = name.toLowerCase();
-      inFlightMap.set(
-        lower,
-        batchPromise.then(map => map.get(lower))
-      );
+      const entryPromise = batchPromise.then(map => map.get(lower));
+      entryPromise.catch(() => undefined);
+      inFlightMap.set(lower, entryPromise);
     }
 
     try {

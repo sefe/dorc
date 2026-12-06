@@ -856,6 +856,24 @@ describe('VariableResolutionClientCache', () => {
       cssClass: 'token-error',
       badgeLabel: 'Preview unavailable'
     });
+
+    // clear() before coalesce timer fires rejects pending waiter cleanly with AbortError
+    const pendingCache = new VariableResolutionClientCache({
+      transport: async () => []
+    });
+    const pendingPromise = pendingCache.resolveVariables(
+      { locationKind: 'raw-json', environmentName: 'DEV1' },
+      ['PendingVar']
+    );
+    pendingCache.clear();
+    let pendingErr: unknown;
+    try {
+      await pendingPromise;
+    } catch (err) {
+      pendingErr = err;
+    }
+    expect(pendingErr).to.be.instanceOf(DOMException);
+    expect((pendingErr as DOMException).name).to.equal('AbortError');
   });
 });
 

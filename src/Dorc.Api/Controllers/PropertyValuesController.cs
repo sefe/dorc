@@ -128,13 +128,39 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<ScopeOptionDescriptorApiModel>))]
         [SwaggerResponse(StatusCodes.Status400BadRequest)]
         [SwaggerResponse(StatusCodes.Status403Forbidden)]
+        [SwaggerResponse(StatusCodes.Status429TooManyRequests)]
         [Route("ScopeOptionDescriptors")]
         public IActionResult GetScopeOptionDescriptors(string? propertyValueScope)
         {
+            if (!_variablePreviewAuthorizer.TryAcquirePreviewPermit(User))
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, "Preview rate limit exceeded.");
+            }
+
+            var cancellationToken = HttpContext?.RequestAborted ?? CancellationToken.None;
+
             if (string.IsNullOrWhiteSpace(propertyValueScope))
             {
-                var descriptors = _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(User);
-                return Ok(descriptors.ToList());
+                var userKey = User?.FindFirst("oid")?.Value
+                    ?? User?.FindFirst("sub")?.Value
+                    ?? User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                    ?? User?.Identity?.Name
+                    ?? "anonymous";
+                var cacheKey = $"globalScopeDescriptors|{userKey}";
+                if (_previewSnapshotCache != null &&
+                    _previewSnapshotCache.TryGet<List<ScopeOptionDescriptorApiModel>>(cacheKey, out var cached) &&
+                    cached != null)
+                {
+                    return Ok(cached);
+                }
+
+                var cacheVersion = _previewSnapshotCache?.Version ?? 0;
+                var descriptors = (_variableScopeOptionsResolver is VariableScopeOptionsResolver concreteResolver
+                    ? concreteResolver.GetGlobalScopeOptionDescriptors(User!, cancellationToken)
+                    : _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(User!)).ToList();
+
+                _previewSnapshotCache?.SetIfVersion(cacheKey, descriptors, TimeSpan.FromSeconds(30), cacheVersion);
+                return Ok(descriptors);
             }
 
             var envName = propertyValueScope.Trim();
@@ -213,14 +239,16 @@ namespace Dorc.Api.Controllers
                     return;
                 }
 
+                var cacheVersion = _previewSnapshotCache?.Version ?? 0;
                 var ownerIds = _environmentsPersistentSource.GetEnvironmentOwnerIds(environment.EnvironmentId);
                 if (ownerIds.Count == 0)
                 {
-                    _previewSnapshotCache?.Set(cacheKey, new List<string>(), OwnerEmailCacheTtl);
+                    _previewSnapshotCache?.SetIfVersion(cacheKey, new List<string>(), OwnerEmailCacheTtl, cacheVersion);
                     return;
                 }
 
                 var emails = new List<string>();
+                var hadLookupFailure = false;
                 foreach (var ownerId in ownerIds)
                 {
                     try
@@ -233,12 +261,16 @@ namespace Dorc.Api.Controllers
                     }
                     catch (Exception ex)
                     {
+                        hadLookupFailure = true;
                         _logger.LogWarning(ex, "Failed to resolve owner email for owner ID '{OwnerId}' in '{EnvironmentName}'",
                             ownerId, environment.EnvironmentName);
                     }
                 }
 
-                _previewSnapshotCache?.Set(cacheKey, emails, OwnerEmailCacheTtl);
+                if (!hadLookupFailure)
+                {
+                    _previewSnapshotCache?.SetIfVersion(cacheKey, emails, OwnerEmailCacheTtl, cacheVersion);
+                }
 
                 if (emails.Count > 0 && environment.Details != null)
                 {
@@ -497,6 +529,7 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(PropertyUsageResponseApiModel))]
         [SwaggerResponse(StatusCodes.Status400BadRequest)]
         [SwaggerResponse(StatusCodes.Status404NotFound)]
+        [SwaggerResponse(StatusCodes.Status429TooManyRequests)]
         [HttpGet("WhereUsed")]
         public async Task<IActionResult> GetWhereUsed(
             string propertyName,

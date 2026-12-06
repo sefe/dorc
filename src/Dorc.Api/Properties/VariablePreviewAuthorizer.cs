@@ -13,10 +13,12 @@ namespace Dorc.Api.Properties
     public sealed class VariablePreviewRateLimiter : IVariablePreviewRateLimiter
     {
         private const int MaxRequestsPerWindow = 60;
+        private const int PruneThreshold = 256;
         private static readonly TimeSpan WindowDuration = TimeSpan.FromMinutes(1);
 
         private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _userBuckets =
             new(StringComparer.OrdinalIgnoreCase);
+        private long _lastPruneTicks;
 
         public bool TryAcquirePreviewPermit(ClaimsPrincipal user)
         {
@@ -32,6 +34,8 @@ namespace Dorc.Api.Properties
 
             var now = DateTimeOffset.UtcNow;
             var cutoff = now - WindowDuration;
+            PruneIdleBucketsIfNeeded(now, cutoff);
+
             var bucket = _userBuckets.GetOrAdd(identityKey, _ => new Queue<DateTimeOffset>());
 
             lock (bucket)
@@ -48,6 +52,44 @@ namespace Dorc.Api.Properties
 
                 bucket.Enqueue(now);
                 return true;
+            }
+        }
+
+        private void PruneIdleBucketsIfNeeded(DateTimeOffset now, DateTimeOffset cutoff)
+        {
+            if (_userBuckets.Count <= PruneThreshold)
+            {
+                return;
+            }
+
+            var lastTicks = Interlocked.Read(ref _lastPruneTicks);
+            if (now.UtcTicks - lastTicks < WindowDuration.Ticks)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _lastPruneTicks, now.UtcTicks, lastTicks) != lastTicks)
+            {
+                return;
+            }
+
+            foreach (var kvp in _userBuckets)
+            {
+                var shouldRemove = false;
+                lock (kvp.Value)
+                {
+                    while (kvp.Value.Count > 0 && kvp.Value.Peek() <= cutoff)
+                    {
+                        kvp.Value.Dequeue();
+                    }
+
+                    shouldRemove = kvp.Value.Count == 0;
+                }
+
+                if (shouldRemove)
+                {
+                    _userBuckets.TryRemove(new KeyValuePair<string, Queue<DateTimeOffset>>(kvp.Key, kvp.Value));
+                }
             }
         }
     }

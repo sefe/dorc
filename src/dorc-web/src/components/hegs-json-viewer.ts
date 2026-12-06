@@ -1154,9 +1154,11 @@ export class HegsJsonViewer extends LitElement {
     } catch (err) {
       if (gen === this.fetchGeneration) {
         this.traces = new Map();
-        const isAbort =
-          err instanceof DOMException && err.name === 'AbortError';
-        this.tracesError = !isAbort;
+        const isSelfAbort =
+          controller.signal.aborted &&
+          err instanceof DOMException &&
+          err.name === 'AbortError';
+        this.tracesError = !isSelfAbort;
       }
     }
   }
@@ -1194,9 +1196,11 @@ export class HegsJsonViewer extends LitElement {
     } catch (err) {
       if (gen === this.compareFetchGeneration) {
         this.compareTraces = new Map();
-        const isAbort =
-          err instanceof DOMException && err.name === 'AbortError';
-        this.compareTracesError = !isAbort;
+        const isSelfAbort =
+          controller.signal.aborted &&
+          err instanceof DOMException &&
+          err.name === 'AbortError';
+        this.compareTracesError = !isSelfAbort;
       }
     }
   }
@@ -1678,21 +1682,28 @@ export class HegsJsonViewer extends LitElement {
       compareTrace,
       this.compareTracesError
     );
-    const isDiff = tracesDifferAcrossEnvironments(primaryTrace, compareTrace);
+    const compareDisplayValue =
+      this.compareTracesError && !compareTrace
+        ? 'Preview unavailable'
+        : comparePresented.effectiveDisplayValue;
+    const canCompare = Boolean(primaryTrace && compareTrace);
+    const isDiff = canCompare
+      ? tracesDifferAcrossEnvironments(primaryTrace, compareTrace)
+      : false;
 
     return html`
       <span class="inspector-label">Compare (${compareEnv})</span>
       <div class="inspector-compare-cell" part="inspector-compare">
-        <code class="inspector-code"
-          >${comparePresented.effectiveDisplayValue}</code
-        >
+        <code class="inspector-code">${compareDisplayValue}</code>
         <span class="token-chip ${compareBadge.cssClass}"
           >${compareBadge.badgeLabel}</span
         >
         ${
-          isDiff
-            ? html`<span class="inline-compare-diff">≠ Differs</span>`
-            : html`<span class="compare-match-badge">= Matches</span>`
+          canCompare
+            ? isDiff
+              ? html`<span class="inline-compare-diff">≠ Differs</span>`
+              : html`<span class="compare-match-badge">= Matches</span>`
+            : nothing
         }
       </div>
     `;
@@ -1753,13 +1764,21 @@ export class HegsJsonViewer extends LitElement {
           <span class="inspector-label">Raw</span>
           <code class="inspector-code">${rawDisplay}</code>
           <span class="inspector-label">Resolved</span>
-          <code class="inspector-code">${presented.effectiveDisplayValue}</code>
+          <code class="inspector-code"
+            >${
+              this.tracesError && !trace
+                ? 'Preview unavailable'
+                : presented.effectiveDisplayValue
+            }</code
+          >
           <span class="inspector-label">Diagnostic</span>
           <code class="inspector-code"
             >${
-              trace?.Diagnostic
-                ? `${trace.Diagnostic} — ${presented.diagnosticTitle}`
-                : presented.diagnosticTitle
+              this.tracesError && !trace
+                ? 'Preview request failed'
+                : trace?.Diagnostic
+                  ? `${trace.Diagnostic} — ${presented.diagnosticTitle}`
+                  : presented.diagnosticTitle
             }</code
           >
           ${

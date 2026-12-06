@@ -484,6 +484,7 @@ export class EnvCloud extends PageEnvBase {
       })
       .subscribe({
         next: () => {
+          defaultVariableResolutionClientCache.clear();
           Notification.show(`Cloud resource ${item.Name} detached`, {
             theme: 'success',
             position: 'bottom-start',
@@ -506,7 +507,10 @@ export class EnvCloud extends PageEnvBase {
     new RefDataCloudResourcesApi(dorcApiConfiguration)
       .refDataCloudResourcesIdDelete({ id: item.Id })
       .subscribe({
-        next: () => this.loadCloudResources(),
+        next: () => {
+          defaultVariableResolutionClientCache.clear();
+          this.loadCloudResources();
+        },
         error: (err: any) =>
           Notification.show(
             `Failed to delete cloud resource definition: ${err.response ?? err.message ?? err}`,
@@ -517,6 +521,7 @@ export class EnvCloud extends PageEnvBase {
 
   private onMutated(e: CustomEvent) {
     this.attachDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     if (e.detail?.message) {
       Notification.show(e.detail.message, {
         theme: 'success',
@@ -529,6 +534,7 @@ export class EnvCloud extends PageEnvBase {
 
   private onSaved() {
     this.editDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     this.loadCloudResources();
   }
 }

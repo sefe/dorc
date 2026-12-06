@@ -45,7 +45,7 @@ namespace Dorc.Core.Tests
                 new Dorc.ApiModel.EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "ENV-1" }
             });
 
-            serversSource.GetServers(user).Returns(new[]
+            serversSource.GetServersForEnvId(1).Returns(new[]
             {
                 new Dorc.ApiModel.ServerApiModel { Name = "SRV-STRAT-01", Tags = new[] { "STP Strategies" } },
                 new Dorc.ApiModel.ServerApiModel { Name = "SRV-WEB-01", Tags = new[] { "Web Tier" } },
@@ -81,7 +81,7 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(descriptors.ContainsKey("DbName_Reporting"));
 
             // Null return branch from sources
-            serversSource.GetServers(user).Returns((IEnumerable<Dorc.ApiModel.ServerApiModel>)null!);
+            serversSource.GetServersForEnvId(1).Returns((IEnumerable<Dorc.ApiModel.ServerApiModel>)null!);
             dbsSource.GetDatabasesForEnvId(1).Returns((IEnumerable<Dorc.ApiModel.DatabaseApiModel>)null!);
             containersSource.GetForEnvironmentId(1).Returns((IEnumerable<Dorc.ApiModel.ContainerApiModel>)null!);
             cloudSource.GetForEnvironmentId(1).Returns((IEnumerable<Dorc.ApiModel.CloudResourceApiModel>)null!);
@@ -112,7 +112,7 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(populated.ContainsKey("ApiRegistrationNames_TradeApi"));
 
             // Collision branch ("A B" vs "A_B")
-            serversSource.GetServers(user).Returns(new[]
+            serversSource.GetServersForEnvId(1).Returns(new[]
             {
                 new Dorc.ApiModel.ServerApiModel { Name = "SRV-1", Tags = new[] { "A B" } },
                 new Dorc.ApiModel.ServerApiModel { Name = "SRV-2", Tags = new[] { "A_B" } },

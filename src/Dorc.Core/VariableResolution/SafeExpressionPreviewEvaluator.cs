@@ -40,6 +40,14 @@ namespace Dorc.Core.VariableResolution
 
         private sealed class EvaluationContext
         {
+            public EvaluationContext(SemanticModel? semanticModel = null, SyntaxTree? scriptTree = null)
+            {
+                SemanticModel = semanticModel;
+                ScriptTree = scriptTree;
+            }
+
+            public SemanticModel? SemanticModel { get; }
+            public SyntaxTree? ScriptTree { get; }
             public int RemainingSteps = MaxEvaluationSteps;
             public int RemainingAllocatedChars = MaxTotalAllocatedChars;
             public Stopwatch Timer { get; } = Stopwatch.StartNew();
@@ -94,6 +102,16 @@ namespace Dorc.Core.VariableResolution
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
+            // Semantic & syntax check using runtime ScriptOptions without emitting IL or executing code.
+            // Run this before ParseExpression so valid multi-statement or using-prefixed scripts
+            // defer cleanly instead of being misclassified as compile errors.
+            var script = CSharpScript.Create(expressionText, ScriptOptions.Default);
+            var compilation = script.GetCompilation();
+            if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
+            {
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.CompileError, null);
+            }
+
             // Reject trailing comments/statements that ParseExpression would otherwise ignore
             var parsed = SyntaxFactory.ParseExpression(expressionText);
             if (parsed.GetLeadingTrivia().Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia)) ||
@@ -102,25 +120,14 @@ namespace Dorc.Core.VariableResolution
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
-            if (parsed.SyntaxTree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
-            {
-                return new ExpressionPreviewResult(ExpressionPreviewStatus.CompileError, null);
-            }
-
             if (parsed.ContainsDiagnostics || parsed.FullSpan.Length != expressionText.Length)
             {
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
-            // Semantic check using runtime ScriptOptions without emitting IL or executing code.
-            var script = CSharpScript.Create(expressionText, ScriptOptions.Default);
-            var compilation = script.GetCompilation();
-            if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
-            {
-                return new ExpressionPreviewResult(ExpressionPreviewStatus.CompileError, null);
-            }
-
-            var context = new EvaluationContext();
+            var scriptTree = compilation.SyntaxTrees.FirstOrDefault();
+            var semanticModel = scriptTree != null ? compilation.GetSemanticModel(scriptTree) : null;
+            var context = new EvaluationContext(semanticModel, scriptTree);
             if (!TryEvaluateNode(parsed, 0, context, out var rawResult) || rawResult == null)
             {
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
@@ -745,7 +752,74 @@ namespace Dorc.Core.VariableResolution
             }
 
             var branch = condBool ? conditional.WhenTrue : conditional.WhenFalse;
-            return TryEvaluateNode(branch, depth + 1, context, out result);
+            if (!TryEvaluateNode(branch, depth + 1, context, out var branchValue))
+            {
+                return false;
+            }
+
+            if (context.SemanticModel != null && context.ScriptTree != null)
+            {
+                var scriptNode = context.ScriptTree.GetRoot()
+                    .DescendantNodes()
+                    .OfType<ConditionalExpressionSyntax>()
+                    .FirstOrDefault(n => n.Span == conditional.Span);
+                if (scriptNode != null)
+                {
+                    var targetType = context.SemanticModel.GetTypeInfo(scriptNode).Type;
+                    if (targetType != null && !TryCoerceToSpecialType(branchValue, targetType.SpecialType, out branchValue))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            result = branchValue;
+            return true;
+        }
+
+        private static bool TryCoerceToSpecialType(object? value, SpecialType targetType, out object? coerced)
+        {
+            coerced = value;
+            if (value == null)
+            {
+                return true;
+            }
+
+            switch (targetType)
+            {
+                case SpecialType.System_Decimal:
+                    if (TryToDecimal(value, out var dec))
+                    {
+                        coerced = dec;
+                        return true;
+                    }
+                    return false;
+                case SpecialType.System_Double:
+                    if (TryToDouble(value, out var dbl))
+                    {
+                        coerced = dbl;
+                        return true;
+                    }
+                    return false;
+                case SpecialType.System_Int64:
+                    if (TryToInt64(value, out var lng))
+                    {
+                        coerced = lng;
+                        return true;
+                    }
+                    return false;
+                case SpecialType.System_Int32:
+                    if (TryToInt32(value, out var i))
+                    {
+                        coerced = i;
+                        return true;
+                    }
+                    return false;
+                case SpecialType.System_Single:
+                    return false;
+                default:
+                    return true;
+            }
         }
 
         private static bool TryEvaluateElementAccess(
@@ -1133,8 +1207,9 @@ namespace Dorc.Core.VariableResolution
                                   boundsCmp <= 0 &&
                                   TryCompareNumeric(args[0], args[1], out var lowCmp) &&
                                   TryCompareNumeric(args[0], args[2], out var highCmp):
-                    result = lowCmp < 0 ? args[1] : highCmp > 0 ? args[2] : args[0];
-                    return true;
+                    var clamped = lowCmp < 0 ? args[1]! : highCmp > 0 ? args[2]! : args[0]!;
+                    result = PromoteNumericTriple(args[0]!, args[1]!, args[2]!, clamped);
+                    return result != null;
 
                 case "Floor" when args.Length == 1:
                     switch (args[0])
@@ -1206,6 +1281,26 @@ namespace Dorc.Core.VariableResolution
             }
 
             return TryToInt32(pickLeft ? left : right, out var i) ? i : null;
+        }
+
+        private static object? PromoteNumericTriple(object a, object b, object c, object selected)
+        {
+            if (a is decimal || b is decimal || c is decimal)
+            {
+                return TryToDecimal(selected, out var dec) ? dec : null;
+            }
+
+            if (a is double || b is double || c is double)
+            {
+                return TryToDouble(selected, out var dbl) ? dbl : null;
+            }
+
+            if (a is long || b is long || c is long)
+            {
+                return TryToInt64(selected, out var lng) ? lng : null;
+            }
+
+            return TryToInt32(selected, out var i) ? i : null;
         }
 
         private static bool TryEvaluateConvertStaticMethod(

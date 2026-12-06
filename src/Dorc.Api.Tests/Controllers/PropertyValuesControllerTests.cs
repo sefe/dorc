@@ -556,6 +556,7 @@ namespace Dorc.Api.Tests.Controllers
             var throttled = await _controller.GetWhereUsed("DbHost", CancellationToken.None);
             Assert.IsInstanceOfType(throttled, typeof(ObjectResult));
             Assert.AreEqual(StatusCodes.Status429TooManyRequests, ((ObjectResult)throttled).StatusCode);
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(true);
 
             // 3. GetScopeOptionDescriptors sets EnvironmentName and formats string[] SampleValue
             var env = new EnvironmentApiModel { EnvironmentId = 7, EnvironmentName = "DEV-01", Details = new EnvironmentDetailsApiModel() };
@@ -595,6 +596,53 @@ namespace Dorc.Api.Tests.Controllers
             }
             Assert.IsFalse(limiter.TryAcquirePreviewPermit(oidUser));
             Assert.IsTrue(limiter.TryAcquirePreviewPermit(new ClaimsPrincipal()));
+
+            // 6. GetScopeOptionDescriptors enforces rate limit (429)
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(false);
+            var desc429 = _controller.GetScopeOptionDescriptors(null) as ObjectResult;
+            Assert.IsNotNull(desc429);
+            Assert.AreEqual(StatusCodes.Status429TooManyRequests, desc429!.StatusCode);
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(true);
+
+            // 7. PreviewSnapshotInvalidationFilter invalidates on 2xx mutation and skips GET / ByPage / 4xx
+            var filterCache = Substitute.For<IPreviewSnapshotCache>();
+            var filter = new PreviewSnapshotInvalidationFilter(filterCache);
+            var postCtx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                new ActionContext(
+                    new DefaultHttpContext { Request = { Method = HttpMethods.Put } },
+                    new Microsoft.AspNetCore.Routing.RouteData(),
+                    new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                    {
+                        ControllerName = "RefDataEnvironments",
+                        ActionName = "Put"
+                    }),
+                new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                controller: new object())
+            {
+                Result = new OkResult()
+            };
+            filter.OnActionExecuting(new Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext(
+                postCtx, new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(), new Dictionary<string, object?>(), new object()));
+            filter.OnActionExecuted(postCtx);
+            filterCache.Received(1).InvalidateAll();
+
+            // ByPage POST and GET should not invalidate
+            var byPageCtx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                new ActionContext(
+                    new DefaultHttpContext { Request = { Method = HttpMethods.Post } },
+                    new Microsoft.AspNetCore.Routing.RouteData(),
+                    new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                    {
+                        ControllerName = "RefDataServers",
+                        ActionName = "GetServersByPage"
+                    }),
+                new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                controller: new object())
+            {
+                Result = new OkResult()
+            };
+            filter.OnActionExecuted(byPageCtx);
+            filterCache.Received(1).InvalidateAll();
         }
 
         [TestMethod]

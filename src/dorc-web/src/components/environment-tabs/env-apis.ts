@@ -472,6 +472,7 @@ export class EnvApis extends PageEnvBase {
       })
       .subscribe({
         next: () => {
+          defaultVariableResolutionClientCache.clear();
           Notification.show(`API registration ${item.Name} detached`, {
             theme: 'success',
             position: 'bottom-start',
@@ -494,7 +495,10 @@ export class EnvApis extends PageEnvBase {
     new RefDataApiRegistrationsApi(dorcApiConfiguration)
       .refDataApiRegistrationsIdDelete({ id: item.Id })
       .subscribe({
-        next: () => this.loadApiRegistrations(),
+        next: () => {
+          defaultVariableResolutionClientCache.clear();
+          this.loadApiRegistrations();
+        },
         error: (err: any) =>
           Notification.show(
             `Failed to delete API registration definition: ${err.response ?? err.message ?? err}`,
@@ -505,6 +509,7 @@ export class EnvApis extends PageEnvBase {
 
   private onMutated(e: CustomEvent) {
     this.attachDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     if (e.detail?.message) {
       Notification.show(e.detail.message, {
         theme: 'success',
@@ -517,6 +522,7 @@ export class EnvApis extends PageEnvBase {
 
   private onSaved() {
     this.editDialogOpened = false;
+    defaultVariableResolutionClientCache.clear();
     this.loadApiRegistrations();
   }
 }

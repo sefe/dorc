@@ -307,5 +307,124 @@ namespace Dorc.Core.Tests
             Assert.AreEqual("\"\"", traces[2].ResolvedValueJson);
             Assert.AreEqual(PropertyResolutionDiagnostic.ValueTruncated, traces[3].Diagnostic);
         }
+
+        [TestMethod]
+        public void SafeExpressionPreviewEvaluator_ReReviewHardening_ScriptDeferralAndNumericPromotion()
+        {
+            var evaluator = new SafeExpressionPreviewEvaluator();
+
+            // Multi-statement / using-prefixed valid scripts defer instead of CompileError
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, evaluator.Evaluate("fn:using System; Math.Max(1, 2)").Status);
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, evaluator.Evaluate("fn:var x = 1; x + 2").Status);
+
+            // Math.Clamp numeric promotion across all 3 args
+            var clampDouble = evaluator.Evaluate("fn:System.Math.Clamp(5, 0.0, 10.0) / 2");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, clampDouble.Status);
+            Assert.AreEqual(2.5d, clampDouble.Value);
+
+            var clampDecimal = evaluator.Evaluate("fn:System.Math.Clamp(5, 0m, 10m) / 2");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, clampDecimal.Status);
+            Assert.AreEqual(2.5m, clampDecimal.Value);
+
+            var clampLong = evaluator.Evaluate("fn:System.Math.Clamp(5, 0L, 10L)");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, clampLong.Status);
+            Assert.AreEqual(5L, clampLong.Value);
+
+            // Conditional ?: numeric promotion
+            var ternDouble = evaluator.Evaluate("fn:(true ? 1 : 2.5) / 2");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, ternDouble.Status);
+            Assert.AreEqual(0.5d, ternDouble.Value);
+
+            var ternDecimal = evaluator.Evaluate("fn:(true ? 1 : 2.5m) / 2");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, ternDecimal.Status);
+            Assert.AreEqual(0.5m, ternDecimal.Value);
+
+            var ternCharInt = evaluator.Evaluate("fn:true ? 'a' : 1");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, ternCharInt.Status);
+            Assert.AreEqual(97, ternCharInt.Value);
+
+            var ternLong = evaluator.Evaluate("fn:true ? 1 : 2L");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, ternLong.Status);
+            Assert.AreEqual(1L, ternLong.Value);
+
+            // Float ternary defers cleanly
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, evaluator.Evaluate("fn:true ? 1 : 2.0f").Status);
+        }
+
+        [TestMethod]
+        public void PropertyResolutionTracer_ArrayBudgetBounds_AndScopeResolver_PerEnvServersAndCancellation()
+        {
+            var propValuesSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var scopeResolver = Substitute.For<IVariableScopeOptionsResolver>();
+            var user = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "dev") }, "Test"));
+
+            var hugeArrayJson = "[" + string.Join(",", Enumerable.Repeat("\"x\"", 2001)) + "]";
+            var overEvalBudgetJson = "[" + string.Join(",", Enumerable.Repeat("\"$Missing$\"", 1100)) + "]";
+            propValuesSource.GetGlobalProperties().Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "HugeArr", IsArray = true, Secure = false },
+                    Value = hugeArrayJson
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "ManyMissing", IsArray = true, Secure = false },
+                    Value = overEvalBudgetJson
+                }
+            });
+            scopeResolver.GetGlobalScopeOptionDescriptors(user).Returns(Array.Empty<ScopeOptionDescriptorApiModel>());
+
+            var tracer = new PropertyResolutionTracer(propValuesSource, scopeResolver);
+            var traces = tracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    PropertyNames = new List<string> { "HugeArr", "ManyMissing" }
+                },
+                environment: null,
+                user: user);
+
+            Assert.AreEqual(PropertyResolutionDiagnostic.BudgetExhausted, traces[0].Diagnostic);
+            Assert.IsNull(traces[0].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.BudgetExhausted, traces[1].Diagnostic);
+            Assert.IsNull(traces[1].ResolvedValueJson);
+
+            // Multi-environment server tag scoping: cross-env does NOT collide, within-env DOES collide
+            var propsSource = Substitute.For<IPropertiesPersistentSource>();
+            var serversSource = Substitute.For<IServersPersistentSource>();
+            var daemonsSource = Substitute.For<IDaemonsPersistentSource>();
+            var dbsSource = Substitute.For<IDatabasesPersistentSource>();
+            var userPermsSource = Substitute.For<IUserPermsPersistentSource>();
+            var containersSource = Substitute.For<IContainersPersistentSource>();
+            var cloudSource = Substitute.For<ICloudResourcesPersistentSource>();
+            var apisSource = Substitute.For<IApiRegistrationsPersistentSource>();
+            var envsSource = Substitute.For<IEnvironmentsPersistentSource>();
+
+            envsSource.GetEnvironments(user).Returns(new[]
+            {
+                new EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "ENV-1" },
+                new EnvironmentApiModel { EnvironmentId = 2, EnvironmentName = "ENV-2" }
+            });
+            serversSource.GetServersForEnvId(1).Returns(new[]
+            {
+                new ServerApiModel { Name = "SRV-1", Tags = new[] { "App Server" } }
+            });
+            serversSource.GetServersForEnvId(2).Returns(new[]
+            {
+                new ServerApiModel { Name = "SRV-2", Tags = new[] { "App_Server" } }
+            });
+
+            var realScopeResolver = new VariableScopeOptionsResolver(
+                propsSource, serversSource, daemonsSource, dbsSource, userPermsSource, containersSource, cloudSource, apisSource, envsSource);
+
+            var descriptors = realScopeResolver.GetGlobalScopeOptionDescriptors(user);
+            var appServerDesc = descriptors.Single(d => d.TokenName == "ServerNames_App_Server");
+            Assert.IsFalse(appServerDesc.HasCollision);
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            Assert.ThrowsExactly<OperationCanceledException>(() =>
+                realScopeResolver.GetGlobalScopeOptionDescriptors(user, cts.Token));
+        }
     }
 }

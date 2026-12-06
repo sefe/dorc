@@ -311,7 +311,9 @@ namespace Dorc.Core.VariableResolution
             }
             else if (user != null)
             {
-                var descriptors = _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(user);
+                var descriptors = _variableScopeOptionsResolver is VariableScopeOptionsResolver concreteScopeResolver
+                    ? concreteScopeResolver.GetGlobalScopeOptionDescriptors(user, cancellationToken)
+                    : _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(user);
                 foreach (var descriptor in descriptors)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -328,7 +330,8 @@ namespace Dorc.Core.VariableResolution
                     {
                         string[] arr => string.Join(", ", arr),
                         IEnumerable<string> seq => string.Join(", ", seq),
-                        var other => other?.ToString()
+                        null => null,
+                        var other => other.ToString()
                     };
                     entries[tokenName] = new CandidateEntry(
                         sampleText,
@@ -608,7 +611,21 @@ namespace Dorc.Core.VariableResolution
             if (TryParseJsonStringArray(rawString, out var parsedElements))
             {
                 const int maxExpandedElements = 2000;
-                var resolvedElements = new List<string>(Math.Min(parsedElements.Length, maxExpandedElements));
+                if (parsedElements.Length > maxExpandedElements)
+                {
+                    return new EvaluatedResult(
+                        entry.Source,
+                        entry.ScopeName,
+                        rawString,
+                        null,
+                        PropertyResolutionValueType.StringArray,
+                        entry.IsSecure,
+                        false,
+                        PropertyResolutionDiagnostic.BudgetExhausted,
+                        null);
+                }
+
+                var resolvedElements = new List<string>(parsedElements.Length);
                 var accumulatedChars = 0;
                 var anySecure = entry.IsSecure;
                 var diagnostic = entry.IsFromFallbackDefault
@@ -618,6 +635,22 @@ namespace Dorc.Core.VariableResolution
                 foreach (var element in parsedElements)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+
+                    if (remainingEvaluations <= 0)
+                    {
+                        return new EvaluatedResult(
+                            entry.Source,
+                            entry.ScopeName,
+                            rawString,
+                            null,
+                            PropertyResolutionValueType.StringArray,
+                            anySecure,
+                            false,
+                            PropertyResolutionDiagnostic.BudgetExhausted,
+                            null);
+                    }
+
+                    remainingEvaluations--;
 
                     var elemRes = EvaluateScalarString(
                         propertyName,
@@ -674,9 +707,8 @@ namespace Dorc.Core.VariableResolution
 
                     if (elemRes.RawResolvedObject is string[] nestedStrings)
                     {
-                        foreach (var nested in nestedStrings)
+                        foreach (var val in nestedStrings.Select(nested => nested ?? string.Empty))
                         {
-                            var val = nested ?? string.Empty;
                             accumulatedChars += val.Length;
                             if (resolvedElements.Count >= maxExpandedElements || accumulatedChars > MaxTotalOutputChars)
                             {
