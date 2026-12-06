@@ -74,27 +74,49 @@ namespace Dorc.Core.VariableResolution
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var isComplete = true;
 
-            HashSet<string>? authorizedScopes = null;
-            if (_environmentsPersistentSource != null && !(_rolePrivilegesChecker?.IsAdmin(user) ?? false))
-            {
-                authorizedScopes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var env in _environmentsPersistentSource.GetEnvironments(user) ?? Enumerable.Empty<EnvironmentApiModel>())
-                {
-                    if (string.IsNullOrWhiteSpace(env.EnvironmentName))
-                    {
-                        continue;
-                    }
+            var requiresScopeAuth = _environmentsPersistentSource != null &&
+                                    !(_rolePrivilegesChecker?.IsAdmin(user) ?? false);
+            Dictionary<string, EnvironmentApiModel>? environmentsByName = null;
+            Dictionary<string, bool>? scopeAuthCache = requiresScopeAuth
+                ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+                : null;
 
-                    if (env.UserEditable ||
-                        env.IsOwner ||
-                        (_securityPrivilegesChecker != null &&
-                         (_securityPrivilegesChecker.CanModifyEnvironment(user, env.EnvironmentName) ||
-                          _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(user, env.EnvironmentName) ||
-                          _securityPrivilegesChecker.CanReadSecrets(user, env.EnvironmentName))))
+            bool IsScopeAuthorized(string scopeName)
+            {
+                if (!requiresScopeAuth || string.IsNullOrEmpty(scopeName))
+                {
+                    return true;
+                }
+
+                if (scopeAuthCache!.TryGetValue(scopeName, out var cachedAllowed))
+                {
+                    return cachedAllowed;
+                }
+
+                if (environmentsByName == null)
+                {
+                    environmentsByName = new Dictionary<string, EnvironmentApiModel>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var env in _environmentsPersistentSource!.GetEnvironments(user) ?? Enumerable.Empty<EnvironmentApiModel>())
                     {
-                        authorizedScopes.Add(env.EnvironmentName.Trim());
+                        if (!string.IsNullOrWhiteSpace(env.EnvironmentName))
+                        {
+                            environmentsByName[env.EnvironmentName.Trim()] = env;
+                        }
                     }
                 }
+
+                var allowed = false;
+                if (environmentsByName.TryGetValue(scopeName, out var matchedEnv))
+                {
+                    allowed = matchedEnv.UserEditable ||
+                              matchedEnv.IsOwner ||
+                              (_securityPrivilegesChecker != null &&
+                               (_securityPrivilegesChecker.CanModifyEnvironment(user, matchedEnv.EnvironmentName) ||
+                                _securityPrivilegesChecker.CanReadSecrets(user, matchedEnv.EnvironmentName)));
+                }
+
+                scopeAuthCache[scopeName] = allowed;
+                return allowed;
             }
 
             long afterId = 0;
@@ -151,12 +173,6 @@ namespace Dorc.Core.VariableResolution
                     var trimmedScope = string.IsNullOrWhiteSpace(prop.PropertyValueFilter)
                         ? string.Empty
                         : prop.PropertyValueFilter.Trim();
-                    if (!string.IsNullOrEmpty(trimmedScope) &&
-                        authorizedScopes != null &&
-                        !authorizedScopes.Contains(trimmedScope))
-                    {
-                        continue;
-                    }
 
                     bool matched;
                     bool isUnparseable;
@@ -175,6 +191,11 @@ namespace Dorc.Core.VariableResolution
                     }
 
                     if (!matched)
+                    {
+                        continue;
+                    }
+
+                    if (!IsScopeAuthorized(trimmedScope))
                     {
                         continue;
                     }

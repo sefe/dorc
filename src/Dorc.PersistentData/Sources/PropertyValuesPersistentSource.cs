@@ -180,7 +180,8 @@ namespace Dorc.PersistentData.Sources
                 {
                     query = query.Where(pv =>
                         EF.Functions.Collate(pv.Value!, DeploymentContext.CaseInsensitiveCollation)
-                            .Contains(valueContains));
+                            .Contains(valueContains) ||
+                        (pv.Property.IsArray && pv.Value!.Contains("\\u")));
                 }
 
                 return query

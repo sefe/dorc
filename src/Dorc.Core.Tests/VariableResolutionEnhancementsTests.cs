@@ -662,6 +662,88 @@ namespace Dorc.Core.Tests
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             Assert.Contains("ServerNames_AllowedTag", scopedDescs);
             Assert.DoesNotContain("ServerNames_SecretTag", scopedDescs);
+
+            // 6. Round 4 convergence hardening:
+            //    a) string.Concat(null) and string.Join(",", null) defer instead of returning ""
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, evaluator.Evaluate("fn:string.Concat(null)").Status);
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, evaluator.Evaluate("fn:string.Join(\",\", null)").Status);
+
+            //    b) fn:$"api-{1+1}" (C# interpolated string) evaluates in PropertyResolutionTracer
+            //       and array ConfigValue preserves StringArray type
+            var r4PropsSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var r4ConfigSource = Substitute.For<IConfigValuesPersistentSource>();
+            r4PropsSource.GetGlobalProperties().Returns(Array.Empty<PropertyValueDto>());
+            r4PropsSource.GetEnvironmentProperties("R4-ENV", null).Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "InterpExpr", Secure = false, IsArray = false },
+                    Value = "fn:$\"api-{1+1}\""
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "Regions", Secure = false, IsArray = true },
+                    Value = "[\"north\"]"
+                }
+            });
+            r4ConfigSource.GetAllConfigValues(false).Returns(new[]
+            {
+                new ConfigValueApiModel { Key = "Regions", Value = "[\"east\",\"west\"]", IsForProd = false }
+            });
+            var r4Tracer = new PropertyResolutionTracer(
+                r4PropsSource, scopeResolver, r4ConfigSource, null, null, roleChecker, new PreviewSnapshotCache());
+            var r4Traces = r4Tracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    EnvironmentName = "R4-ENV",
+                    PropertyNames = new List<string> { "InterpExpr", "Regions" }
+                },
+                new EnvironmentApiModel { EnvironmentName = "R4-ENV", EnvironmentIsProd = false },
+                adminUser).ToDictionary(t => t.PropertyName, StringComparer.OrdinalIgnoreCase);
+            Assert.AreEqual("\"api-2\"", r4Traces["InterpExpr"].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionValueType.StringArray, r4Traces["Regions"].ValueType);
+            Assert.AreEqual("[\"east\",\"west\"]", r4Traces["Regions"].ResolvedValueJson);
+
+            //    c) Global preview snapshot cache keys by stable oid/sub, not display Name
+            var sharedCache = new PreviewSnapshotCache();
+            var globalScopeResolver = Substitute.For<IVariableScopeOptionsResolver>();
+            var userA = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.Name, "Alex Lee"),
+                new Claim("oid", "oid-alex-1")
+            }, "Test"));
+            var userB = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.Name, "Alex Lee"),
+                new Claim("oid", "oid-alex-2")
+            }, "Test"));
+            var anonUser = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.Name, "Alex Lee")
+            }, "Test"));
+            globalScopeResolver.GetGlobalScopeOptionDescriptors(userA).Returns(new[]
+            {
+                new ScopeOptionDescriptorApiModel { TokenName = "ServerNames_Web", SampleValue = "web-01" }
+            });
+            globalScopeResolver.GetGlobalScopeOptionDescriptors(userB).Returns(Array.Empty<ScopeOptionDescriptorApiModel>());
+            globalScopeResolver.GetGlobalScopeOptionDescriptors(anonUser).Returns(Array.Empty<ScopeOptionDescriptorApiModel>());
+            var globalTracer = new PropertyResolutionTracer(
+                r4PropsSource, globalScopeResolver, null, null, null, roleChecker, sharedCache);
+            var traceA = globalTracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel { PropertyNames = new List<string> { "ServerNames_Web" } },
+                null,
+                userA);
+            var traceB = globalTracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel { PropertyNames = new List<string> { "ServerNames_Web" } },
+                null,
+                userB);
+            var traceAnon = globalTracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel { PropertyNames = new List<string> { "ServerNames_Web" } },
+                null,
+                anonUser);
+            Assert.AreEqual("\"web-01\"", traceA[0].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, traceB[0].Source);
+            Assert.AreEqual(PropertyResolutionSource.Unresolved, traceAnon[0].Source);
         }
     }
 }

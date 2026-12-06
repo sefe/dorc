@@ -393,7 +393,6 @@ namespace Dorc.Core
                      claimsPrincipal != null &&
                      !string.IsNullOrWhiteSpace(env.EnvironmentName) &&
                      (_securityPrivilegesChecker.CanModifyEnvironment(claimsPrincipal, env.EnvironmentName) ||
-                      _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(claimsPrincipal, env.EnvironmentName) ||
                       _securityPrivilegesChecker.CanReadSecrets(claimsPrincipal, env.EnvironmentName))))
                 .ToArray();
 

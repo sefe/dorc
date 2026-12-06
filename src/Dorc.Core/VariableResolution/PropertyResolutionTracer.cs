@@ -182,19 +182,54 @@ namespace Dorc.Core.VariableResolution
         {
             var envName = environment?.EnvironmentName;
             var canReadConfigValues = _rolePrivilegesChecker?.IsAdmin(user) ?? false;
-            var cacheKey = !string.IsNullOrEmpty(envName)
-                ? $"env:{envName}|admin:{canReadConfigValues}"
-                : $"global:{user?.Identity?.Name ?? "anon"}|admin:{canReadConfigValues}";
+            string? cacheKey;
+            if (!string.IsNullOrEmpty(envName))
+            {
+                cacheKey = $"env:{envName}|admin:{canReadConfigValues}";
+            }
+            else
+            {
+                var stableUserId = GetStableUserCacheKey(user);
+                cacheKey = stableUserId != null
+                    ? $"global:{stableUserId}|admin:{canReadConfigValues}"
+                    : null;
+            }
 
-            if (_snapshotCache != null && _snapshotCache.TryGet<BaseResolutionSnapshot>(cacheKey, out var cached) && cached != null)
+            if (cacheKey != null &&
+                _snapshotCache != null &&
+                _snapshotCache.TryGet<BaseResolutionSnapshot>(cacheKey, out var cached) &&
+                cached != null)
             {
                 return cached;
             }
 
             var cacheVersion = _snapshotCache?.Version ?? 0;
             var built = BuildBaseSnapshotUncached(environment, user, canReadConfigValues, cancellationToken);
-            _snapshotCache?.SetIfVersion(cacheKey, built, SnapshotCacheTtl, cacheVersion);
+            if (cacheKey != null)
+            {
+                _snapshotCache?.SetIfVersion(cacheKey, built, SnapshotCacheTtl, cacheVersion);
+            }
+
             return built;
+        }
+
+        private static string? GetStableUserCacheKey(ClaimsPrincipal? user)
+        {
+            if (user == null)
+            {
+                return null;
+            }
+
+            var claim = user.FindFirst("oid")
+                ?? user.FindFirst("http://schemas.microsoft.com/identity/claims/objectidentifier")
+                ?? user.FindFirst("sub")
+                ?? user.FindFirst(ClaimTypes.NameIdentifier);
+            if (claim == null || string.IsNullOrWhiteSpace(claim.Value))
+            {
+                return null;
+            }
+
+            return $"{claim.Issuer ?? string.Empty}\0{claim.Type}\0{claim.Value}";
         }
 
         private BaseResolutionSnapshot BuildBaseSnapshotUncached(
@@ -282,16 +317,17 @@ namespace Dorc.Core.VariableResolution
 
                         var isRedacted = configValue.Secure || !canReadConfigValues;
                         var rawVal = isRedacted ? RequestPropertyRedaction.Marker : configValue.Value;
+                        var isArray = entries.TryGetValue(configValue.Key, out var existingEntry) && existingEntry.IsArray;
                         entries[configValue.Key] = new CandidateEntry(
                             rawVal,
                             rawVal,
-                            PropertyResolutionValueType.String,
+                            isArray ? PropertyResolutionValueType.StringArray : PropertyResolutionValueType.String,
                             PropertyResolutionSource.ConfigValue,
                             envName,
                             configValue.Secure || isRedacted,
                             isRedacted,
                             false,
-                            false);
+                            isArray);
                     }
                 }
 
@@ -849,6 +885,22 @@ namespace Dorc.Core.VariableResolution
             }
             catch (InvalidOperationException)
             {
+                // Runtime parity: if an fn: expression contains '$' (for example C# string
+                // interpolation fn:$"api-{1+1}") that fails DORC token parsing, runtime keeps the
+                // original string and passes it to expression evaluation when not request-influenced.
+                if (rawString.StartsWith("fn:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return EvaluateCandidateValue(
+                        propertyName,
+                        rawString,
+                        rawString,
+                        entry.ValueType,
+                        entry.IsSecure,
+                        entry,
+                        snapshot,
+                        localChain);
+                }
+
                 localChain.Add($"${propertyName}$ ({entry.Source}) -> [UnclosedToken]");
                 return new EvaluatedResult(
                     entry.Source,

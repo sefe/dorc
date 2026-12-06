@@ -628,7 +628,7 @@ namespace Dorc.Api.Tests.Controllers
             filter.OnActionExecuted(postCtx);
             filterCache.Received(1).InvalidateAll();
 
-            // ByPage POST and GET should not invalidate
+            // ByPage POST and PUT (ActionName = "Put" with ByPage route/path) should not invalidate
             var byPageCtx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
                 new ActionContext(
                     new DefaultHttpContext { Request = { Method = HttpMethods.Post } },
@@ -644,6 +644,23 @@ namespace Dorc.Api.Tests.Controllers
                 Result = new OkResult()
             };
             filter.OnActionExecuted(byPageCtx);
+            var putByPageHttp = new DefaultHttpContext { Request = { Method = HttpMethods.Put, Path = "/RefDataServers/ByPage" } };
+            var putByPageCtx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                new ActionContext(
+                    putByPageHttp,
+                    new Microsoft.AspNetCore.Routing.RouteData(),
+                    new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                    {
+                        ControllerName = "RefDataServers",
+                        ActionName = "Put",
+                        AttributeRouteInfo = new Microsoft.AspNetCore.Mvc.Routing.AttributeRouteInfo { Template = "ByPage" }
+                    }),
+                new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                controller: new object())
+            {
+                Result = new OkResult()
+            };
+            filter.OnActionExecuted(putByPageCtx);
             filterCache.Received(1).InvalidateAll();
 
             // Newly added daemon & permission controllers invalidate cache on 2xx mutation

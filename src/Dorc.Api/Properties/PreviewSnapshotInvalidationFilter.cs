@@ -67,7 +67,7 @@ namespace Dorc.Api.Properties
             }
 
             if (!PreviewAffectingControllers.Contains(descriptor.ControllerName) ||
-                descriptor.ActionName.Contains("ByPage", StringComparison.OrdinalIgnoreCase))
+                IsPagingReadAction(descriptor, context.HttpContext.Request.Path.Value))
             {
                 return;
             }
@@ -76,6 +76,13 @@ namespace Dorc.Api.Properties
             {
                 _previewSnapshotCache.InvalidateAll();
             }
+        }
+
+        private static bool IsPagingReadAction(ControllerActionDescriptor descriptor, string? requestPath)
+        {
+            return descriptor.ActionName.Contains("ByPage", StringComparison.OrdinalIgnoreCase) ||
+                   (descriptor.AttributeRouteInfo?.Template?.Contains("ByPage", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                   (requestPath?.Contains("/ByPage", StringComparison.OrdinalIgnoreCase) ?? false);
         }
 
         private static bool IsSuccessResult(IActionResult? result)

@@ -14,6 +14,10 @@ import {
 } from '../../src/variable-resolution/dollar-token-autocomplete-controller';
 import { ArgumentGridModel } from '../../src/variable-resolution/argument-grid-model';
 import {
+  parseScriptPathValue,
+  serializeScriptPathValue
+} from '../../src/helpers/generic-scripts';
+import {
   sanitizeRequestOverridesForPreview,
   VariableResolutionClientCache
 } from '../../src/variable-resolution/variable-resolution-client-cache';
@@ -305,6 +309,35 @@ describe('ArgumentGridModel', () => {
       123,
       { addedKey: 'addedVal' }
     ]);
+
+    // parseScriptPathValue / serializeScriptPathValue preserve typed/nested/empty entries on unedited rows
+    const rawJson = JSON.stringify({
+      ScriptPath: 'Scripts\\Run.ps1',
+      GenericArguments: [
+        { Port: 8080 },
+        { Config: { retries: 3 } },
+        {},
+        { Target: 'old' }
+      ]
+    });
+    const parsed = parseScriptPathValue(rawJson);
+    expect(parsed.arguments[1].value).to.equal('{"retries":3}');
+    expect(
+      JSON.parse(serializeScriptPathValue(parsed.scriptPath, parsed.arguments, true))
+    ).to.deep.equal(JSON.parse(rawJson));
+    const edited = [...parsed.arguments];
+    edited[3] = { key: 'Target', value: 'new' };
+    expect(
+      JSON.parse(serializeScriptPathValue(parsed.scriptPath, edited, true))
+    ).to.deep.equal({
+      ScriptPath: 'Scripts\\Run.ps1',
+      GenericArguments: [
+        { Port: 8080 },
+        { Config: { retries: 3 } },
+        {},
+        { Target: 'new' }
+      ]
+    });
   });
 });
 

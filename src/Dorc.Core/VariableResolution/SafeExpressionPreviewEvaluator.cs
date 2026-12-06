@@ -1093,6 +1093,12 @@ namespace Dorc.Core.VariableResolution
 
                 case "Concat" when args.Length >= 1:
                 {
+                    if (args.Length == 1 && args[0] is null)
+                    {
+                        // Runtime binds string.Concat(null) to an array/IEnumerable overload and throws ArgumentNullException.
+                        return false;
+                    }
+
                     var sb = new StringBuilder();
                     foreach (var arg in args)
                     {
@@ -1116,6 +1122,12 @@ namespace Dorc.Core.VariableResolution
 
                 case "Join" when args.Length >= 2 && TryFormatSeparator(args[0], out var separator):
                 {
+                    if (args.Length == 2 && args[1] is null)
+                    {
+                        // Runtime binds string.Join(sep, null) to an array/IEnumerable overload and throws ArgumentNullException.
+                        return false;
+                    }
+
                     IReadOnlyList<string> items;
                     if (args.Length == 2 && args[1] is string[] arrayItems)
                     {

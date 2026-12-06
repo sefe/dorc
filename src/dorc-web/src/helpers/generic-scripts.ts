@@ -851,10 +851,17 @@ export function parseScriptPathValue(
               for (let i = 1; i < pairs.length; i++) {
                 extraEntries[pairs[i][0]] = pairs[i][1];
               }
+              const displayValue =
+                value == null
+                  ? ''
+                  : typeof value === 'object'
+                    ? JSON.stringify(value)
+                    : String(value);
               args.push({
                 key,
-                value: value == null ? '' : String(value),
-                ...(Object.keys(extraEntries).length > 0 ? { extraEntries } : {})
+                value: displayValue,
+                ...(Object.keys(extraEntries).length > 0 ? { extraEntries } : {}),
+                rawEntry: entry
               });
             } else {
               args.push({ key: '', value: '', rawEntry: entry });
@@ -903,8 +910,29 @@ export function serializeScriptPathValue(
   return JSON.stringify({
     ScriptPath: cleanPath,
     GenericArguments: nonEmptyArgs.map(arg => {
-      if (arg.rawEntry !== undefined && arg.key.trim().length === 0) {
-        return arg.rawEntry;
+      if (arg.rawEntry !== undefined) {
+        if (arg.key.trim().length === 0) {
+          return arg.rawEntry;
+        }
+        if (
+          arg.rawEntry !== null &&
+          typeof arg.rawEntry === 'object' &&
+          !Array.isArray(arg.rawEntry)
+        ) {
+          const pairs = Object.entries(arg.rawEntry as Record<string, unknown>);
+          if (pairs.length > 0) {
+            const [origKey, origVal] = pairs[0];
+            const origDisplay =
+              origVal == null
+                ? ''
+                : typeof origVal === 'object'
+                  ? JSON.stringify(origVal)
+                  : String(origVal);
+            if (arg.key === origKey && arg.value === origDisplay) {
+              return arg.rawEntry;
+            }
+          }
+        }
       }
       const obj: Record<string, unknown> = {
         [arg.key.trim()]: arg.value
