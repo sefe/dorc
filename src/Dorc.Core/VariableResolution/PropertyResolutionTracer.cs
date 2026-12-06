@@ -331,7 +331,7 @@ namespace Dorc.Core.VariableResolution
                         string[] arr => string.Join(", ", arr),
                         IEnumerable<string> seq => string.Join(", ", seq),
                         null => null,
-                        var other => other.ToString()
+                        _ => descriptor.SampleValue!.ToString()
                     };
                     entries[tokenName] = new CandidateEntry(
                         sampleText,
