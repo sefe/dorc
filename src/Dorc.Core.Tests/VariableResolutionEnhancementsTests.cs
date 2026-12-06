@@ -856,6 +856,93 @@ namespace Dorc.Core.Tests
 
             Assert.AreEqual("\"$DoesNotExist$\"", traces["MissingInFn"].ResolvedValueJson);
             Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, traces["MissingInFn"].Diagnostic);
+
+            // 4. Round 6 edge cases:
+            //    - Untrimmed subjects "alpha" vs "alpha " produce distinct principal keys
+            var subAlpha = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "alpha") }, "Test"));
+            var subAlphaSpace = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "alpha ") }, "Test"));
+            Assert.AreNotEqual(
+                PreviewSnapshotCache.BuildGlobalPrincipalCacheKey(subAlpha, false),
+                PreviewSnapshotCache.BuildGlobalPrincipalCacheKey(subAlphaSpace, false));
+
+            //    - Enriched EnvOwnerEmails preserves Secure + IsArray metadata; array element compile error fails whole array;
+            //      nested fn: evaluates on broken child and preserves literal parent when inner fn: fails compilation
+            var r6PropsSource = Substitute.For<IPropertyValuesPersistentSource>();
+            r6PropsSource.GetGlobalProperties().Returns(Array.Empty<PropertyValueDto>());
+            r6PropsSource.GetEnvironmentProperties("R6-ENV", null).Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = PropertyValueScopeOptionsFixed.EnvOwnerEmails, Secure = true, IsArray = true },
+                    PropertyValueFilter = "R6-ENV",
+                    Value = "enc"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "Broken", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R6-ENV",
+                    Value = "fn:1 +"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "LenOfBroken", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R6-ENV",
+                    Value = "fn:\"$Broken$\".Length"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "BadFn", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R6-ENV",
+                    Value = "fn:\"$Missing$\" +"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "OuterOfBadFn", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R6-ENV",
+                    Value = "outer-$BadFn$"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "ArrWithBroken", Secure = false, IsArray = true },
+                    PropertyValueFilter = "R6-ENV",
+                    Value = "[\"ok\",\"fn:1 +\"]"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "ParentOfArr", Secure = false, IsArray = false },
+                    PropertyValueFilter = "R6-ENV",
+                    Value = "parent-$ArrWithBroken$"
+                }
+            });
+            var r6Tracer = new PropertyResolutionTracer(
+                r6PropsSource, scopeResolver, null, null, null, roleChecker, new PreviewSnapshotCache());
+            var r6Env = new EnvironmentApiModel
+            {
+                EnvironmentName = "R6-ENV",
+                Details = new EnvironmentDetailsApiModel { EnvironmentOwnerEmails = new List<string> { "owner@example.test" } }
+            };
+            var r6Traces = r6Tracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    EnvironmentName = "R6-ENV",
+                    PropertyNames = new List<string>
+                    {
+                        PropertyValueScopeOptionsFixed.EnvOwnerEmails,
+                        "LenOfBroken",
+                        "OuterOfBadFn",
+                        "ArrWithBroken",
+                        "ParentOfArr"
+                    }
+                },
+                r6Env,
+                adminUser).ToDictionary(t => t.PropertyName, StringComparer.OrdinalIgnoreCase);
+
+            Assert.IsTrue(r6Traces[PropertyValueScopeOptionsFixed.EnvOwnerEmails].IsSecure);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Redacted, r6Traces[PropertyValueScopeOptionsFixed.EnvOwnerEmails].Diagnostic);
+            Assert.AreEqual("8", r6Traces["LenOfBroken"].ResolvedValueJson);
+            Assert.AreEqual("\"outer-$BadFn$\"", r6Traces["OuterOfBadFn"].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionCompileError, r6Traces["ArrWithBroken"].Diagnostic);
+            Assert.AreEqual("\"parent-$ArrWithBroken$\"", r6Traces["ParentOfArr"].ResolvedValueJson);
         }
     }
 }

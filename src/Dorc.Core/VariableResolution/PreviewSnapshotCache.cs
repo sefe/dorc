@@ -47,8 +47,8 @@ namespace Dorc.Core.VariableResolution
                 return null;
             }
 
-            var issuer = string.IsNullOrWhiteSpace(claim.Issuer) ? "local" : claim.Issuer.Trim();
-            return $"{issuer}|{claim.Type}|{claim.Value.Trim()}|admin:{isAdmin}";
+            var issuer = string.IsNullOrWhiteSpace(claim.Issuer) ? "local" : claim.Issuer;
+            return $"{issuer.Length}:{issuer}|{claim.Type.Length}:{claim.Type}|{claim.Value.Length}:{claim.Value}|admin:{isAdmin}";
         }
 
         public PreviewSnapshotCache()

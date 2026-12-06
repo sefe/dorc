@@ -987,7 +987,7 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, res[2].Diagnostic);
             Assert.AreEqual(PropertyResolutionDiagnostic.UnclosedToken, res[3].Diagnostic);
             Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, res[4].Diagnostic);
-            Assert.AreEqual("\"prefix-fn:Call($UndefinedRef$)\"", res[4].ResolvedValueJson);
+            Assert.AreEqual("\"prefix-$ExprMissingRef$\"", res[4].ResolvedValueJson);
             Assert.AreEqual("[REDACTED]", res[5].RawValue);
             Assert.AreEqual("[REDACTED]", res[6].RawValue);
             Assert.AreEqual(PropertyResolutionDiagnostic.ValueTruncated, res[7].Diagnostic);

@@ -123,16 +123,12 @@ namespace Dorc.Core.VariableResolution
             if (environment?.Details?.EnvironmentOwnerEmails is { Count: > 0 } ownerEmails)
             {
                 var joined = string.Join(";", ownerEmails);
-                entries[PropertyValueScopeOptionsFixed.EnvOwnerEmails] = new CandidateEntry(
-                    joined,
+                ApplyBuiltInEntry(
+                    entries,
+                    PropertyValueScopeOptionsFixed.EnvOwnerEmails,
                     joined,
                     PropertyResolutionValueType.String,
-                    PropertyResolutionSource.BuiltInScopeOption,
-                    environment.EnvironmentName,
-                    false,
-                    false,
-                    false,
-                    false);
+                    environment.EnvironmentName);
             }
 
             var requestSuppliedTracker = new RequestSuppliedPropertyTracker();
@@ -402,12 +398,6 @@ namespace Dorc.Core.VariableResolution
             var existingIsSecure = hasExisting && existingEntry!.IsSecure;
             var existingIsRedacted = hasExisting && existingEntry!.IsRedactedSecret;
 
-            if (existingIsArray && valObj is string singleString)
-            {
-                valObj = new[] { singleString };
-                valType = PropertyResolutionValueType.StringArray;
-            }
-
             var isArray = existingIsArray || valObj is string[];
             if (existingIsRedacted)
             {
@@ -428,7 +418,7 @@ namespace Dorc.Core.VariableResolution
             entries[key] = new CandidateEntry(
                 strRepr,
                 valObj,
-                valType,
+                isArray ? PropertyResolutionValueType.StringArray : valType,
                 PropertyResolutionSource.BuiltInScopeOption,
                 envName,
                 existingIsSecure,
@@ -810,6 +800,19 @@ namespace Dorc.Core.VariableResolution
                             resolvedElements.Add(val);
                         }
                     }
+                    else if (elemRes.Diagnostic == PropertyResolutionDiagnostic.ExpressionCompileError)
+                    {
+                        return new EvaluatedResult(
+                            entry.Source,
+                            entry.ScopeName,
+                            rawString,
+                            JsonSerializer.Serialize(rawString),
+                            PropertyResolutionValueType.StringArray,
+                            anySecure,
+                            false,
+                            PropertyResolutionDiagnostic.ExpressionCompileError,
+                            null);
+                    }
                     else if (elemRes.RawResolvedObject != null)
                     {
                         var val = Convert.ToString(elemRes.RawResolvedObject) ?? string.Empty;
@@ -1038,10 +1041,9 @@ namespace Dorc.Core.VariableResolution
 
             if (anyChildMissing)
             {
-                if (rawString.StartsWith(ExpressionMarker, StringComparison.Ordinal) &&
-                    childSpecialDiagnostic is null or PropertyResolutionDiagnostic.MissingInScope)
+                if (rawString.StartsWith(ExpressionMarker, StringComparison.Ordinal))
                 {
-                    // Runtime preserves the original string on a missing dependency and still passes it to fn: evaluation.
+                    // Runtime preserves the original string on a missing/failed dependency and still passes it to fn: evaluation.
                     var missingEval = EvaluateCandidateValue(
                         propertyName,
                         rawString,
@@ -1055,7 +1057,16 @@ namespace Dorc.Core.VariableResolution
                     {
                         return missingEval with
                         {
-                            Diagnostic = PropertyResolutionDiagnostic.MissingInScope
+                            Diagnostic = childSpecialDiagnostic ?? PropertyResolutionDiagnostic.MissingInScope
+                        };
+                    }
+
+                    if (missingEval.Diagnostic == PropertyResolutionDiagnostic.ExpressionCompileError)
+                    {
+                        return missingEval with
+                        {
+                            Diagnostic = childSpecialDiagnostic ?? PropertyResolutionDiagnostic.MissingInScope,
+                            RawResolvedObject = null
                         };
                     }
                 }

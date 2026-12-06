@@ -2383,11 +2383,24 @@ export class DeploymentDefinitionEditor extends LitElement {
                                   otherId !== rowId &&
                                   origKey.trim().toLowerCase() === trimmedLower
                               );
+                            const siblingExtraKeys =
+                              rawIndex >= 0 &&
+                              parsed.arguments[rawIndex]?.extraEntries
+                                ? Object.keys(
+                                    parsed.arguments[rawIndex].extraEntries!
+                                  )
+                                : [];
+                            const conflictsWithSiblingExtra =
+                              trimmedLower.length > 0 &&
+                              siblingExtraKeys.some(
+                                k => k.trim().toLowerCase() === trimmedLower
+                              );
                             if (draftIndex >= 0) {
                               if (
                                 conflictsWithTemplate ||
                                 conflictsWithExisting ||
-                                conflictsWithReservedOriginal
+                                conflictsWithReservedOriginal ||
+                                conflictsWithSiblingExtra
                               ) {
                                 const nextDrafts = [...this.extraCustomArgs];
                                 nextDrafts[draftIndex] = {
@@ -2504,7 +2517,8 @@ export class DeploymentDefinitionEditor extends LitElement {
                             if (
                               conflictsWithTemplate ||
                               conflictsWithExisting ||
-                              conflictsWithReservedOriginal
+                              conflictsWithReservedOriginal ||
+                              conflictsWithSiblingExtra
                             ) {
                               const conflictMsg = conflictsWithTemplate
                                 ? `"${newKey.trim()}" is already a template parameter above.`
