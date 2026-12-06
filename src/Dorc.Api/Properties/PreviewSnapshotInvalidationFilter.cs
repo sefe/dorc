@@ -31,7 +31,11 @@ namespace Dorc.Api.Properties
             "RefDataServers",
             "RefDataContainers",
             "RefDataCloudResources",
-            "RefDataApiRegistrations"
+            "RefDataApiRegistrations",
+            "ServerDaemons",
+            "RefDataDaemons",
+            "RefDataUserPermissions",
+            "RefDataPermission"
         };
 
         private readonly IPreviewSnapshotCache _previewSnapshotCache;

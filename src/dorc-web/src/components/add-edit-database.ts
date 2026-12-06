@@ -18,6 +18,7 @@ import {
   DatabaseType,
   GroupApiModel
 } from '../apis/dorc-api';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 import { Notification } from '@vaadin/notification';
 import './tags-input';
 import { TagsInput } from './tags-input';
@@ -399,6 +400,7 @@ export class AddEditDatabase extends LitElement {
         })
         .subscribe({
           next: (data: DatabaseApiModel) => {
+            defaultVariableResolutionClientCache.clear();
             this.fireDatabaseChangedEvent(data);
             this._reset();
           },
@@ -423,6 +425,7 @@ export class AddEditDatabase extends LitElement {
         })
         .subscribe({
           next: (data: DatabaseApiModel) => {
+            defaultVariableResolutionClientCache.clear();
             this.attachDb(data);
             const id = data.Id || 0;
             if (id > 0) {

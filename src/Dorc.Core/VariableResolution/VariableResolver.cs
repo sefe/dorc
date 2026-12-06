@@ -41,6 +41,13 @@ namespace Dorc.Core.VariableResolution
                 .ToDictionary(x => x, GetPropertyValue, StringComparer.OrdinalIgnoreCase);
         }
 
+        public IDictionary<string, VariableValue> RawLocalProperties()
+        {
+            return localProperties
+                .Where(kvp => kvp.Value != null)
+                .ToDictionary(kvp => kvp.Key, kvp => kvp.Value!, StringComparer.OrdinalIgnoreCase);
+        }
+
         public IDictionary<string, VariableValue> LoadProperties()
         {
             foreach (var propertyValuePair in _propertyValuesPersistentSource.LoadAllPropertiesIntoCache())

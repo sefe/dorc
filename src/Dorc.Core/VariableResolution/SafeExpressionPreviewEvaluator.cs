@@ -88,7 +88,7 @@ namespace Dorc.Core.VariableResolution
             return outcome.Status == ExpressionPreviewStatus.Evaluated;
         }
 
-        public ExpressionPreviewResult Evaluate(string? candidate)
+        public ExpressionPreviewResult Evaluate(string? candidate, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrEmpty(candidate) ||
                 !candidate.StartsWith(ExpressionMarker, StringComparison.Ordinal))
@@ -102,12 +102,14 @@ namespace Dorc.Core.VariableResolution
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             // Semantic & syntax check using runtime ScriptOptions without emitting IL or executing code.
             // Run this before ParseExpression so valid multi-statement or using-prefixed scripts
             // defer cleanly instead of being misclassified as compile errors.
             var script = CSharpScript.Create(expressionText, ScriptOptions.Default);
             var compilation = script.GetCompilation();
-            if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
+            if (compilation.GetDiagnostics(cancellationToken).Any(d => d.Severity == DiagnosticSeverity.Error))
             {
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.CompileError, null);
             }
@@ -251,6 +253,12 @@ namespace Dorc.Core.VariableResolution
             out object? result)
         {
             result = null;
+            // Defer raw interpolated strings ($"""...""" / $$"""...""") whose brace-escaping and indentation rules differ.
+            if (interpolated.StringStartToken.Text.Contains("\"\"\"", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
             var sb = new StringBuilder();
 
             foreach (var content in interpolated.Contents)
@@ -258,7 +266,9 @@ namespace Dorc.Core.VariableResolution
                 switch (content)
                 {
                     case InterpolatedStringTextSyntax textPart:
-                        var literalText = textPart.TextToken.ValueText;
+                        var literalText = textPart.TextToken.ValueText
+                            .Replace("{{", "{", StringComparison.Ordinal)
+                            .Replace("}}", "}", StringComparison.Ordinal);
                         if (sb.Length + literalText.Length > MaxEvaluatedStringLength ||
                             !context.TryChargeChars(literalText.Length))
                         {
@@ -817,8 +827,16 @@ namespace Dorc.Core.VariableResolution
                     return false;
                 case SpecialType.System_Single:
                     return false;
-                default:
+                case SpecialType.System_String:
+                    return value is string;
+                case SpecialType.System_Boolean:
+                    return value is bool;
+                case SpecialType.System_Char:
+                    return value is char;
+                case SpecialType.System_Object:
                     return true;
+                default:
+                    return false;
             }
         }
 
@@ -1376,6 +1394,11 @@ namespace Dorc.Core.VariableResolution
                     return false;
 
                 case "ToString":
+                    if (arg == null)
+                    {
+                        return false;
+                    }
+
                     if (TryFormatScalar(arg, out var formatted) && context.TryChargeChars(formatted.Length))
                     {
                         result = formatted;

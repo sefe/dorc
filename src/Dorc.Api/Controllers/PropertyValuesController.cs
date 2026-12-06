@@ -101,7 +101,7 @@ namespace Dorc.Api.Controllers
                 }
             }
 
-            var props = _variableResolver.LocalProperties();
+            var props = _variableResolver.RawLocalProperties();
 
             if (props == null)
             {
@@ -196,7 +196,7 @@ namespace Dorc.Api.Controllers
                 return Ok(envDescriptors);
             }
 
-            var props = _variableResolver.LocalProperties();
+            var props = _variableResolver.RawLocalProperties();
             if (props != null)
             {
                 foreach (var kvp in props.Where(FilterOutNullAndEmpty))

@@ -1,5 +1,8 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Dorc.ApiModel;
+using Dorc.Core.Interfaces;
+using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
 
@@ -25,20 +28,30 @@ namespace Dorc.Core.VariableResolution
     {
         private const int DefaultPageSize = 500;
         private const int MaxSnippetLength = 120;
+        private const int MaxReferences = 1000;
 
         private readonly IPropertiesPersistentSource _propertiesPersistentSource;
         private readonly IPropertyValuesPersistentSource _propertyValuesPersistentSource;
         private readonly ILogger<VariableDependencyFinder> _logger;
+        private readonly IEnvironmentsPersistentSource? _environmentsPersistentSource;
+        private readonly ISecurityPrivilegesChecker? _securityPrivilegesChecker;
+        private readonly IRolePrivilegesChecker? _rolePrivilegesChecker;
         private readonly PropertyParser _parser = new();
 
         public VariableDependencyFinder(
             IPropertiesPersistentSource propertiesPersistentSource,
             IPropertyValuesPersistentSource propertyValuesPersistentSource,
-            ILogger<VariableDependencyFinder> logger)
+            ILogger<VariableDependencyFinder> logger,
+            IEnvironmentsPersistentSource? environmentsPersistentSource = null,
+            ISecurityPrivilegesChecker? securityPrivilegesChecker = null,
+            IRolePrivilegesChecker? rolePrivilegesChecker = null)
         {
             _propertiesPersistentSource = propertiesPersistentSource;
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
             _logger = logger;
+            _environmentsPersistentSource = environmentsPersistentSource;
+            _securityPrivilegesChecker = securityPrivilegesChecker;
+            _rolePrivilegesChecker = rolePrivilegesChecker;
         }
 
         public VariableDependencyLookupResult FindDependents(
@@ -60,6 +73,29 @@ namespace Dorc.Core.VariableResolution
             var references = new List<PropertyUsageReferenceApiModel>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var isComplete = true;
+
+            HashSet<string>? authorizedScopes = null;
+            if (_environmentsPersistentSource != null && !(_rolePrivilegesChecker?.IsAdmin(user) ?? false))
+            {
+                authorizedScopes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var env in _environmentsPersistentSource.GetEnvironments(user) ?? Enumerable.Empty<EnvironmentApiModel>())
+                {
+                    if (string.IsNullOrWhiteSpace(env.EnvironmentName))
+                    {
+                        continue;
+                    }
+
+                    if (env.UserEditable ||
+                        env.IsOwner ||
+                        (_securityPrivilegesChecker != null &&
+                         (_securityPrivilegesChecker.CanModifyEnvironment(user, env.EnvironmentName) ||
+                          _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(user, env.EnvironmentName) ||
+                          _securityPrivilegesChecker.CanReadSecrets(user, env.EnvironmentName))))
+                    {
+                        authorizedScopes.Add(env.EnvironmentName.Trim());
+                    }
+                }
+            }
 
             long afterId = 0;
             while (true)
@@ -112,11 +148,21 @@ namespace Dorc.Core.VariableResolution
                         continue;
                     }
 
+                    var trimmedScope = string.IsNullOrWhiteSpace(prop.PropertyValueFilter)
+                        ? string.Empty
+                        : prop.PropertyValueFilter.Trim();
+                    if (!string.IsNullOrEmpty(trimmedScope) &&
+                        authorizedScopes != null &&
+                        !authorizedScopes.Contains(trimmedScope))
+                    {
+                        continue;
+                    }
+
                     bool matched;
                     bool isUnparseable;
                     try
                     {
-                        (matched, isUnparseable) = MatchesPropertyToken(prop.Value, targetPropertyName);
+                        (matched, isUnparseable) = MatchesPropertyValue(prop.Value, property.IsArray, targetPropertyName);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
@@ -133,14 +179,20 @@ namespace Dorc.Core.VariableResolution
                         continue;
                     }
 
-                    var trimmedScope = string.IsNullOrWhiteSpace(prop.PropertyValueFilter)
-                        ? string.Empty
-                        : prop.PropertyValueFilter.Trim();
                     var normalizedScope = string.IsNullOrEmpty(trimmedScope) ? "Default" : trimmedScope;
-                    var dedupKey = $"{candidateName.Trim()}|{normalizedScope}";
+                    // Key by property identity and raw nullable/empty scope filter so global ("") and an
+                    // environment literally named "Default" never collide.
+                    var identityPrefix = property.Id > 0 ? property.Id.ToString() : candidateName.Trim();
+                    var dedupKey = $"{identityPrefix}\0{trimmedScope}";
                     if (!seen.Add(dedupKey))
                     {
                         continue;
+                    }
+
+                    if (references.Count >= MaxReferences)
+                    {
+                        isComplete = false;
+                        break;
                     }
 
                     references.Add(new PropertyUsageReferenceApiModel
@@ -154,7 +206,7 @@ namespace Dorc.Core.VariableResolution
                     });
                 }
 
-                if (page.Length < DefaultPageSize)
+                if (!isComplete || page.Length < DefaultPageSize)
                 {
                     break;
                 }
@@ -173,6 +225,50 @@ namespace Dorc.Core.VariableResolution
                     Items = ordered,
                     IsComplete = isComplete
                 });
+        }
+
+        private (bool Matched, bool IsUnparseable) MatchesPropertyValue(
+            string rawValue,
+            bool isArray,
+            string targetPropertyName)
+        {
+            if (isArray && rawValue.TrimStart().StartsWith("[", StringComparison.Ordinal))
+            {
+                try
+                {
+                    var elements = JsonSerializer.Deserialize<string[]>(rawValue);
+                    if (elements != null)
+                    {
+                        var anyMatched = false;
+                        var anyUnparseable = false;
+                        foreach (var element in elements)
+                        {
+                            if (string.IsNullOrEmpty(element))
+                            {
+                                continue;
+                            }
+
+                            var (elemMatched, elemUnparseable) = MatchesPropertyToken(element, targetPropertyName);
+                            if (elemMatched)
+                            {
+                                anyMatched = true;
+                                anyUnparseable |= elemUnparseable;
+                            }
+                        }
+
+                        if (anyMatched)
+                        {
+                            return (true, anyUnparseable);
+                        }
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Fall through to raw string inspection for malformed JSON arrays.
+                }
+            }
+
+            return MatchesPropertyToken(rawValue, targetPropertyName);
         }
 
         private (bool Matched, bool IsUnparseable) MatchesPropertyToken(

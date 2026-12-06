@@ -1,6 +1,8 @@
 using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
+using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
+using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 
 namespace Dorc.Core
@@ -16,6 +18,8 @@ namespace Dorc.Core
         private readonly ICloudResourcesPersistentSource _cloudResourcesPersistentSource;
         private readonly IApiRegistrationsPersistentSource _apiRegistrationsPersistentSource;
         private readonly IEnvironmentsPersistentSource? _environmentsPersistentSource;
+        private readonly ISecurityPrivilegesChecker? _securityPrivilegesChecker;
+        private readonly IRolePrivilegesChecker? _rolePrivilegesChecker;
 
         public VariableScopeOptionsResolver(IPropertiesPersistentSource propertiesPersistentSource,
             IServersPersistentSource serversPersistentSource,
@@ -25,7 +29,9 @@ namespace Dorc.Core
             IContainersPersistentSource containersPersistentSource,
             ICloudResourcesPersistentSource cloudResourcesPersistentSource,
             IApiRegistrationsPersistentSource apiRegistrationsPersistentSource,
-            IEnvironmentsPersistentSource? environmentsPersistentSource = null)
+            IEnvironmentsPersistentSource? environmentsPersistentSource = null,
+            ISecurityPrivilegesChecker? securityPrivilegesChecker = null,
+            IRolePrivilegesChecker? rolePrivilegesChecker = null)
         {
             _userPermsPersistentSource = userPermsPersistentSource;
             _databasesPersistentSource = databasesPersistentSource;
@@ -36,6 +42,8 @@ namespace Dorc.Core
             _cloudResourcesPersistentSource = cloudResourcesPersistentSource;
             _apiRegistrationsPersistentSource = apiRegistrationsPersistentSource;
             _environmentsPersistentSource = environmentsPersistentSource;
+            _securityPrivilegesChecker = securityPrivilegesChecker;
+            _rolePrivilegesChecker = rolePrivilegesChecker;
         }
 
         public void SetPropertyValues(IVariableResolver variableResolver, EnvironmentApiModel environment)
@@ -374,8 +382,20 @@ namespace Dorc.Core
                 BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvOwnerEmails, "Environment", "Environment owner email addresses (semicolon-delimited)")
             };
 
-            var accessibleEnvironments = _environmentsPersistentSource?.GetEnvironments(user)?.ToArray()
-                                         ?? Array.Empty<EnvironmentApiModel>();
+            var claimsPrincipal = user as System.Security.Claims.ClaimsPrincipal;
+            var isAdmin = claimsPrincipal != null && (_rolePrivilegesChecker?.IsAdmin(claimsPrincipal) ?? false);
+            var accessibleEnvironments = (_environmentsPersistentSource?.GetEnvironments(user) ?? Enumerable.Empty<EnvironmentApiModel>())
+                .Where(env =>
+                    isAdmin ||
+                    env.UserEditable ||
+                    env.IsOwner ||
+                    (_securityPrivilegesChecker != null &&
+                     claimsPrincipal != null &&
+                     !string.IsNullOrWhiteSpace(env.EnvironmentName) &&
+                     (_securityPrivilegesChecker.CanModifyEnvironment(claimsPrincipal, env.EnvironmentName) ||
+                      _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(claimsPrincipal, env.EnvironmentName) ||
+                      _securityPrivilegesChecker.CanReadSecrets(claimsPrincipal, env.EnvironmentName))))
+                .ToArray();
 
             if (_environmentsPersistentSource != null)
             {

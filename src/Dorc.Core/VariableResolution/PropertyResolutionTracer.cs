@@ -23,6 +23,8 @@ namespace Dorc.Core.VariableResolution
         private const string ExpressionMarker = "fn:";
         private static readonly TimeSpan SnapshotCacheTtl = TimeSpan.FromSeconds(30);
 
+        private const int MaxDistinctExpressionCompilations = 32;
+
         private static readonly HashSet<string> RuntimeOnlyProperties = new(StringComparer.OrdinalIgnoreCase)
         {
             PropertyValueScopeOptionsFixed.DropFolder,
@@ -115,6 +117,24 @@ namespace Dorc.Core.VariableResolution
         {
             var baseSnapshot = GetOrBuildBaseSnapshot(environment, user, cancellationToken);
             var entries = new Dictionary<string, CandidateEntry>(baseSnapshot.Entries, StringComparer.OrdinalIgnoreCase);
+
+            // Overlay request-enriched owner emails outside the shared base snapshot so a transient
+            // directory lookup failure never poisons the cached snapshot for subsequent requests.
+            if (environment?.Details?.EnvironmentOwnerEmails is { Count: > 0 } ownerEmails)
+            {
+                var joined = string.Join(";", ownerEmails);
+                entries[PropertyValueScopeOptionsFixed.EnvOwnerEmails] = new CandidateEntry(
+                    joined,
+                    joined,
+                    PropertyResolutionValueType.String,
+                    PropertyResolutionSource.BuiltInScopeOption,
+                    environment.EnvironmentName,
+                    false,
+                    false,
+                    false,
+                    false);
+            }
+
             var requestSuppliedTracker = new RequestSuppliedPropertyTracker();
 
             if (request.RequestOverrides != null)
@@ -148,7 +168,11 @@ namespace Dorc.Core.VariableResolution
                 }
             }
 
-            return new ResolutionSnapshot(entries, requestSuppliedTracker, baseSnapshot.ScopeResolutionError);
+            return new ResolutionSnapshot(
+                entries,
+                requestSuppliedTracker,
+                baseSnapshot.ScopeResolutionError,
+                cancellationToken);
         }
 
         private BaseResolutionSnapshot GetOrBuildBaseSnapshot(
@@ -238,15 +262,23 @@ namespace Dorc.Core.VariableResolution
                         isArray);
                 }
 
-                // Runtime parity: ConfigValue takes precedence over DB properties.
+                // Runtime parity: ConfigValue takes precedence over DB properties, and first matching
+                // config key wins when both a general (IsForProd == null) and prod-specific row exist
+                // (matching PendingRequestProcessor.SetUpConfigValuesAsProperties).
                 if (_configValuesPersistentSource != null)
                 {
                     var envIsProd = environment!.EnvironmentIsProd;
+                    var seenConfigKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var configValue in _configValuesPersistentSource
                                  .GetAllConfigValues(false)
                                  .Where(cv => !cv.IsForProd.HasValue || cv.IsForProd.Value == envIsProd))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+
+                        if (!seenConfigKeys.Add(configValue.Key))
+                        {
+                            continue;
+                        }
 
                         var isRedacted = configValue.Secure || !canReadConfigValues;
                         var rawVal = isRedacted ? RequestPropertyRedaction.Marker : configValue.Value;
@@ -1112,7 +1144,21 @@ namespace Dorc.Core.VariableResolution
                         candidateString);
                 }
 
-                var evalOutcome = _expressionPreviewEvaluator.Evaluate(candidateString);
+                ExpressionPreviewResult evalOutcome;
+                if (!snapshot.ExpressionCache.TryGetValue(candidateString, out evalOutcome!))
+                {
+                    if (snapshot.DistinctExpressionCompilations >= MaxDistinctExpressionCompilations)
+                    {
+                        evalOutcome = new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
+                    }
+                    else
+                    {
+                        snapshot.DistinctExpressionCompilations++;
+                        evalOutcome = _expressionPreviewEvaluator.Evaluate(candidateString, snapshot.CancellationToken);
+                    }
+
+                    snapshot.ExpressionCache[candidateString] = evalOutcome;
+                }
                 if (evalOutcome.Status == ExpressionPreviewStatus.Evaluated && evalOutcome.Value != null)
                 {
                     var evaluatedValue = evalOutcome.Value;
@@ -1279,10 +1325,27 @@ namespace Dorc.Core.VariableResolution
             Dictionary<string, CandidateEntry> Entries,
             string? ScopeResolutionError = null);
 
-        private sealed record ResolutionSnapshot(
-            Dictionary<string, CandidateEntry> Entries,
-            RequestSuppliedPropertyTracker RequestSuppliedTracker,
-            string? ScopeResolutionError = null);
+        private sealed class ResolutionSnapshot
+        {
+            public ResolutionSnapshot(
+                Dictionary<string, CandidateEntry> entries,
+                RequestSuppliedPropertyTracker requestSuppliedTracker,
+                string? scopeResolutionError = null,
+                CancellationToken cancellationToken = default)
+            {
+                Entries = entries;
+                RequestSuppliedTracker = requestSuppliedTracker;
+                ScopeResolutionError = scopeResolutionError;
+                CancellationToken = cancellationToken;
+            }
+
+            public Dictionary<string, CandidateEntry> Entries { get; }
+            public RequestSuppliedPropertyTracker RequestSuppliedTracker { get; }
+            public string? ScopeResolutionError { get; }
+            public CancellationToken CancellationToken { get; }
+            public Dictionary<string, ExpressionPreviewResult> ExpressionCache { get; } = new(StringComparer.Ordinal);
+            public int DistinctExpressionCompilations { get; set; }
+        }
 
         private sealed class ScopeOptionsCollector : IVariableResolver
         {

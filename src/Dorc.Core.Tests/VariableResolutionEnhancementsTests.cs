@@ -402,8 +402,8 @@ namespace Dorc.Core.Tests
 
             envsSource.GetEnvironments(user).Returns(new[]
             {
-                new EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "ENV-1" },
-                new EnvironmentApiModel { EnvironmentId = 2, EnvironmentName = "ENV-2" }
+                new EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "ENV-1", UserEditable = true },
+                new EnvironmentApiModel { EnvironmentId = 2, EnvironmentName = "ENV-2", UserEditable = true }
             });
             serversSource.GetServersForEnvId(1).Returns(new[]
             {
@@ -425,6 +425,243 @@ namespace Dorc.Core.Tests
             cts.Cancel();
             Assert.ThrowsExactly<OperationCanceledException>(() =>
                 realScopeResolver.GetGlobalScopeOptionDescriptors(user, cts.Token));
+        }
+
+        [TestMethod]
+        public void FiveModelHardening_Evaluator_Tracer_DependencyFinder_AndScopeAuth()
+        {
+            // 1. SafeExpressionPreviewEvaluator: doubled braces, raw interpolated strings,
+            //    Convert.ToString(null), unhandled unary/conditional target type, cancellation.
+            var evaluator = new SafeExpressionPreviewEvaluator();
+            var braceRes = evaluator.Evaluate("fn:$\"{{{1}}}\"");
+            Assert.AreEqual(ExpressionPreviewStatus.Evaluated, braceRes.Status);
+            Assert.AreEqual("{1}", braceRes.Value);
+
+            var rawInterpRes = evaluator.Evaluate("fn:$\"\"\"hello\"\"\"");
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, rawInterpRes.Status);
+
+            var nullConvertRes = evaluator.Evaluate("fn:System.Convert.ToString((object)null) == null");
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, nullConvertRes.Status);
+
+            var coerceDeferredRes = evaluator.Evaluate("fn:~(true ? 1 : 2u)");
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, coerceDeferredRes.Status);
+
+            using (var cancelledCts = new CancellationTokenSource())
+            {
+                cancelledCts.Cancel();
+                Assert.ThrowsExactly<OperationCanceledException>(() =>
+                    evaluator.Evaluate("fn:1+1", cancelledCts.Token));
+            }
+
+            // 2. VariableResolver.RawLocalProperties returns raw fn: values without invoking CSharpScript
+            var rawResolver = new VariableResolver(
+                Substitute.For<IPropertyValuesPersistentSource>(),
+                Substitute.For<ILoggerFactory>(),
+                Substitute.For<IPropertyEvaluator>());
+            rawResolver.SetPropertyValue("DangerousFn", new Dorc.ApiModel.MonitorRunnerApi.VariableValue { Value = "fn:System.Environment.Exit(1)", Type = typeof(string) });
+            var rawProps = rawResolver.RawLocalProperties();
+            Assert.IsTrue(rawProps.ContainsKey("DangerousFn"));
+            Assert.AreEqual("fn:System.Environment.Exit(1)", rawProps["DangerousFn"].Value);
+
+            // 3. PropertyResolutionTracer: prod config first-match wins, EnvOwnerEmails overlay
+            //    doesn't poison cache, and per-request expression cap defers after 32 distinct expressions.
+            var propValuesSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var scopeResolver = Substitute.For<IVariableScopeOptionsResolver>();
+            var configSource = Substitute.For<IConfigValuesPersistentSource>();
+            var roleChecker = Substitute.For<Dorc.PersistentData.IRolePrivilegesChecker>();
+            var snapshotCache = new PreviewSnapshotCache();
+            var adminUser = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "admin") }, "Test"));
+            roleChecker.IsAdmin(adminUser).Returns(true);
+
+            var exprProps = new List<PropertyValueDto>();
+            var propNames = new List<string> { "SharedCfg", PropertyValueScopeOptionsFixed.EnvOwnerEmails };
+            for (var i = 0; i < 34; i++)
+            {
+                var pName = $"Expr_{i}";
+                propNames.Add(pName);
+                exprProps.Add(new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = pName, Secure = false, IsArray = false },
+                    Value = $"fn:{i}+1"
+                });
+            }
+            // Add a duplicate expression to exercise cache hit
+            propNames.Add("Expr_Dup");
+            exprProps.Add(new PropertyValueDto
+            {
+                Property = new PropertyApiModel { Name = "Expr_Dup", Secure = false, IsArray = false },
+                Value = "fn:0+1"
+            });
+
+            propValuesSource.GetGlobalProperties().Returns(Array.Empty<PropertyValueDto>());
+            propValuesSource.GetEnvironmentProperties("PROD-1", null).Returns(exprProps.ToArray());
+            configSource.GetAllConfigValues(false).Returns(new[]
+            {
+                new ConfigValueApiModel { Key = "SharedCfg", Value = "first-wins", IsForProd = null },
+                new ConfigValueApiModel { Key = "SharedCfg", Value = "second-ignored", IsForProd = true }
+            });
+
+            var tracer = new PropertyResolutionTracer(
+                propValuesSource,
+                scopeResolver,
+                configSource,
+                securityPrivilegesChecker: null,
+                propertyEncryptor: null,
+                rolePrivilegesChecker: roleChecker,
+                snapshotCache: snapshotCache);
+
+            var envWithoutOwners = new EnvironmentApiModel
+            {
+                EnvironmentId = 10,
+                EnvironmentName = "PROD-1",
+                EnvironmentIsProd = true,
+                Details = new EnvironmentDetailsApiModel()
+            };
+            var firstTrace = tracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel { EnvironmentName = "PROD-1", PropertyNames = propNames },
+                envWithoutOwners,
+                adminUser).ToDictionary(t => t.PropertyName, StringComparer.OrdinalIgnoreCase);
+
+            Assert.AreEqual("\"first-wins\"", firstTrace["SharedCfg"].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, firstTrace["Expr_0"].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.Ok, firstTrace["Expr_Dup"].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, firstTrace["Expr_33"].Diagnostic);
+
+            // Request 2 with enriched owner emails must NOT be poisoned by request 1's cached base snapshot
+            var envWithOwners = new EnvironmentApiModel
+            {
+                EnvironmentId = 10,
+                EnvironmentName = "PROD-1",
+                EnvironmentIsProd = true,
+                Details = new EnvironmentDetailsApiModel
+                {
+                    EnvironmentOwnerEmails = new List<string> { "owner@sefe.eu" }
+                }
+            };
+            var secondTrace = tracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    EnvironmentName = "PROD-1",
+                    PropertyNames = new List<string> { PropertyValueScopeOptionsFixed.EnvOwnerEmails }
+                },
+                envWithOwners,
+                adminUser);
+            Assert.AreEqual("\"owner@sefe.eu\"", secondTrace[0].ResolvedValueJson);
+
+            // 4. VariableDependencyFinder: "Default" env vs global scope dedup, JSON array unicode escape,
+            //    unauthorized env filtering, and MaxReferences cap.
+            var propsSource = Substitute.For<IPropertiesPersistentSource>();
+            propsSource.GetProperty("DbHost").Returns(new PropertyApiModel { Name = "DbHost" });
+            var envsSource = Substitute.For<IEnvironmentsPersistentSource>();
+            var secChecker = Substitute.For<Dorc.Core.Interfaces.ISecurityPrivilegesChecker>();
+            var nonAdminUser = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "dev") }, "Test"));
+            roleChecker.IsAdmin(nonAdminUser).Returns(false);
+
+            envsSource.GetEnvironments(nonAdminUser).Returns(new[]
+            {
+                new EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "Default", UserEditable = true },
+                new EnvironmentApiModel { EnvironmentId = 2, EnvironmentName = "SecretProd", UserEditable = false, IsOwner = false }
+            });
+            secChecker.CanModifyEnvironment(nonAdminUser, "SecretProd").Returns(false);
+
+            var allValues = new[]
+            {
+                new PropertyValueDto
+                {
+                    Id = 1,
+                    Property = new PropertyApiModel { Name = "ConnStr", Secure = false, IsArray = false },
+                    PropertyValueFilter = "",
+                    Value = "$DbHost$"
+                },
+                new PropertyValueDto
+                {
+                    Id = 2,
+                    Property = new PropertyApiModel { Name = "ConnStr", Secure = false, IsArray = false },
+                    PropertyValueFilter = "Default",
+                    Value = "$DbHost$"
+                },
+                new PropertyValueDto
+                {
+                    Id = 3,
+                    Property = new PropertyApiModel { Name = "JsonArr", Secure = false, IsArray = true },
+                    PropertyValueFilter = "",
+                    Value = "[\"\\u0024DbHost\\u0024\"]"
+                },
+                new PropertyValueDto
+                {
+                    Id = 4,
+                    Property = new PropertyApiModel { Name = "HiddenRef", Secure = false, IsArray = false },
+                    PropertyValueFilter = "SecretProd",
+                    Value = "$DbHost$"
+                }
+            };
+            propValuesSource.GetNonSecurePropertyValuesAfterId(0, 500, "DbHost").Returns(allValues);
+            propValuesSource.GetNonSecurePropertyValuesAfterId(4, 500, "DbHost").Returns(Array.Empty<PropertyValueDto>());
+
+            var finder = new VariableDependencyFinder(
+                propsSource,
+                propValuesSource,
+                Substitute.For<ILogger<VariableDependencyFinder>>(),
+                envsSource,
+                secChecker,
+                roleChecker);
+            var depResult = finder.FindDependents("DbHost", nonAdminUser);
+            Assert.IsTrue(depResult.Response.IsComplete);
+            // Both global ConnStr and "Default"-env ConnStr are preserved, plus JsonArr; SecretProd is filtered out
+            Assert.HasCount(3, depResult.Response.Items);
+            Assert.IsFalse(depResult.Response.Items.Any(r => r.PropertyName == "HiddenRef"));
+            Assert.IsTrue(depResult.Response.Items.Any(r => r.PropertyName == "JsonArr"));
+
+            // MaxReferences cap sets IsComplete = false
+            var page1 = Enumerable.Range(1, 500).Select(i => new PropertyValueDto
+            {
+                Id = i,
+                Property = new PropertyApiModel { Name = $"Many_{i}", Secure = false, IsArray = false },
+                PropertyValueFilter = "",
+                Value = "$DbHost$"
+            }).ToArray();
+            var page2 = Enumerable.Range(501, 500).Select(i => new PropertyValueDto
+            {
+                Id = i,
+                Property = new PropertyApiModel { Name = $"Many_{i}", Secure = false, IsArray = false },
+                PropertyValueFilter = "",
+                Value = "$DbHost$"
+            }).ToArray();
+            var page3 = Enumerable.Range(1001, 5).Select(i => new PropertyValueDto
+            {
+                Id = i,
+                Property = new PropertyApiModel { Name = $"Many_{i}", Secure = false, IsArray = false },
+                PropertyValueFilter = "",
+                Value = "$DbHost$"
+            }).ToArray();
+            propValuesSource.GetNonSecurePropertyValuesAfterId(0, 500, "DbHost").Returns(page1);
+            propValuesSource.GetNonSecurePropertyValuesAfterId(500, 500, "DbHost").Returns(page2);
+            propValuesSource.GetNonSecurePropertyValuesAfterId(1000, 500, "DbHost").Returns(page3);
+            var capped = finder.FindDependents("DbHost", nonAdminUser);
+            Assert.IsFalse(capped.Response.IsComplete);
+            Assert.HasCount(1000, capped.Response.Items);
+
+            // 5. VariableScopeOptionsResolver excludes unauthorized environments
+            var serversSource = Substitute.For<IServersPersistentSource>();
+            serversSource.GetServersForEnvId(1).Returns(new[] { new ServerApiModel { Name = "ALLOWED-1", Tags = new[] { "AllowedTag" } } });
+            serversSource.GetServersForEnvId(2).Returns(new[] { new ServerApiModel { Name = "SECRET-1", Tags = new[] { "SecretTag" } } });
+            var scopeResolverWithAuth = new VariableScopeOptionsResolver(
+                propsSource,
+                serversSource,
+                Substitute.For<IDaemonsPersistentSource>(),
+                Substitute.For<IDatabasesPersistentSource>(),
+                Substitute.For<IUserPermsPersistentSource>(),
+                Substitute.For<IContainersPersistentSource>(),
+                Substitute.For<ICloudResourcesPersistentSource>(),
+                Substitute.For<IApiRegistrationsPersistentSource>(),
+                envsSource,
+                secChecker,
+                roleChecker);
+            var scopedDescs = scopeResolverWithAuth.GetGlobalScopeOptionDescriptors(nonAdminUser)
+                .Select(d => d.TokenName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert.Contains("ServerNames_AllowedTag", scopedDescs);
+            Assert.DoesNotContain("ServerNames_SecretTag", scopedDescs);
         }
     }
 }

@@ -1118,7 +1118,7 @@ export class HegsJsonViewer extends LitElement {
     return trimmed;
   }
 
-  private async refreshVariableTraces(): Promise<void> {
+  private async refreshVariableTraces(retryOnCacheClear = true): Promise<void> {
     this.traceAbortController?.abort();
     const names = extractReferencedVariableNames(
       this.data,
@@ -1141,6 +1141,7 @@ export class HegsJsonViewer extends LitElement {
 
     const controller = new AbortController();
     this.traceAbortController = controller;
+    const cacheGenBefore = this.resolutionCache.getGeneration();
     try {
       const resolvedMap = await this.resolutionCache.resolveVariables(
         this.resolutionContext,
@@ -1154,16 +1155,24 @@ export class HegsJsonViewer extends LitElement {
     } catch (err) {
       if (gen === this.fetchGeneration) {
         this.traces = new Map();
-        const isSelfAbort =
-          controller.signal.aborted &&
-          err instanceof DOMException &&
-          err.name === 'AbortError';
+        const isAbortError =
+          err instanceof DOMException && err.name === 'AbortError';
+        const isSelfAbort = controller.signal.aborted && isAbortError;
+        if (
+          isAbortError &&
+          !controller.signal.aborted &&
+          retryOnCacheClear &&
+          this.resolutionCache.getGeneration() !== cacheGenBefore
+        ) {
+          void this.refreshVariableTraces(false);
+          return;
+        }
         this.tracesError = !isSelfAbort;
       }
     }
   }
 
-  private async refreshCompareTraces(): Promise<void> {
+  private async refreshCompareTraces(retryOnCacheClear = true): Promise<void> {
     this.compareAbortController?.abort();
     const compareEnv = this.getActiveCompareEnvironment();
     this.compareTraces = new Map();
@@ -1180,6 +1189,7 @@ export class HegsJsonViewer extends LitElement {
 
     const controller = new AbortController();
     this.compareAbortController = controller;
+    const cacheGenBefore = this.resolutionCache.getGeneration();
     try {
       const resolvedCompare = await this.resolutionCache.resolveVariables(
         {
@@ -1196,10 +1206,18 @@ export class HegsJsonViewer extends LitElement {
     } catch (err) {
       if (gen === this.compareFetchGeneration) {
         this.compareTraces = new Map();
-        const isSelfAbort =
-          controller.signal.aborted &&
-          err instanceof DOMException &&
-          err.name === 'AbortError';
+        const isAbortError =
+          err instanceof DOMException && err.name === 'AbortError';
+        const isSelfAbort = controller.signal.aborted && isAbortError;
+        if (
+          isAbortError &&
+          !controller.signal.aborted &&
+          retryOnCacheClear &&
+          this.resolutionCache.getGeneration() !== cacheGenBefore
+        ) {
+          void this.refreshCompareTraces(false);
+          return;
+        }
         this.compareTracesError = !isSelfAbort;
       }
     }

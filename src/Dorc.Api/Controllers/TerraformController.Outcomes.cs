@@ -2,6 +2,7 @@ using Dorc.ApiModel;
 using Dorc.Core.AzureStorageAccount;
 using Dorc.Core.Interfaces;
 using Dorc.Core.Terraform;
+using Dorc.Core.VariableResolution;
 using Dorc.PersistentData.Sources.Interfaces;
 using Dorc.PersistentData;
 using Microsoft.AspNetCore.Mvc;
@@ -57,6 +58,7 @@ public partial class TerraformController
                     var registrar = new TerraformCloudResourceRegistrar(_log, cloudResources, cloudAudit,
                         _environmentsPersistentSource, databases);
                     var registration = registrar.RegisterSnapshot(json, receipt.EnvironmentName, username, deploymentResultId);
+                    HttpContext?.RequestServices?.GetService<IPreviewSnapshotCache>()?.InvalidateAll();
                     outcome.InventoryOutcome = registration.Status;
                     outcome.RegisteredCount = registration.RegisteredCount;
                     outcome.FailedCount = registration.FailedCount;

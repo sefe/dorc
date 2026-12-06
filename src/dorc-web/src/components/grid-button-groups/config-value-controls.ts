@@ -12,6 +12,7 @@ import '../../icons/dorc-icons.js';
 import '@vaadin/text-field';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 
 @customElement('config-value-controls')
 export class ConfigValueControls extends LitElement {
@@ -139,6 +140,7 @@ export class ConfigValueControls extends LitElement {
         })
         .subscribe({
           next: (value: boolean) => {
+            defaultVariableResolutionClientCache.clear();
             this.fireVariableValueDeletedEvent(value);
           },
           error: (err: any) => this.fireVariableValueDeletedEvent(err),
@@ -195,6 +197,7 @@ export class ConfigValueControls extends LitElement {
         configValueApiModel: this.value
       })
       .subscribe(() => {
+        defaultVariableResolutionClientCache.clear();
         this._cancelClick();
 
         const textField = this.shadowRoot?.querySelector(

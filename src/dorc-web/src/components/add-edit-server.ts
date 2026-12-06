@@ -17,6 +17,7 @@ import { WarningNotification } from './notifications/warning-notification';
 import { ErrorNotification } from './notifications/error-notification';
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 
 @customElement('add-edit-server')
 export class AddEditServer extends LitElement {
@@ -318,6 +319,7 @@ export class AddEditServer extends LitElement {
         })
         .subscribe({
           next: (data: ServerApiModel) => {
+            defaultVariableResolutionClientCache.clear();
             this.fireServerChangedEvent(data);
           },
           error: (err: any) => {
@@ -329,6 +331,7 @@ export class AddEditServer extends LitElement {
       const api = new RefDataServersApi(dorcApiConfiguration);
       api.refDataServersPost({ serverApiModel: this._srv }).subscribe({
         next: (data: ServerApiModel) => {
+          defaultVariableResolutionClientCache.clear();
           this.fireServerCreatedEvent(data);
           this.attachServerToEnvironment(data);
         },

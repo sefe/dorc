@@ -42,7 +42,7 @@ namespace Dorc.Core.Tests
 
             envsSource.GetEnvironments(user).Returns(new[]
             {
-                new Dorc.ApiModel.EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "ENV-1" }
+                new Dorc.ApiModel.EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "ENV-1", UserEditable = true }
             });
 
             serversSource.GetServersForEnvId(1).Returns(new[]

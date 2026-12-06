@@ -140,7 +140,7 @@ namespace Dorc.Api.Tests.Controllers
         {
             _environmentsPersistentSource.GetEnvironment("UnknownEnv", Arg.Any<ClaimsPrincipal>())
                 .Returns((EnvironmentApiModel)null!);
-            _variableResolver.LocalProperties().Returns(new Dictionary<string, VariableValue>());
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>());
 
             var result = _controller.GetScopeOptions("UnknownEnv");
 
@@ -164,7 +164,7 @@ namespace Dorc.Api.Tests.Controllers
                 .Returns(environment);
             _environmentsPersistentSource.GetEnvironmentOwnerIds(42)
                 .Returns(new List<string>());
-            _variableResolver.LocalProperties().Returns(new Dictionary<string, VariableValue>
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>
             {
                 ["ServerNames_A_B"] = new VariableValue { Value = "GMDV-ENDAPP30", Type = typeof(string) }
             });
@@ -173,6 +173,7 @@ namespace Dorc.Api.Tests.Controllers
             var result = _controller.GetScopeOptions(envName);
 
             // Assert
+            _variableResolver.DidNotReceive().LocalProperties();
             Assert.IsInstanceOfType(result, typeof(OkObjectResult));
             var okResult = (OkObjectResult)result;
             var options = okResult.Value as List<PropertyValueScopeOptionApiModel>;
@@ -457,7 +458,7 @@ namespace Dorc.Api.Tests.Controllers
                 .Returns(environment);
             _environmentsPersistentSource.GetEnvironmentOwnerIds(42)
                 .Returns(new List<string>());
-            _variableResolver.LocalProperties().Returns(new Dictionary<string, VariableValue>
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>
             {
                 ["ServerNames_TagA;TagB"] = new VariableValue { Value = "GMDV-SRV01", Type = typeof(string) },
                 ["DatabaseServer_One;Two"] = new VariableValue { Value = "GMDV-DB01", Type = typeof(string) },
@@ -563,12 +564,13 @@ namespace Dorc.Api.Tests.Controllers
             _environmentsPersistentSource.EnvironmentExists("DEV-01").Returns(true);
             _environmentsPersistentSource.GetEnvironment("DEV-01", Arg.Any<ClaimsPrincipal>()).Returns(env);
             _environmentsPersistentSource.GetEnvironmentOwnerIds(7).Returns(new List<string>());
-            _variableResolver.LocalProperties().Returns(new Dictionary<string, VariableValue>
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>
             {
                 ["AllServers"] = new VariableValue { Value = new[] { "SRV-A", "SRV-B" }, Type = typeof(string[]) }
             });
             var descRes = _controller.GetScopeOptionDescriptors("DEV-01") as OkObjectResult;
             Assert.IsNotNull(descRes);
+            _variableResolver.DidNotReceive().LocalProperties();
             _variableResolver.Received().SetPropertyValue(PropertyValueScopeOptionsFixed.EnvironmentName, "DEV-01");
             var descriptors = (List<ScopeOptionDescriptorApiModel>)descRes!.Value!;
             Assert.AreEqual("SRV-A, SRV-B", descriptors.Single().SampleValue);
@@ -643,6 +645,27 @@ namespace Dorc.Api.Tests.Controllers
             };
             filter.OnActionExecuted(byPageCtx);
             filterCache.Received(1).InvalidateAll();
+
+            // Newly added daemon & permission controllers invalidate cache on 2xx mutation
+            foreach (var ctrlName in new[] { "ServerDaemons", "RefDataDaemons", "RefDataUserPermissions", "RefDataPermission" })
+            {
+                var ctx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                    new ActionContext(
+                        new DefaultHttpContext { Request = { Method = HttpMethods.Post } },
+                        new Microsoft.AspNetCore.Routing.RouteData(),
+                        new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                        {
+                            ControllerName = ctrlName,
+                            ActionName = "Post"
+                        }),
+                    new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                    controller: new object())
+                {
+                    Result = new OkResult()
+                };
+                filter.OnActionExecuted(ctx);
+            }
+            filterCache.Received(5).InvalidateAll();
         }
 
         [TestMethod]

@@ -332,6 +332,7 @@ namespace Dorc.Api.Properties
             }
             catch (Exception e)
             {
+                _previewSnapshotCache?.InvalidateAll();
                 _log.LogError(e, $"Failed to encrypt existing property values for property '{propertyName}': {e.Message}");
                 return new Response 
                 { 

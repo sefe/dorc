@@ -18,6 +18,7 @@ import '@vaadin/horizontal-layout';
 import '../make-like-production-dialog';
 import '../add-edit-environment';
 import { PageEnvBase } from './page-env-base';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 import { hasTag } from '../../helpers/tag-parser';
 import '../add-edit-access-control';
 import { AddEditAccessControl } from '../add-edit-access-control';
@@ -335,6 +336,7 @@ export class EnvControlCenter extends PageEnvBase {
           .subscribe({
             next: (data: boolean) => {
               if (data) {
+                defaultVariableResolutionClientCache.clear();
                 const message = `The Environment ${
                   environment?.EnvironmentName
                 } has been deleted from DOrc`;

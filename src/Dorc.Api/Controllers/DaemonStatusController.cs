@@ -2,6 +2,7 @@ using Dorc.Api.Interfaces;
 using Dorc.Api.Services;
 using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
+using Dorc.Core.VariableResolution;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,14 +19,17 @@ namespace Dorc.Api.Controllers
         private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IEnvironmentMapper _environmentMapper;
+        private readonly IPreviewSnapshotCache? _previewSnapshotCache;
 
         public DaemonStatusController(IDaemonStatusProbe daemonStatusProbe, ISecurityPrivilegesChecker securityPrivilegesChecker,
-            IEnvironmentsPersistentSource environmentsPersistentSource, IEnvironmentMapper environmentMapper)
+            IEnvironmentsPersistentSource environmentsPersistentSource, IEnvironmentMapper environmentMapper,
+            IPreviewSnapshotCache? previewSnapshotCache = null)
         {
             _environmentMapper = environmentMapper;
             _environmentsPersistentSource = environmentsPersistentSource;
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _daemonStatusProbe = daemonStatusProbe;
+            _previewSnapshotCache = previewSnapshotCache;
         }
 
         /// <summary>
@@ -132,6 +136,7 @@ namespace Dorc.Api.Controllers
 
                 // Call the probe to discover and map daemons
                 var result = _daemonStatusProbe.DiscoverAndMapDaemons(envName, User);
+                _previewSnapshotCache?.InvalidateAll();
                 return Ok(result);
             }
             catch (Exception ex)
