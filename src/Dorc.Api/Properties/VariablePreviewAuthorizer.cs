@@ -16,7 +16,13 @@ namespace Dorc.Api.Properties
         private const int PruneThreshold = 256;
         private static readonly TimeSpan WindowDuration = TimeSpan.FromMinutes(1);
 
-        private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _userBuckets =
+        private sealed class UserBucket
+        {
+            public Queue<DateTimeOffset> Timestamps { get; } = new();
+            public bool Detached { get; set; }
+        }
+
+        private readonly ConcurrentDictionary<string, UserBucket> _userBuckets =
             new(StringComparer.OrdinalIgnoreCase);
         private long _lastPruneTicks;
 
@@ -36,22 +42,31 @@ namespace Dorc.Api.Properties
             var cutoff = now - WindowDuration;
             PruneIdleBucketsIfNeeded(now, cutoff);
 
-            var bucket = _userBuckets.GetOrAdd(identityKey, _ => new Queue<DateTimeOffset>());
-
-            lock (bucket)
+            while (true)
             {
-                while (bucket.Count > 0 && bucket.Peek() <= cutoff)
-                {
-                    bucket.Dequeue();
-                }
+                var bucket = _userBuckets.GetOrAdd(identityKey, _ => new UserBucket());
 
-                if (bucket.Count >= MaxRequestsPerWindow)
+                lock (bucket)
                 {
-                    return false;
-                }
+                    if (bucket.Detached)
+                    {
+                        _userBuckets.TryRemove(new KeyValuePair<string, UserBucket>(identityKey, bucket));
+                        continue;
+                    }
 
-                bucket.Enqueue(now);
-                return true;
+                    while (bucket.Timestamps.Count > 0 && bucket.Timestamps.Peek() <= cutoff)
+                    {
+                        bucket.Timestamps.Dequeue();
+                    }
+
+                    if (bucket.Timestamps.Count >= MaxRequestsPerWindow)
+                    {
+                        return false;
+                    }
+
+                    bucket.Timestamps.Enqueue(now);
+                    return true;
+                }
             }
         }
 
@@ -75,20 +90,30 @@ namespace Dorc.Api.Properties
 
             foreach (var kvp in _userBuckets)
             {
-                var shouldRemove = false;
-                lock (kvp.Value)
+                var bucket = kvp.Value;
+                var detached = false;
+                lock (bucket)
                 {
-                    while (kvp.Value.Count > 0 && kvp.Value.Peek() <= cutoff)
+                    if (bucket.Detached)
                     {
-                        kvp.Value.Dequeue();
+                        continue;
                     }
 
-                    shouldRemove = kvp.Value.Count == 0;
+                    while (bucket.Timestamps.Count > 0 && bucket.Timestamps.Peek() <= cutoff)
+                    {
+                        bucket.Timestamps.Dequeue();
+                    }
+
+                    if (bucket.Timestamps.Count == 0)
+                    {
+                        bucket.Detached = true;
+                        detached = true;
+                    }
                 }
 
-                if (shouldRemove)
+                if (detached)
                 {
-                    _userBuckets.TryRemove(new KeyValuePair<string, Queue<DateTimeOffset>>(kvp.Key, kvp.Value));
+                    _userBuckets.TryRemove(new KeyValuePair<string, UserBucket>(kvp.Key, bucket));
                 }
             }
         }
