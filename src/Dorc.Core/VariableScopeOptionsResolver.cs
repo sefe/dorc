@@ -375,66 +375,62 @@ namespace Dorc.Core
             var accessibleEnvironments = _environmentsPersistentSource?.GetEnvironments(user)?.ToArray()
                                          ?? Array.Empty<EnvironmentApiModel>();
 
-            var databases = accessibleEnvironments
-                .SelectMany(env => _databasesPersistentSource.GetDatabasesForEnvId(env.EnvironmentId) ?? Array.Empty<DatabaseApiModel>())
-                .GroupBy(d => d.Id)
-                .Select(g => g.First())
+            var databasesByEnv = accessibleEnvironments
+                .Select(env => (_databasesPersistentSource.GetDatabasesForEnvId(env.EnvironmentId) ?? Array.Empty<DatabaseApiModel>())
+                    .ToArray())
                 .ToArray();
 
-            AddTagDescriptors(
+            AddEnvScopedTagDescriptors(
                 descriptors,
                 PropertyValueScopeOptionsFixed.DbServer,
                 "Databases",
-                databases.Select(d => ((string?)d.ServerName, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>()))));
-            AddTagDescriptors(
+                databasesByEnv.Select(dbs => dbs.Select(d => ((string?)d.ServerName, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>())))));
+            AddEnvScopedTagDescriptors(
                 descriptors,
                 PropertyValueScopeOptionsFixed.DbName,
                 "Databases",
-                databases.Select(d => ((string?)d.Name, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>()))));
+                databasesByEnv.Select(dbs => dbs.Select(d => ((string?)d.Name, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>())))));
 
-            var containers = accessibleEnvironments
-                .SelectMany(env => _containersPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ContainerApiModel>())
-                .GroupBy(c => c.Id)
-                .Select(g => g.First())
+            var containersByEnv = accessibleEnvironments
+                .Select(env => (_containersPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ContainerApiModel>())
+                    .ToArray())
                 .ToArray();
-            if (containers.Length > 0)
+            if (containersByEnv.Any(c => c.Length > 0))
             {
                 descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentContainers, "Containers", "Container details attached to the target environment"));
-                AddTagDescriptors(
+                AddEnvScopedTagDescriptors(
                     descriptors,
                     PropertyValueScopeOptionsFixed.ContainerNames,
                     "Containers",
-                    containers.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags))));
+                    containersByEnv.Select(cs => cs.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags)))));
             }
 
-            var cloudResources = accessibleEnvironments
-                .SelectMany(env => _cloudResourcesPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<CloudResourceApiModel>())
-                .GroupBy(c => c.Id)
-                .Select(g => g.First())
+            var cloudResourcesByEnv = accessibleEnvironments
+                .Select(env => (_cloudResourcesPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<CloudResourceApiModel>())
+                    .ToArray())
                 .ToArray();
-            if (cloudResources.Length > 0)
+            if (cloudResourcesByEnv.Any(c => c.Length > 0))
             {
                 descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentCloudResources, "CloudResources", "Cloud resource details attached to the target environment"));
-                AddTagDescriptors(
+                AddEnvScopedTagDescriptors(
                     descriptors,
                     PropertyValueScopeOptionsFixed.CloudResourceNames,
                     "CloudResources",
-                    cloudResources.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags))));
+                    cloudResourcesByEnv.Select(cs => cs.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags)))));
             }
 
-            var apiRegistrations = accessibleEnvironments
-                .SelectMany(env => _apiRegistrationsPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ApiRegistrationApiModel>())
-                .GroupBy(a => a.Id)
-                .Select(g => g.First())
+            var apiRegistrationsByEnv = accessibleEnvironments
+                .Select(env => (_apiRegistrationsPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ApiRegistrationApiModel>())
+                    .ToArray())
                 .ToArray();
-            if (apiRegistrations.Length > 0)
+            if (apiRegistrationsByEnv.Any(a => a.Length > 0))
             {
                 descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentApiRegistrations, "ApiRegistrations", "API registration details attached to the target environment"));
-                AddTagDescriptors(
+                AddEnvScopedTagDescriptors(
                     descriptors,
                     PropertyValueScopeOptionsFixed.ApiRegistrationNames,
                     "ApiRegistrations",
-                    apiRegistrations.Select(a => ((string?)a.Name, (IEnumerable<string>)TagString.Split(a.Tags))));
+                    apiRegistrationsByEnv.Select(apis => apis.Select(a => ((string?)a.Name, (IEnumerable<string>)TagString.Split(a.Tags)))));
             }
 
             return descriptors;
@@ -477,6 +473,61 @@ namespace Dorc.Core
                     SampleValue = sampleValue,
                     HasCollision = group.CollisionDiagnostic != null,
                     CollisionDiagnostic = group.CollisionDiagnostic
+                });
+            }
+        }
+
+        private static void AddEnvScopedTagDescriptors(
+            List<ScopeOptionDescriptorApiModel> descriptors,
+            string prefix,
+            string category,
+            IEnumerable<IEnumerable<(string? Name, IEnumerable<string> Tags)>> perEnvironmentItems)
+        {
+            var merged = new Dictionary<string, (string TokenName, string NormalizedTag, HashSet<string> Values, string? CollisionDiagnostic)>(
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var envItems in perEnvironmentItems)
+            {
+                foreach (var group in TagTokenNamer.GroupByNormalizedTag(prefix, envItems, throwOnCollision: false))
+                {
+                    if (!merged.TryGetValue(group.TokenName, out var existing))
+                    {
+                        var values = new HashSet<string>(group.Values, StringComparer.OrdinalIgnoreCase);
+                        merged[group.TokenName] = (group.TokenName, group.NormalizedTag, values, group.CollisionDiagnostic);
+                        continue;
+                    }
+
+                    foreach (var v in group.Values)
+                    {
+                        existing.Values.Add(v);
+                    }
+
+                    if (existing.CollisionDiagnostic == null && group.CollisionDiagnostic != null)
+                    {
+                        merged[group.TokenName] = (existing.TokenName, existing.NormalizedTag, existing.Values, group.CollisionDiagnostic);
+                    }
+                }
+            }
+
+            foreach (var item in merged.Values)
+            {
+                object? sampleValue = item.Values.Count switch
+                {
+                    0 => null,
+                    1 => item.Values.First(),
+                    _ => item.Values.ToArray()
+                };
+
+                descriptors.Add(new ScopeOptionDescriptorApiModel
+                {
+                    TokenName = item.TokenName,
+                    ValueOption = $"${item.TokenName}$",
+                    Kind = ScopeOptionDescriptorKind.ComponentTag,
+                    Category = category,
+                    Description = item.CollisionDiagnostic ?? $"{category} tagged '{item.NormalizedTag}'",
+                    SampleValue = sampleValue,
+                    HasCollision = item.CollisionDiagnostic != null,
+                    CollisionDiagnostic = item.CollisionDiagnostic
                 });
             }
         }

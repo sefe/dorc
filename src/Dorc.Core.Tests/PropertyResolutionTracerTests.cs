@@ -658,7 +658,7 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[11].Diagnostic);
             Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionCompileError, result[12].Diagnostic);
             Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[13].Diagnostic);
-            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, result[14].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionCompileError, result[14].Diagnostic);
         }
 
         [TestMethod]
@@ -993,7 +993,7 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(PropertyResolutionDiagnostic.ValueTruncated, res[7].Diagnostic);
             Assert.AreEqual("{not-json", res[10].RawValue);
             Assert.AreEqual(PropertyResolutionDiagnostic.Redacted, res[11].Diagnostic);
-            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionDeferred, res[12].Diagnostic);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ExpressionCompileError, res[12].Diagnostic);
             Assert.AreEqual(PropertyResolutionSource.Unresolved, res[13].Source);
             Assert.AreEqual("\"$IsProd$\"", res[14].ResolvedValueJson);
             Assert.AreEqual(PropertyResolutionDiagnostic.MissingInScope, res[14].Diagnostic);

@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Security.Claims;
 using Dorc.ApiModel;
+using Dorc.Core.VariableResolution;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 
@@ -14,6 +15,7 @@ namespace Dorc.Api.Properties
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
         private readonly IPropertyValuesPersistentSource _propertyValuesPersistentSource;
         private readonly IPropertyEncryptor _propertyEncryptor;
+        private readonly IPreviewSnapshotCache? _previewSnapshotCache;
 
         public PropertyDefinitionEditor(
             IPropertiesPersistentSource propertiesPersistentSource,
@@ -21,7 +23,8 @@ namespace Dorc.Api.Properties
             IClaimsPrincipalReader claimsPrincipalReader,
             IPropertyValuesPersistentSource propertyValuesPersistentSource,
             IPropertyEncryptor propertyEncryptor,
-            ILogger<PropertyDefinitionEditor> logger
+            ILogger<PropertyDefinitionEditor> logger,
+            IPreviewSnapshotCache? previewSnapshotCache = null
             )
         {
             _scopedPropertyValueEditor = scopedPropertyValueEditor;
@@ -30,6 +33,7 @@ namespace Dorc.Api.Properties
             _claimsPrincipalReader = claimsPrincipalReader;
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
             _propertyEncryptor = propertyEncryptor;
+            _previewSnapshotCache = previewSnapshotCache;
         }
 
         public PropertyApiModel GetProperty(string propertyName)
@@ -71,6 +75,7 @@ namespace Dorc.Api.Properties
                     string username = _claimsPrincipalReader.GetUserFullDomainName(User);
                     if (_propertiesPersistentSource.DeleteProperty(property, username))
                     {
+                        _previewSnapshotCache?.InvalidateAll();
                         result.Add(new Response { Item = property, Status = "success" });
                         continue;
                     }
@@ -103,7 +108,7 @@ namespace Dorc.Api.Properties
                 if (!Dorc.Core.VariableResolution.VariableTokenRules.TryValidateVariableName(property?.Name, out var validationError))
                 {
                     result.Add(new Response { Item = property, Status = $"error : {validationError}" });
-                    return result;
+                    continue;
                 }
 
                 try
@@ -151,6 +156,13 @@ namespace Dorc.Api.Properties
 
                     propertyUpdateEntry.Value.Id = currentProperty.Id;
 
+                    if (!string.Equals(currentProperty.Name, propertyUpdateEntry.Value.Name, StringComparison.Ordinal) &&
+                        !VariableTokenRules.TryValidateVariableName(propertyUpdateEntry.Value.Name, out var renameValidationError))
+                    {
+                        result.Add(new Response { Item = propertyUpdateEntry, Status = $"error : {renameValidationError}" });
+                        continue;
+                    }
+
                     // Check if property is being changed from non-secure to secure
                     bool shouldEncryptExistingValues = !currentProperty.Secure && propertyUpdateEntry.Value.Secure;
                     if (shouldEncryptExistingValues)
@@ -165,12 +177,14 @@ namespace Dorc.Api.Properties
                             continue;
                         }
 
+                        _previewSnapshotCache?.InvalidateAll();
                         result.Add(new Response { Item = propertyUpdateEntry, Status = "success" });
                         continue;
                     }
 
                     if (_propertiesPersistentSource.UpdateProperty(propertyUpdateEntry.Value))
                     {
+                        _previewSnapshotCache?.InvalidateAll();
                         result.Add(new Response { Item = propertyUpdateEntry, Status = "success" });
                         continue;
                     }

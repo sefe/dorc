@@ -49,7 +49,17 @@ export function lookupTrace(
   traces: ReadonlyMap<string, PropertyResolutionTraceApiModel>,
   variableName: string
 ): PropertyResolutionTraceApiModel | undefined {
-  return traces.get(variableName);
+  const exact = traces.get(variableName);
+  if (exact !== undefined) {
+    return exact;
+  }
+  const lower = variableName.toLowerCase();
+  for (const [key, value] of traces.entries()) {
+    if (key.toLowerCase() === lower) {
+      return value;
+    }
+  }
+  return undefined;
 }
 
 export function inspectUnescapedDollars(
@@ -225,10 +235,10 @@ const FN_EXPRESSION_SNIPPETS: Array<{
   },
   {
     snippet:
-      'fn:$"{$EnvironmentShortName$.ToLowerInvariant()}-{$BuildNumber$}"',
+      'fn:string.Format("{0}-{1}", "$EnvironmentShortName$".ToLowerInvariant(), "$BuildNumber$")',
     description:
-      'C# string interpolation ($"...") combining multiple $Variable$ tokens',
-    categoryLabel: 'fn: C# Interpolation'
+      'C# string formatting combining multiple $Variable$ tokens',
+    categoryLabel: 'fn: C# String'
   },
   {
     snippet: 'fn:"$IsProd$" == "True" ? "Production" : "NonProd"',
@@ -914,9 +924,22 @@ export function synthesizeScopePreviewTraces(
   scopeName: string
 ): Map<string, PropertyResolutionTraceApiModel> {
   const merged = new Map<string, PropertyResolutionTraceApiModel>();
+  const lowerToKey = new Map<string, string>();
+  const setCaseInsensitive = (
+    key: string,
+    value: PropertyResolutionTraceApiModel
+  ) => {
+    const lower = key.toLowerCase();
+    const existingKey = lowerToKey.get(lower);
+    if (existingKey && existingKey !== key) {
+      merged.delete(existingKey);
+    }
+    lowerToKey.set(lower, key);
+    merged.set(key, value);
+  };
 
   for (const rt of RUNTIME_DOLLAR_TOKENS) {
-    merged.set(rt.name, {
+    setCaseInsensitive(rt.name, {
       PropertyName: rt.name,
       Source: PropertyResolutionSource.RuntimeOnly,
       ScopeName: scopeName,
@@ -927,7 +950,7 @@ export function synthesizeScopePreviewTraces(
   for (const prop of properties ?? []) {
     const name = prop.Name?.trim();
     if (!name || !prop.Secure) continue;
-    merged.set(name, {
+    setCaseInsensitive(name, {
       PropertyName: name,
       Source: PropertyResolutionSource.EnvironmentScope,
       ScopeName: scopeName,
@@ -943,7 +966,7 @@ export function synthesizeScopePreviewTraces(
     }
     const propName = rawToken.slice(1, -1);
     if (!propName || propName.includes(';')) continue;
-    merged.set(propName, {
+    setCaseInsensitive(propName, {
       PropertyName: propName,
       Source: PropertyResolutionSource.EnvironmentScope,
       ScopeName: scopeName,
@@ -954,12 +977,12 @@ export function synthesizeScopePreviewTraces(
 
   for (const [k, v] of traces.entries()) {
     if (
-      merged.has(k) &&
+      lowerToKey.has(k.toLowerCase()) &&
       (v.Source === 'Unresolved' || v.Diagnostic === 'MissingInScope')
     ) {
       continue;
     }
-    merged.set(k, v);
+    setCaseInsensitive(k, v);
   }
 
   return merged;

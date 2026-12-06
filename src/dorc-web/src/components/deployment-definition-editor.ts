@@ -818,20 +818,25 @@ export class DeploymentDefinitionEditor extends LitElement {
     }
   }
 
+  private inlineScopeOptionsGeneration = 0;
+
   public loadInlineScopeOptions() {
     const api = new PropertyValuesApi(dorcApiConfiguration);
     if (typeof api.propertyValuesScopeOptionsGet !== 'function') {
       return;
     }
+    const generation = ++this.inlineScopeOptionsGeneration;
     api
       .propertyValuesScopeOptionsGet({
         propertyValueScope: this.previewEnvironmentName || ''
       })
       .subscribe({
         next: opts => {
+          if (generation !== this.inlineScopeOptionsGeneration) return;
           this.inlineScopeOptions = opts ?? [];
         },
         error: () => {
+          if (generation !== this.inlineScopeOptionsGeneration) return;
           this.inlineScopeOptions = [];
         }
       });

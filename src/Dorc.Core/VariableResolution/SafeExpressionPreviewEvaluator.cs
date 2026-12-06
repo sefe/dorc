@@ -96,9 +96,7 @@ namespace Dorc.Core.VariableResolution
 
             // Reject trailing comments/statements that ParseExpression would otherwise ignore
             var parsed = SyntaxFactory.ParseExpression(expressionText);
-            if (parsed.ContainsDiagnostics ||
-                parsed.FullSpan.Length != expressionText.Length ||
-                parsed.GetLeadingTrivia().Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia)) ||
+            if (parsed.GetLeadingTrivia().Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia)) ||
                 parsed.GetTrailingTrivia().Any(t => t.IsKind(SyntaxKind.SingleLineCommentTrivia) || t.IsKind(SyntaxKind.MultiLineCommentTrivia)))
             {
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
@@ -107,6 +105,11 @@ namespace Dorc.Core.VariableResolution
             if (parsed.SyntaxTree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
             {
                 return new ExpressionPreviewResult(ExpressionPreviewStatus.CompileError, null);
+            }
+
+            if (parsed.ContainsDiagnostics || parsed.FullSpan.Length != expressionText.Length)
+            {
+                return new ExpressionPreviewResult(ExpressionPreviewStatus.Deferred, null);
             }
 
             // Semantic check using runtime ScriptOptions without emitting IL or executing code.
@@ -208,9 +211,8 @@ namespace Dorc.Core.VariableResolution
                         case double d when !double.IsNaN(d) && !double.IsInfinity(d):
                             result = d;
                             return true;
-                        case float f when !float.IsNaN(f) && !float.IsInfinity(f):
-                            result = (double)f;
-                            return true;
+                        case float:
+                            return false;
                         case decimal m:
                             result = m;
                             return true;

@@ -18,6 +18,7 @@ import {
   formatResolutionSource,
   inspectParameterBindingSyntax,
   inspectUnescapedDollars,
+  lookupTrace,
   presentTrace,
   synthesizeScopePreviewTraces
 } from '../../src/variable-resolution/resolution-presentation';
@@ -773,8 +774,14 @@ describe('VariableResolutionClientCache', () => {
       ['P1']
     );
     evictionCache.clear();
-    const inFlightRes = await inFlightPromise;
-    expect(inFlightRes.get('P1')?.ResolvedValueJson).to.equal('"val-P1"');
+    let clearRejected = false;
+    try {
+      await inFlightPromise;
+    } catch (err) {
+      clearRejected =
+        err instanceof DOMException && err.name === 'AbortError';
+    }
+    expect(clearRejected).to.equal(true);
 
     const secRes = await evictionCache.resolveVariables(
       { environmentName: 'SEC-ENV' },
@@ -820,6 +827,35 @@ describe('VariableResolutionClientCache', () => {
       caughtError = err as Error;
     }
     expect(caughtError?.message).to.equal('Backend error');
+
+    // All fn: snippets parse cleanly without unclosed-token errors
+    const insertables = buildInsertableDollarTokens([], []);
+    const fnSnippets = insertables.filter(t => t.ValueOption.startsWith('fn:'));
+    expect(fnSnippets.length).to.be.greaterThan(0);
+    for (const s of fnSnippets) {
+      const parsed = parseVariableTokens(s.ValueOption, 'standard');
+      expect(
+        parsed.some(p => p.kind === 'unclosed-token'),
+        `snippet ${s.ValueOption}`
+      ).to.equal(false);
+    }
+
+    // Case-insensitive lookupTrace & error badge state
+    const caseMap = new Map<string, PropertyResolutionTraceApiModel>([
+      [
+        'MyVar',
+        {
+          PropertyName: 'MyVar',
+          Source: PropertyResolutionSource.GlobalDefault,
+          ResolvedValueJson: '"ok"'
+        }
+      ]
+    ]);
+    expect(lookupTrace(caseMap, 'myvar')?.ResolvedValueJson).to.equal('"ok"');
+    expect(getTokenBadgeAppearance(undefined, true)).to.deep.equal({
+      cssClass: 'token-error',
+      badgeLabel: 'Preview unavailable'
+    });
   });
 });
 

@@ -178,7 +178,9 @@ namespace Dorc.PersistentData.Sources
 
                 if (!string.IsNullOrEmpty(valueContains))
                 {
-                    query = query.Where(pv => pv.Value!.Contains(valueContains));
+                    query = query.Where(pv =>
+                        EF.Functions.Collate(pv.Value!, DeploymentContext.CaseInsensitiveCollation)
+                            .Contains(valueContains));
                 }
 
                 return query
@@ -859,8 +861,11 @@ namespace Dorc.PersistentData.Sources
             };
         }
 
-        private static bool IsValidJsonArray(string value)
+        private static bool IsValidJsonArray(string? value)
         {
+            if (string.IsNullOrEmpty(value))
+                return false;
+
             var trimmed = value.TrimStart();
             if (!trimmed.StartsWith("[", StringComparison.Ordinal))
                 return false;

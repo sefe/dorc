@@ -168,6 +168,26 @@ export class VariableValueControls extends LitElement {
         this._whereUsedLoading = false;
         this._whereUsedForVariableName = currentName;
         this._whereUsedForValueId = currentId;
+        this._hasEditedValue = false;
+      }
+    }
+    if (changedProperties.has('editing') && !this.editing) {
+      this._hasEditedValue = false;
+    }
+  }
+
+  protected override updated(changedProperties: Map<string, unknown>) {
+    if (
+      (changedProperties.has('editing') && !this.editing) ||
+      (changedProperties.has('value') && !this.editing)
+    ) {
+      if (this.value?.Property?.Secure) {
+        const textField = this.shadowRoot?.querySelector(
+          `#propValue${this.value?.Id}`
+        ) as unknown as TextField | null;
+        if (textField && textField.value !== 'Ex@mplePassw0rd') {
+          textField.value = 'Ex@mplePassw0rd';
+        }
       }
     }
   }

@@ -1,13 +1,18 @@
 using System.Collections.Concurrent;
 using System.Linq;
+using System.Threading;
 
 namespace Dorc.Core.VariableResolution
 {
     public interface IPreviewSnapshotCache
     {
+        long Version { get; }
+
         bool TryGet<T>(string key, out T? value);
 
         void Set<T>(string key, T value, TimeSpan ttl);
+
+        void SetIfVersion<T>(string key, T value, TimeSpan ttl, long expectedVersion);
 
         void InvalidateEnvironment(string? environmentName);
 
@@ -21,7 +26,9 @@ namespace Dorc.Core.VariableResolution
         private sealed record CacheEntry(object Value, DateTimeOffset ExpiresAt);
 
         private readonly ConcurrentDictionary<string, CacheEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+        private readonly object _evictionLock = new();
         private readonly int _maxEntries;
+        private long _version;
 
         public PreviewSnapshotCache()
             : this(DefaultMaxEntries)
@@ -33,17 +40,24 @@ namespace Dorc.Core.VariableResolution
             _maxEntries = Math.Max(1, maxEntries);
         }
 
+        public long Version => Volatile.Read(ref _version);
+
         public bool TryGet<T>(string key, out T? value)
         {
             if (_entries.TryGetValue(key, out var entry))
             {
-                if (entry.ExpiresAt > DateTimeOffset.UtcNow && entry.Value is T typed)
+                if (entry.ExpiresAt <= DateTimeOffset.UtcNow)
+                {
+                    _entries.TryRemove(new KeyValuePair<string, CacheEntry>(key, entry));
+                    value = default;
+                    return false;
+                }
+
+                if (entry.Value is T typed)
                 {
                     value = typed;
                     return true;
                 }
-
-                _entries.TryRemove(key, out _);
             }
 
             value = default;
@@ -52,24 +66,12 @@ namespace Dorc.Core.VariableResolution
 
         public void Set<T>(string key, T value, TimeSpan ttl)
         {
-            if (value == null || ttl <= TimeSpan.Zero)
-            {
-                return;
-            }
+            SetInternal(key, value, ttl, expectedVersion: null);
+        }
 
-            var now = DateTimeOffset.UtcNow;
-            EvictExpired(now);
-
-            if (_entries.Count >= _maxEntries && !_entries.ContainsKey(key))
-            {
-                var overflow = _entries.Count - _maxEntries + 1;
-                foreach (var oldest in _entries.OrderBy(kvp => kvp.Value.ExpiresAt).Take(overflow))
-                {
-                    _entries.TryRemove(oldest.Key, out _);
-                }
-            }
-
-            _entries[key] = new CacheEntry(value, now.Add(ttl));
+        public void SetIfVersion<T>(string key, T value, TimeSpan ttl, long expectedVersion)
+        {
+            SetInternal(key, value, ttl, expectedVersion);
         }
 
         public void InvalidateEnvironment(string? environmentName)
@@ -81,14 +83,48 @@ namespace Dorc.Core.VariableResolution
 
         public void InvalidateAll()
         {
-            _entries.Clear();
+            lock (_evictionLock)
+            {
+                Interlocked.Increment(ref _version);
+                _entries.Clear();
+            }
+        }
+
+        private void SetInternal<T>(string key, T value, TimeSpan ttl, long? expectedVersion)
+        {
+            if (value == null || ttl <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            lock (_evictionLock)
+            {
+                if (expectedVersion.HasValue && Volatile.Read(ref _version) != expectedVersion.Value)
+                {
+                    return;
+                }
+
+                EvictExpired(now);
+
+                if (_entries.Count >= _maxEntries && !_entries.ContainsKey(key))
+                {
+                    var overflow = _entries.Count - _maxEntries + 1;
+                    foreach (var oldest in _entries.OrderBy(kvp => kvp.Value.ExpiresAt).Take(overflow))
+                    {
+                        _entries.TryRemove(oldest);
+                    }
+                }
+
+                _entries[key] = new CacheEntry(value, now.Add(ttl));
+            }
         }
 
         private void EvictExpired(DateTimeOffset now)
         {
             foreach (var expired in _entries.Where(kvp => kvp.Value.ExpiresAt <= now))
             {
-                _entries.TryRemove(expired.Key, out _);
+                _entries.TryRemove(expired);
             }
         }
     }

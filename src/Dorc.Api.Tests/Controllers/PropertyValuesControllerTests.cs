@@ -5,6 +5,7 @@ using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
+using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -535,6 +536,65 @@ namespace Dorc.Api.Tests.Controllers
             var result = await _controller.GetWhereUsed("MissingProp", CancellationToken.None);
 
             Assert.IsInstanceOfType(result, typeof(NotFoundObjectResult));
+        }
+
+        [TestMethod]
+        public async Task Hardening_ResolvePreviewNullOverride_WhereUsedRateLimit_ScopeDescriptors_AndConfigCacheInvalidation()
+        {
+            // 1. ResolvePreview rejects null RequestOverrides element
+            var nullOvResult = await _controller.ResolvePreview(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    PropertyNames = new List<string> { "A" },
+                    RequestOverrides = new List<RequestProperty> { null! }
+                },
+                CancellationToken.None);
+            Assert.IsInstanceOfType(nullOvResult, typeof(BadRequestObjectResult));
+
+            // 2. GetWhereUsed enforces preview rate limit (429)
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(false);
+            var throttled = await _controller.GetWhereUsed("DbHost", CancellationToken.None);
+            Assert.IsInstanceOfType(throttled, typeof(ObjectResult));
+            Assert.AreEqual(StatusCodes.Status429TooManyRequests, ((ObjectResult)throttled).StatusCode);
+
+            // 3. GetScopeOptionDescriptors sets EnvironmentName and formats string[] SampleValue
+            var env = new EnvironmentApiModel { EnvironmentId = 7, EnvironmentName = "DEV-01", Details = new EnvironmentDetailsApiModel() };
+            _environmentsPersistentSource.EnvironmentExists("DEV-01").Returns(true);
+            _environmentsPersistentSource.GetEnvironment("DEV-01", Arg.Any<ClaimsPrincipal>()).Returns(env);
+            _environmentsPersistentSource.GetEnvironmentOwnerIds(7).Returns(new List<string>());
+            _variableResolver.LocalProperties().Returns(new Dictionary<string, VariableValue>
+            {
+                ["AllServers"] = new VariableValue { Value = new[] { "SRV-A", "SRV-B" }, Type = typeof(string[]) }
+            });
+            var descRes = _controller.GetScopeOptionDescriptors("DEV-01") as OkObjectResult;
+            Assert.IsNotNull(descRes);
+            _variableResolver.Received().SetPropertyValue(PropertyValueScopeOptionsFixed.EnvironmentName, "DEV-01");
+            var descriptors = (List<ScopeOptionDescriptorApiModel>)descRes!.Value!;
+            Assert.AreEqual("SRV-A, SRV-B", descriptors.Single().SampleValue);
+
+            // 4. RefDataConfigController invalidates preview cache on Post/Put/Delete
+            var cfgSource = Substitute.For<IConfigValuesPersistentSource>();
+            var roleChecker = Substitute.For<IRolePrivilegesChecker>();
+            var cache = Substitute.For<IPreviewSnapshotCache>();
+            roleChecker.IsAdmin(Arg.Any<ClaimsPrincipal>()).Returns(true);
+            cfgSource.Add(Arg.Any<ConfigValueApiModel>()).Returns(new ConfigValueApiModel { Key = "K" });
+            cfgSource.UpdateConfigValue(Arg.Any<ConfigValueApiModel>()).Returns(new ConfigValueApiModel { Key = "K" });
+            cfgSource.RemoveConfigValue(1).Returns(true);
+            var cfgCtrl = new RefDataConfigController(cfgSource, roleChecker, cache);
+            cfgCtrl.Post(new ConfigValueApiModel { Key = "K" });
+            cfgCtrl.Put(1, new ConfigValueApiModel { Key = "K" });
+            cfgCtrl.Delete(1);
+            cache.Received(3).InvalidateAll();
+
+            // 5. VariablePreviewRateLimiter keys by oid claim and enforces per-user limit
+            var limiter = new VariablePreviewRateLimiter();
+            var oidUser = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("oid", "user-oid-1") }, "Test"));
+            for (var i = 0; i < 60; i++)
+            {
+                Assert.IsTrue(limiter.TryAcquirePreviewPermit(oidUser));
+            }
+            Assert.IsFalse(limiter.TryAcquirePreviewPermit(oidUser));
+            Assert.IsTrue(limiter.TryAcquirePreviewPermit(new ClaimsPrincipal()));
         }
 
         [TestMethod]

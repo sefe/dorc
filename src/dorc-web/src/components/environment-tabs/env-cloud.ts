@@ -23,6 +23,7 @@ import { joinTags, splitTags } from '../../helpers/tag-parser';
 import { map } from 'lit/directives/map.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 import { navigate } from '../../router/router';
 import { PageEnvBase } from './page-env-base';
 import { confirmSharedResourceChange } from '../../helpers/shared-resource-confirm';
@@ -461,6 +462,7 @@ export class EnvCloud extends PageEnvBase {
             position: 'bottom-start',
             duration: 5000
           });
+          defaultVariableResolutionClientCache.clear();
           this.tagsDialogOpened = false;
           this.loadCloudResources();
         },

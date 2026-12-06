@@ -422,9 +422,13 @@ export function tracesDifferAcrossEnvironments(
 }
 
 export function getTokenBadgeAppearance(
-  trace: PropertyResolutionTraceApiModel | undefined
+  trace: PropertyResolutionTraceApiModel | undefined,
+  isError = false
 ): { cssClass: string; badgeLabel: string } {
   if (!trace) {
+    if (isError) {
+      return { cssClass: 'token-error', badgeLabel: 'Preview unavailable' };
+    }
     return { cssClass: 'token-pending', badgeLabel: 'Resolving...' };
   }
 
@@ -1020,8 +1024,12 @@ export class HegsJsonViewer extends LitElement {
   @state() private traces: Map<string, PropertyResolutionTraceApiModel> =
     new Map();
 
+  @state() private tracesError = false;
+
   @state() private compareTraces: Map<string, PropertyResolutionTraceApiModel> =
     new Map();
+
+  @state() private compareTracesError = false;
 
   @state() private referencedNames: string[] = [];
 
@@ -1118,6 +1126,7 @@ export class HegsJsonViewer extends LitElement {
     );
     this.referencedNames = names;
     this.traces = new Map();
+    this.tracesError = false;
     this.activeInspectedVariable = null;
     const gen = ++this.fetchGeneration;
     this.refreshCompareTraces();
@@ -1140,10 +1149,14 @@ export class HegsJsonViewer extends LitElement {
       );
       if (gen === this.fetchGeneration) {
         this.traces = resolvedMap;
+        this.tracesError = false;
       }
-    } catch {
+    } catch (err) {
       if (gen === this.fetchGeneration) {
         this.traces = new Map();
+        const isAbort =
+          err instanceof DOMException && err.name === 'AbortError';
+        this.tracesError = !isAbort;
       }
     }
   }
@@ -1152,6 +1165,7 @@ export class HegsJsonViewer extends LitElement {
     this.compareAbortController?.abort();
     const compareEnv = this.getActiveCompareEnvironment();
     this.compareTraces = new Map();
+    this.compareTracesError = false;
     const gen = ++this.compareFetchGeneration;
 
     if (
@@ -1175,10 +1189,14 @@ export class HegsJsonViewer extends LitElement {
       );
       if (gen === this.compareFetchGeneration) {
         this.compareTraces = resolvedCompare;
+        this.compareTracesError = false;
       }
-    } catch {
+    } catch (err) {
       if (gen === this.compareFetchGeneration) {
         this.compareTraces = new Map();
+        const isAbort =
+          err instanceof DOMException && err.name === 'AbortError';
+        this.compareTracesError = !isAbort;
       }
     }
   }
@@ -1476,7 +1494,7 @@ export class HegsJsonViewer extends LitElement {
   ): TemplateResult {
     if (token.kind === 'variable') {
       const trace = lookupTrace(this.traces, token.variableName);
-      const badge = getTokenBadgeAppearance(trace);
+      const badge = getTokenBadgeAppearance(trace, this.tracesError);
       return html`<button
         type="button"
         part="variable-token"
@@ -1656,7 +1674,10 @@ export class HegsJsonViewer extends LitElement {
   ): TemplateResult {
     const compareTrace = lookupTrace(this.compareTraces, propName);
     const comparePresented = presentTrace(compareTrace);
-    const compareBadge = getTokenBadgeAppearance(compareTrace);
+    const compareBadge = getTokenBadgeAppearance(
+      compareTrace,
+      this.compareTracesError
+    );
     const isDiff = tracesDifferAcrossEnvironments(primaryTrace, compareTrace);
 
     return html`
@@ -1684,7 +1705,7 @@ export class HegsJsonViewer extends LitElement {
 
     const propName = this.activeInspectedVariable;
     const trace = lookupTrace(this.traces, propName);
-    const badge = getTokenBadgeAppearance(trace);
+    const badge = getTokenBadgeAppearance(trace, this.tracesError);
     const presented = presentTrace(trace);
     const usesBraceSyntax =
       this.resolutionContext?.locationKind === 'deployment-definition' ||

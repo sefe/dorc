@@ -123,7 +123,7 @@ namespace Dorc.Core.VariableResolution
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    if (string.IsNullOrWhiteSpace(ov.PropertyName))
+                    if (ov == null || string.IsNullOrWhiteSpace(ov.PropertyName))
                     {
                         continue;
                     }
@@ -133,7 +133,7 @@ namespace Dorc.Core.VariableResolution
                     var existingEntry = entries.TryGetValue(name, out var prev) ? prev : null;
                     var isSecure = ov.IsSensitive || (existingEntry?.IsSecure ?? false);
                     var isArray = existingEntry?.IsArray ?? false;
-                    var raw = isSecure ? RequestPropertyRedaction.Marker : ov.PropertyValue;
+                    var raw = isSecure ? RequestPropertyRedaction.Marker : (ov.PropertyValue ?? string.Empty);
 
                     entries[name] = new CandidateEntry(
                         raw,
@@ -167,8 +167,9 @@ namespace Dorc.Core.VariableResolution
                 return cached;
             }
 
+            var cacheVersion = _snapshotCache?.Version ?? 0;
             var built = BuildBaseSnapshotUncached(environment, user, canReadConfigValues, cancellationToken);
-            _snapshotCache?.Set(cacheKey, built, SnapshotCacheTtl);
+            _snapshotCache?.SetIfVersion(cacheKey, built, SnapshotCacheTtl, cacheVersion);
             return built;
         }
 
@@ -323,7 +324,12 @@ namespace Dorc.Core.VariableResolution
                         continue;
                     }
 
-                    var sampleText = descriptor.SampleValue?.ToString();
+                    var sampleText = descriptor.SampleValue switch
+                    {
+                        string[] arr => string.Join(", ", arr),
+                        IEnumerable<string> seq => string.Join(", ", seq),
+                        var other => other?.ToString()
+                    };
                     entries[tokenName] = new CandidateEntry(
                         sampleText,
                         descriptor.SampleValue,
@@ -334,7 +340,10 @@ namespace Dorc.Core.VariableResolution
                         false,
                         false,
                         false,
-                        IsGlobalPlaceholder: descriptor.Kind is ScopeOptionDescriptorKind.Placeholder or ScopeOptionDescriptorKind.ComponentTag or ScopeOptionDescriptorKind.RuntimeOnly,
+                        IsGlobalPlaceholder: descriptor.Kind is ScopeOptionDescriptorKind.BuiltIn
+                            or ScopeOptionDescriptorKind.Placeholder
+                            or ScopeOptionDescriptorKind.ComponentTag
+                            or ScopeOptionDescriptorKind.RuntimeOnly,
                         CollisionDiagnostic: descriptor.HasCollision ? descriptor.CollisionDiagnostic : null);
                 }
             }
@@ -545,7 +554,13 @@ namespace Dorc.Core.VariableResolution
                         depth,
                         ref remainingEvaluations,
                         cancellationToken);
-                    evaluatedCache[propertyName] = (arrayRes, localChain);
+                    if (arrayRes.Diagnostic is not (PropertyResolutionDiagnostic.CircularReference
+                        or PropertyResolutionDiagnostic.DepthLimitExceeded
+                        or PropertyResolutionDiagnostic.BudgetExhausted))
+                    {
+                        evaluatedCache[propertyName] = (arrayRes, localChain);
+                    }
+
                     AppendChainBounded(chain, localChain);
                     return arrayRes;
                 }
@@ -592,7 +607,9 @@ namespace Dorc.Core.VariableResolution
         {
             if (TryParseJsonStringArray(rawString, out var parsedElements))
             {
-                var resolvedElements = new List<string>(parsedElements.Length);
+                const int maxExpandedElements = 2000;
+                var resolvedElements = new List<string>(Math.Min(parsedElements.Length, maxExpandedElements));
+                var accumulatedChars = 0;
                 var anySecure = entry.IsSecure;
                 var diagnostic = entry.IsFromFallbackDefault
                     ? PropertyResolutionDiagnostic.FallbackToDefault
@@ -628,6 +645,22 @@ namespace Dorc.Core.VariableResolution
                             RequestPropertyRedaction.Marker);
                     }
 
+                    if (elemRes.Diagnostic is PropertyResolutionDiagnostic.CircularReference
+                        or PropertyResolutionDiagnostic.DepthLimitExceeded
+                        or PropertyResolutionDiagnostic.BudgetExhausted)
+                    {
+                        return new EvaluatedResult(
+                            entry.Source,
+                            entry.ScopeName,
+                            rawString,
+                            null,
+                            PropertyResolutionValueType.StringArray,
+                            anySecure || elemRes.IsSecure,
+                            false,
+                            elemRes.Diagnostic,
+                            null);
+                    }
+
                     if (elemRes.IsSecure)
                     {
                         anySecure = true;
@@ -641,11 +674,46 @@ namespace Dorc.Core.VariableResolution
 
                     if (elemRes.RawResolvedObject is string[] nestedStrings)
                     {
-                        resolvedElements.AddRange(nestedStrings);
+                        foreach (var nested in nestedStrings)
+                        {
+                            var val = nested ?? string.Empty;
+                            accumulatedChars += val.Length;
+                            if (resolvedElements.Count >= maxExpandedElements || accumulatedChars > MaxTotalOutputChars)
+                            {
+                                return new EvaluatedResult(
+                                    entry.Source,
+                                    entry.ScopeName,
+                                    rawString,
+                                    null,
+                                    PropertyResolutionValueType.StringArray,
+                                    anySecure,
+                                    false,
+                                    PropertyResolutionDiagnostic.BudgetExhausted,
+                                    null);
+                            }
+
+                            resolvedElements.Add(val);
+                        }
                     }
                     else if (elemRes.RawResolvedObject != null)
                     {
-                        resolvedElements.Add(Convert.ToString(elemRes.RawResolvedObject) ?? string.Empty);
+                        var val = Convert.ToString(elemRes.RawResolvedObject) ?? string.Empty;
+                        accumulatedChars += val.Length;
+                        if (resolvedElements.Count >= maxExpandedElements || accumulatedChars > MaxTotalOutputChars)
+                        {
+                            return new EvaluatedResult(
+                                entry.Source,
+                                entry.ScopeName,
+                                rawString,
+                                null,
+                                PropertyResolutionValueType.StringArray,
+                                anySecure,
+                                false,
+                                PropertyResolutionDiagnostic.BudgetExhausted,
+                                null);
+                        }
+
+                        resolvedElements.Add(val);
                     }
                 }
 
@@ -1095,6 +1163,18 @@ namespace Dorc.Core.VariableResolution
                     }
                 }
 
+                var remainingForRaw = Math.Max(0, remainingOutputChars - (resolvedJson?.Length ?? 0));
+                if (rawValue != null && rawValue.Length > remainingForRaw)
+                {
+                    rawValue = remainingForRaw > 3
+                        ? rawValue.Substring(0, remainingForRaw - 3) + "..."
+                        : null;
+                    if (diagnostic is PropertyResolutionDiagnostic.Ok or PropertyResolutionDiagnostic.FallbackToDefault)
+                    {
+                        diagnostic = PropertyResolutionDiagnostic.ValueTruncated;
+                    }
+                }
+
                 remainingOutputChars = 0;
             }
             else
@@ -1192,7 +1272,7 @@ namespace Dorc.Core.VariableResolution
 
             public void SetPropertyValue(string property, string value)
             {
-                Collected[property] = new VariableValue { Value = value, Type = typeof(string) };
+                Collected[property] = new VariableValue { Value = value ?? string.Empty, Type = typeof(string) };
             }
 
             public void SetRequestSuppliedPropertyValue(string property, string value) =>

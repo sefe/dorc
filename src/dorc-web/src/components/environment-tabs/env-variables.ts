@@ -1192,6 +1192,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         );
       }
 
+      defaultVariableResolutionClientCache.clear();
       this.grid?.clearCache();
       this.loading = true;
       this.getAllVariableNames();

@@ -33,6 +33,7 @@ namespace Dorc.Core.VariableResolution
                     continue;
                 }
 
+                var seenRawTags = new HashSet<string>(TagString.Comparer);
                 foreach (var rawTag in tags)
                 {
                     if (string.IsNullOrWhiteSpace(rawTag))
@@ -41,6 +42,11 @@ namespace Dorc.Core.VariableResolution
                     }
 
                     var tag = rawTag.Trim();
+                    if (!seenRawTags.Add(tag))
+                    {
+                        continue;
+                    }
+
                     if (tagWithNames.TryGetValue(tag, out var names))
                     {
                         names.Add(name);

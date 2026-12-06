@@ -130,9 +130,19 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(cache.TryGet<string>("env:DEV|props", out var devVal));
             Assert.AreEqual("dev-val", devVal);
 
-            // Wrong type evicts and returns false
+            // Wrong type returns false without evicting the valid entry
             Assert.IsFalse(cache.TryGet<int>("env:DEV|props", out _));
-            Assert.IsFalse(cache.TryGet<string>("env:DEV|props", out _));
+            Assert.IsTrue(cache.TryGet<string>("env:DEV|props", out var stillThere));
+            Assert.AreEqual("dev-val", stillThere);
+
+            // Versioned SetIfVersion skips stale writes after InvalidateAll
+            var vBefore = cache.Version;
+            cache.InvalidateAll();
+            cache.SetIfVersion("env:STALE|props", "stale-val", TimeSpan.FromMinutes(1), vBefore);
+            Assert.IsFalse(cache.TryGet<string>("env:STALE|props", out _));
+            cache.SetIfVersion("env:FRESH|props", "fresh-val", TimeSpan.FromMinutes(1), cache.Version);
+            Assert.IsTrue(cache.TryGet<string>("env:FRESH|props", out var freshVal));
+            Assert.AreEqual("fresh-val", freshVal);
 
             // InvalidateEnvironment conservatively clears all snapshots (including descendant environments)
             cache.Set("env:DEV|props", "dev-val", TimeSpan.FromMinutes(1));
@@ -210,6 +220,92 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(partial.PropertyExists);
             Assert.IsFalse(partial.Response.IsComplete);
             Assert.AreEqual(0, partial.Response.Items.Count);
+        }
+
+        [TestMethod]
+        public void SafeExpressionPreviewEvaluator_ReportsSyntaxErrorsAndDefersFloatLiterals()
+        {
+            var evaluator = new SafeExpressionPreviewEvaluator();
+
+            var syntaxErr = evaluator.Evaluate("fn:1 + +");
+            Assert.AreEqual(ExpressionPreviewStatus.CompileError, syntaxErr.Status);
+
+            var floatDeferred = evaluator.Evaluate("fn:1.5f + 2.0f");
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, floatDeferred.Status);
+
+            var commentDeferred = evaluator.Evaluate("fn:1 + 2 // comment");
+            Assert.AreEqual(ExpressionPreviewStatus.Deferred, commentDeferred.Status);
+        }
+
+        [TestMethod]
+        public void TagTokenNamer_DeduplicatesRepeatedRawTagsOnSameItem()
+        {
+            var groups = TagTokenNamer.GroupByNormalizedTag(
+                "ServerNames_",
+                new[] { ("SRV-01", (IEnumerable<string>)new[] { "web", "WEB", "  web  " }) },
+                throwOnCollision: true);
+
+            Assert.AreEqual(1, groups.Count);
+            Assert.AreEqual(1, groups[0].Values.Count);
+            Assert.AreEqual("SRV-01", groups[0].Values[0]);
+        }
+
+        [TestMethod]
+        public void PropertyResolutionTracer_Hardening_GlobalBuiltInPlaceholder_NullOverride_AndArrayStoppingErrors()
+        {
+            var propValuesSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var scopeResolver = Substitute.For<IVariableScopeOptionsResolver>();
+            var user = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "tester") }, "Test"));
+
+            propValuesSource.GetGlobalProperties().Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "LoopArray", IsArray = true },
+                    Value = "[\"$LoopArray$\"]"
+                },
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "BigRaw", IsArray = false },
+                    Value = new string('z', 300_000)
+                }
+            });
+            scopeResolver.GetGlobalScopeOptionDescriptors(user).Returns(new[]
+            {
+                new ScopeOptionDescriptorApiModel
+                {
+                    TokenName = "EnvironmentName",
+                    ValueOption = "$EnvironmentName$",
+                    Kind = ScopeOptionDescriptorKind.BuiltIn,
+                    Category = "Environment",
+                    SampleValue = new[] { "SRV-1", "SRV-2" }
+                }
+            });
+
+            var tracer = new PropertyResolutionTracer(
+                propValuesSource,
+                scopeResolver);
+
+            var traces = tracer.TraceProperties(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    PropertyNames = new List<string> { "EnvironmentName", "LoopArray", "NullOv", "BigRaw" },
+                    RequestOverrides = new List<RequestProperty>
+                    {
+                        null!,
+                        new RequestProperty { PropertyName = "NullOv", PropertyValue = null!, IsSensitive = false }
+                    }
+                },
+                environment: null,
+                user: user);
+
+            Assert.AreEqual(4, traces.Count);
+            Assert.IsTrue(traces[0].IsPlaceholder);
+            Assert.AreEqual("SRV-1, SRV-2", traces[0].RawValue);
+            Assert.AreEqual(PropertyResolutionDiagnostic.CircularReference, traces[1].Diagnostic);
+            Assert.IsNull(traces[1].ResolvedValueJson);
+            Assert.AreEqual("\"\"", traces[2].ResolvedValueJson);
+            Assert.AreEqual(PropertyResolutionDiagnostic.ValueTruncated, traces[3].Diagnostic);
         }
     }
 }

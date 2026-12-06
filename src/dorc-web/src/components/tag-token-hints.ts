@@ -82,7 +82,10 @@ export class TagTokenHints extends LitElement {
       <div class="hints-container" role="region" aria-label="${this.heading}">
         <span class="hints-heading">${this.heading}:</span>
         ${this.descriptors.map(desc => {
-          const tokenName = desc.TokenName ?? desc.ValueOption ?? '';
+          const tokenName = (desc.TokenName ?? desc.ValueOption ?? '').replace(
+            /^\$+|\$+$/g,
+            ''
+          );
           if (!tokenName) return nothing;
           const isCollision = Boolean(desc.HasCollision);
           const tooltip = isCollision

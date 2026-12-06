@@ -171,6 +171,14 @@ export class VariableResolutionClientCache {
     this.cacheGeneration++;
     this.cache.clear();
     this.inFlight.clear();
+    for (const bucket of this.pendingBuckets.values()) {
+      clearTimeout(bucket.timerId);
+      const abortErr = new DOMException('Cache cleared', 'AbortError');
+      for (const waiter of bucket.resolvers) {
+        waiter.reject(abortErr);
+      }
+    }
+    this.pendingBuckets.clear();
     for (const controller of this.activeAbortControllers) {
       controller.abort();
     }
@@ -302,7 +310,10 @@ export class VariableResolutionClientCache {
   }
 
   private async flushBucket(contextKey: string): Promise<void> {
-    const bucket = this.pendingBuckets.get(contextKey)!;
+    const bucket = this.pendingBuckets.get(contextKey);
+    if (!bucket) {
+      return;
+    }
     this.pendingBuckets.delete(contextKey);
 
     const namesToFetch = Array.from(bucket.variableNames.values());
@@ -411,7 +422,7 @@ export class VariableResolutionClientCache {
     } finally {
       this.activeAbortControllers.delete(controller);
       const currentInFlight = this.inFlight.get(contextKey);
-      if (currentInFlight) {
+      if (currentInFlight === inFlightMap) {
         for (const name of namesToFetch) {
           currentInFlight.delete(name.toLowerCase());
         }

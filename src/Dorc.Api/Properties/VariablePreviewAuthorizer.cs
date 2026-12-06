@@ -5,48 +5,26 @@ using Dorc.Core.Interfaces;
 
 namespace Dorc.Api.Properties
 {
-    public interface IVariablePreviewAuthorizer
+    public interface IVariablePreviewRateLimiter
     {
-        bool CanAccessEnvironmentForPreview(ClaimsPrincipal user, EnvironmentApiModel? environment);
-
         bool TryAcquirePreviewPermit(ClaimsPrincipal user);
     }
 
-    /// <summary>
-    /// Shared authorization and per-user rate-limiting gate for variable preview and scope endpoints.
-    /// </summary>
-    public sealed class VariablePreviewAuthorizer : IVariablePreviewAuthorizer
+    public sealed class VariablePreviewRateLimiter : IVariablePreviewRateLimiter
     {
         private const int MaxRequestsPerWindow = 60;
         private static readonly TimeSpan WindowDuration = TimeSpan.FromMinutes(1);
 
-        private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _userBuckets =
             new(StringComparer.OrdinalIgnoreCase);
 
-        public VariablePreviewAuthorizer(ISecurityPrivilegesChecker securityPrivilegesChecker)
-        {
-            _securityPrivilegesChecker = securityPrivilegesChecker;
-        }
-
-        public bool CanAccessEnvironmentForPreview(ClaimsPrincipal user, EnvironmentApiModel? environment)
-        {
-            if (environment == null || string.IsNullOrWhiteSpace(environment.EnvironmentName))
-            {
-                return false;
-            }
-
-            var envName = environment.EnvironmentName;
-            return environment.UserEditable ||
-                   environment.IsOwner ||
-                   _securityPrivilegesChecker.CanModifyEnvironment(user, envName) ||
-                   _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(user, envName) ||
-                   _securityPrivilegesChecker.CanReadSecrets(user, envName);
-        }
-
         public bool TryAcquirePreviewPermit(ClaimsPrincipal user)
         {
-            var identityKey = user?.Identity?.Name;
+            var identityKey =
+                user?.FindFirst("oid")?.Value
+                ?? user?.FindFirst("sub")?.Value
+                ?? user?.FindFirst(ClaimTypes.NameIdentifier)?.Value
+                ?? user?.Identity?.Name;
             if (string.IsNullOrWhiteSpace(identityKey))
             {
                 identityKey = "anonymous";
@@ -71,6 +49,50 @@ namespace Dorc.Api.Properties
                 bucket.Enqueue(now);
                 return true;
             }
+        }
+    }
+
+    public interface IVariablePreviewAuthorizer
+    {
+        bool CanAccessEnvironmentForPreview(ClaimsPrincipal user, EnvironmentApiModel? environment);
+
+        bool TryAcquirePreviewPermit(ClaimsPrincipal user);
+    }
+
+    /// <summary>
+    /// Shared authorization and per-user rate-limiting gate for variable preview and scope endpoints.
+    /// </summary>
+    public sealed class VariablePreviewAuthorizer : IVariablePreviewAuthorizer
+    {
+        private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
+        private readonly IVariablePreviewRateLimiter _rateLimiter;
+
+        public VariablePreviewAuthorizer(
+            ISecurityPrivilegesChecker securityPrivilegesChecker,
+            IVariablePreviewRateLimiter? rateLimiter = null)
+        {
+            _securityPrivilegesChecker = securityPrivilegesChecker;
+            _rateLimiter = rateLimiter ?? new VariablePreviewRateLimiter();
+        }
+
+        public bool CanAccessEnvironmentForPreview(ClaimsPrincipal user, EnvironmentApiModel? environment)
+        {
+            if (environment == null || string.IsNullOrWhiteSpace(environment.EnvironmentName))
+            {
+                return false;
+            }
+
+            var envName = environment.EnvironmentName;
+            return environment.UserEditable ||
+                   environment.IsOwner ||
+                   _securityPrivilegesChecker.CanModifyEnvironment(user, envName) ||
+                   _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(user, envName) ||
+                   _securityPrivilegesChecker.CanReadSecrets(user, envName);
+        }
+
+        public bool TryAcquirePreviewPermit(ClaimsPrincipal user)
+        {
+            return _rateLimiter.TryAcquirePreviewPermit(user);
         }
     }
 }

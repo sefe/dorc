@@ -313,9 +313,10 @@ namespace Dorc.Api.Properties
                         continue;
                     }
 
+                    var rawIncomingValue = propertyValueDto.Value ?? (dbPropertyValueModel.Property.IsArray ? "[]" : string.Empty);
                     var incomingPlaintext = dbPropertyValueModel.Property.IsArray
-                        ? Dorc.PersistentData.Sources.PropertyValuesPersistentSource.NormalizeArrayValue(propertyValueDto.Value)
-                        : propertyValueDto.Value;
+                        ? Dorc.PersistentData.Sources.PropertyValuesPersistentSource.NormalizeArrayValue(rawIncomingValue)
+                        : rawIncomingValue;
 
                     if (dbPropertyValueModel.Property.Secure &&
                         IsClearingSecureValue(dbPropertyValueModel.Property.IsArray, propertyValueDto.Value, incomingPlaintext) &&

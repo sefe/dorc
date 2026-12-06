@@ -134,8 +134,8 @@ describe('deployment-definition-editor', () => {
     expect(
       evaluateParameterPreview('${stp_das_paper_destinationpath}', traceMap)
     ).to.deep.include({
-      status: 'unresolved',
-      resolvedText: '${stp_das_paper_destinationpath}'
+      status: 'resolved',
+      resolvedText: '\\\\stp-ut-01\\E$\\Apps\\DAS_Paper'
     });
     expect(
       evaluateParameterPreview('${Secret_Token}', traceMap)

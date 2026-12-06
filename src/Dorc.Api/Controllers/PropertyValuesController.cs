@@ -153,6 +153,7 @@ namespace Dorc.Api.Controllers
             var envDescriptors = new List<ScopeOptionDescriptorApiModel>();
             try
             {
+                _variableResolver.SetPropertyValue(PropertyValueScopeOptionsFixed.EnvironmentName, envName);
                 _variableScopeOptionsResolver.SetPropertyValues(_variableResolver, environment!);
             }
             catch (InvalidOperationException ex)
@@ -174,13 +175,20 @@ namespace Dorc.Api.Controllers
             {
                 foreach (var kvp in props.Where(FilterOutNullAndEmpty))
                 {
+                    var sampleValue = kvp.Value.Value switch
+                    {
+                        string[] arr => string.Join(", ", arr),
+                        IEnumerable<string> seq => string.Join(", ", seq),
+                        var other => other?.ToString()
+                    };
+
                     envDescriptors.Add(new ScopeOptionDescriptorApiModel
                     {
                         TokenName = kvp.Key,
                         ValueOption = "$" + kvp.Key + "$",
                         Kind = ScopeOptionDescriptorKind.EnvironmentValue,
                         Category = "Environment",
-                        SampleValue = kvp.Value.Value?.ToString()
+                        SampleValue = sampleValue
                     });
                 }
             }
@@ -427,7 +435,12 @@ namespace Dorc.Api.Controllers
 
                 foreach (var ov in request.RequestOverrides)
                 {
-                    if (ov?.PropertyValue != null &&
+                    if (ov == null)
+                    {
+                        return BadRequest("RequestOverrides cannot contain null entries.");
+                    }
+
+                    if (ov.PropertyValue != null &&
                         ov.PropertyValue.Length > PropertyResolutionTracer.MaxOverrideValueLength)
                     {
                         return BadRequest(
@@ -457,15 +470,7 @@ namespace Dorc.Api.Controllers
                     return StatusCode(StatusCodes.Status403Forbidden);
                 }
 
-                var needsOwnerEmails = request.PropertyNames != null &&
-                    request.PropertyNames.Any(n => string.Equals(
-                        n?.Trim(),
-                        PropertyValueScopeOptionsFixed.EnvOwnerEmails,
-                        StringComparison.OrdinalIgnoreCase));
-                if (needsOwnerEmails)
-                {
-                    EnrichEnvironmentOwnerEmails(environment!);
-                }
+                EnrichEnvironmentOwnerEmails(environment!);
             }
 
             var traces = await Task.Run(
@@ -505,6 +510,11 @@ namespace Dorc.Api.Controllers
             if (string.IsNullOrWhiteSpace(propertyName))
             {
                 return BadRequest("propertyName is required");
+            }
+
+            if (!_variablePreviewAuthorizer.TryAcquirePreviewPermit(User))
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests, "Preview rate limit exceeded.");
             }
 
             var stopwatch = Stopwatch.StartNew();
