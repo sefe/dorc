@@ -1,9 +1,14 @@
-﻿using System.Text.RegularExpressions;
+﻿using System.IO.Compression;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.RegularExpressions;
 using Dorc.Core.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
 using Org.OpenAPITools.Api;
-using Org.OpenAPITools.Client.Auth;
+using Org.OpenAPITools.Client;
+using Dorc.AzureDevOps.Client;
+using Dorc.AzureDevOps.Client.Auth;
 using Org.OpenAPITools.Model;
 
 namespace Dorc.Core.AzureDevOpsServer
@@ -13,6 +18,14 @@ namespace Dorc.Core.AzureDevOpsServer
         private readonly string _serverUrl;
         private readonly ILogger _log;
         private const string ApiVersion = "6.0";
+
+        // Build-filtering patterns come from project configuration
+        // (ArtefactsBuildRegex and the caller-supplied filter list), so a
+        // catastrophically backtracking pattern is a misconfiguration rather
+        // than an attack — but without a bound it still pins a request thread
+        // indefinitely against a large build list. Matching fails fast and
+        // diagnosably instead.
+        private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromSeconds(5);
         private readonly IAuthTokenGenerator _authTokenGenerator;
         private static readonly IConfigurationSection AppSettings = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings");
 
@@ -40,26 +53,8 @@ namespace Dorc.Core.AzureDevOpsServer
         {
             var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
 
-            Org.OpenAPITools.Client.Configuration config;
-
-            if (azureEndpoint.Contains(azureEndpointUrl))
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    AccessToken = _authTokenGenerator.GetToken()
-                };
-            }
-            else
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    UseDefaultCredentials = true,
-                };
-            }
-
-            var instance = new DefinitionsApi(config);
+            var (config, apiClient) = ConnectTo(azureEndpoint);
+            var instance = new DefinitionsApi(apiClient, apiClient, config);
 
             var projects = adosProjects.Split(new[] { ";" }, StringSplitOptions.RemoveEmptyEntries);
             var output = new List<BuildDefinitionReference>();
@@ -86,13 +81,38 @@ namespace Dorc.Core.AzureDevOpsServer
 
                 } while (!string.IsNullOrEmpty(continuationToken));
 
-                var regexs = new Regex(projectRegex, RegexOptions.IgnoreCase);
+                var regexs = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
 
                 output.AddRange(buildDefinitions.Where(x => regexs.IsMatch(x.Name)));
                 buildDefinitions.Clear();
             }
 
             return output;
+        }
+
+        /// <summary>
+        /// Builds the configuration and API client for one Azure DevOps
+        /// endpoint. Azure DevOps Services authenticates with an AAD token;
+        /// an on-premises Azure DevOps Server takes the process's Windows
+        /// credentials instead. The client carries the converter that unwraps
+        /// Azure DevOps's count/value list envelope, so every API must be
+        /// constructed from it.
+        /// </summary>
+        private (Org.OpenAPITools.Client.Configuration Configuration, ApiClient Client) ConnectTo(string azureEndpoint)
+        {
+            var configuration = azureEndpoint.Contains(azureEndpointUrl)
+                ? new Org.OpenAPITools.Client.Configuration
+                {
+                    BasePath = azureEndpoint,
+                    AccessToken = _authTokenGenerator.GetToken()
+                }
+                : new Org.OpenAPITools.Client.Configuration
+                {
+                    BasePath = azureEndpoint,
+                    UseDefaultCredentials = true
+                };
+
+            return (configuration, AzureDevOpsApiClientFactory.Create(configuration.BasePath));
         }
 
         private static bool IsBuildDefinitionCompletedSuccessfully(BuildDefinitionReference buildDefinition)
@@ -121,26 +141,8 @@ namespace Dorc.Core.AzureDevOpsServer
         {
             var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
 
-            Org.OpenAPITools.Client.Configuration config;
-
-            if (azureEndpoint.Contains(azureEndpointUrl))
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    AccessToken = _authTokenGenerator.GetToken()
-                };
-            }
-            else
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    UseDefaultCredentials = true,
-                };
-            }
-
-            var instance = new BuildsApi(config);
+            var (config, apiClient) = ConnectTo(azureEndpoint);
+            var instance = new BuildsApi(apiClient, apiClient, config);
 
             var projects = buildDefinitions.Select(def => def.Project.Name).Distinct().ToList();
 
@@ -179,26 +181,8 @@ namespace Dorc.Core.AzureDevOpsServer
         {
             var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
 
-            Org.OpenAPITools.Client.Configuration config;
-
-            if (azureEndpoint.Contains(azureEndpointUrl))
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    AccessToken = _authTokenGenerator.GetToken()
-                };
-            }
-            else
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    UseDefaultCredentials = true,
-                };
-            }
-
-            var instance = new BuildsApi(config);
+            var (config, apiClient) = ConnectTo(azureEndpoint);
+            var instance = new BuildsApi(apiClient, apiClient, config);
 
             var builds = new List<Build>();
 
@@ -238,7 +222,7 @@ namespace Dorc.Core.AzureDevOpsServer
 
         public List<Build> FilterBuildsByRegex(List<string> regexList, List<Build> buildsForProject)
         {
-            var regexes = regexList.Select(x => new Regex(x)).ToArray();
+            var regexes = regexList.Select(x => new Regex(x, RegexOptions.None, RegexMatchTimeout)).ToArray();
 
             var buildNames = buildsForProject.Select(x => x.BuildNumber).Where(x => regexes.Any(r => r.IsMatch(x)));
 
@@ -256,26 +240,8 @@ namespace Dorc.Core.AzureDevOpsServer
         public List<BuildArtifact> GetBuildArtifacts(string collection, string project, int buildId)
         {
             var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
-            Org.OpenAPITools.Client.Configuration config;
-
-            if (azureEndpoint.Contains(azureEndpointUrl))
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    AccessToken = _authTokenGenerator.GetToken()
-                };
-            }
-            else
-            {
-                config = new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    UseDefaultCredentials = true,
-                };
-            }
-
-            var instance = new ArtifactsApi(config);
+            var (config, apiClient) = ConnectTo(azureEndpoint);
+            var instance = new ArtifactsApi(apiClient, apiClient, config);
 
             string apiVersion = ApiVersion;
             return instance.ArtifactsList(coll, project, buildId, apiVersion);
@@ -285,6 +251,108 @@ namespace Dorc.Core.AzureDevOpsServer
         {
             var uri = new Uri(buildUri);
             return Convert.ToInt32(uri.LocalPath.Split('/').Last());
+        }
+
+        public async Task<string?> TryReadArtifactFileTextAsync(string artifactDownloadUrl, string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(artifactDownloadUrl) || string.IsNullOrWhiteSpace(fileName))
+                return null;
+
+            var sanitizedFileName = Path.GetFileName(fileName);
+            if (string.IsNullOrWhiteSpace(sanitizedFileName))
+                return null;
+
+            if (artifactDownloadUrl.StartsWith("file", StringComparison.OrdinalIgnoreCase) ||
+                artifactDownloadUrl.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                if (artifactDownloadUrl.Contains("..", StringComparison.Ordinal) ||
+                    fileName.Contains("..", StringComparison.Ordinal) ||
+                    fileName.Contains('/', StringComparison.Ordinal) ||
+                    fileName.Contains('\\', StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                var localPath = Security.PathConfinement.Canonicalise(artifactDownloadUrl);
+                if (string.IsNullOrWhiteSpace(localPath) || localPath.Contains("..", StringComparison.Ordinal))
+                    return null;
+
+                var targetPath = localPath.EndsWith($"\\{sanitizedFileName}", StringComparison.OrdinalIgnoreCase)
+                    ? localPath
+                    : Path.Combine(localPath, sanitizedFileName);
+
+                var dirInfo = new DirectoryInfo(Path.GetDirectoryName(targetPath) ?? string.Empty);
+                if (!dirInfo.Exists)
+                    return null;
+
+                var matchingFile = dirInfo.EnumerateFiles(sanitizedFileName, SearchOption.TopDirectoryOnly).FirstOrDefault();
+                if (matchingFile == null)
+                    return null;
+
+                using var reader = matchingFile.OpenText();
+                return await reader.ReadToEndAsync().ConfigureAwait(false);
+            }
+
+            if (!Uri.TryCreate(artifactDownloadUrl, UriKind.Absolute, out var downloadUri) ||
+                (downloadUri.Scheme != Uri.UriSchemeHttp && downloadUri.Scheme != Uri.UriSchemeHttps))
+            {
+                return null;
+            }
+
+            using var handler = new HttpClientHandler();
+            var isCloudAdo = downloadUri.Host.Contains(azureEndpointUrl, StringComparison.OrdinalIgnoreCase);
+            if (!isCloudAdo)
+            {
+                handler.UseDefaultCredentials = true;
+            }
+
+            using var httpClient = new HttpClient(handler);
+            if (isCloudAdo)
+            {
+                var token = _authTokenGenerator.GetToken();
+                if (!string.IsNullOrEmpty(token))
+                {
+                    httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                }
+            }
+
+            using var response = await httpClient.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _log.LogWarning("Failed to download Azure DevOps artifact (HTTP {StatusCode}).", (int)response.StatusCode);
+                return null;
+            }
+
+            await using var responseStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var memoryStream = new MemoryStream();
+            await responseStream.CopyToAsync(memoryStream).ConfigureAwait(false);
+            memoryStream.Position = 0;
+
+            return TryExtractTextFromZipOrRawStream(memoryStream, sanitizedFileName);
+        }
+
+        internal static string? TryExtractTextFromZipOrRawStream(Stream stream, string targetFileName)
+        {
+            const long maxEntryBytes = 1024 * 1024; // 1 MB guard for bundle metadata files
+
+            try
+            {
+                using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+                var entry = archive.Entries.FirstOrDefault(e =>
+                    string.Equals(e.Name, targetFileName, StringComparison.OrdinalIgnoreCase));
+
+                if (entry == null || entry.Length > maxEntryBytes)
+                    return null;
+
+                using var entryStream = entry.Open();
+                using var reader = new StreamReader(entryStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                return reader.ReadToEnd();
+            }
+            catch (InvalidDataException)
+            {
+                // Not a zip archive — ignore unless caller explicitly pointed at a raw file URL.
+                return null;
+            }
         }
     }
 }

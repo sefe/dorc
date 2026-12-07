@@ -1,9 +1,11 @@
-﻿using Dorc.ApiModel;
+using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Core;
+using Dorc.Core.Configuration;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
+using Dorc.Monitor.Notifications;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -25,7 +27,10 @@ namespace Dorc.Monitor.RequestProcessors
         private readonly IConfigValuesPersistentSource _configValuesPersistentSource;
         private readonly IPropertyEvaluator _propertyEvaluator;
         private readonly ILoggerFactory _loggerFactory;
+        private readonly IDeploymentNotificationSink _notificationSink;
         private readonly IGitHubArtifactDownloader _gitHubArtifactDownloader;
+        private readonly IConfigurationSettings? _configurationSettings;
+        private readonly IComponentsPersistentSource _componentsPersistentSource;
 
         public PendingRequestProcessor(
             ILoggerFactory loggerFactory,
@@ -38,12 +43,17 @@ namespace Dorc.Monitor.RequestProcessors
             IConfigValuesPersistentSource configValuesPersistentSource,
             IPropertyEvaluator propertyEvaluator,
             IDeploymentEventsPublisher eventPublisher,
-            IGitHubArtifactDownloader gitHubArtifactDownloader)
+            IDeploymentNotificationSink notificationSink,
+            IGitHubArtifactDownloader gitHubArtifactDownloader,
+            IConfigurationSettings? configurationSettings = null,
+            IComponentsPersistentSource? componentsPersistentSource = null)
         {
             _loggerFactory = loggerFactory;
             _propertyEvaluator = propertyEvaluator;
             _configValuesPersistentSource = configValuesPersistentSource;
             _gitHubArtifactDownloader = gitHubArtifactDownloader;
+            _configurationSettings = configurationSettings;
+            _componentsPersistentSource = componentsPersistentSource!;
             this.logger = _loggerFactory.CreateLogger<PendingRequestProcessor>();
 
             this.componentProcessor = componentProcessor;
@@ -53,14 +63,27 @@ namespace Dorc.Monitor.RequestProcessors
             this.environmentsPersistentSource = environmentsPersistentSource;
             this.manageProjectsPersistentSource = manageProjectsPersistentSource;
             this.eventsPublisher = eventPublisher;
+            _notificationSink = notificationSink;
         }
 
-        public void Execute(RequestToProcessDto requestToExecute, CancellationToken cancellationToken)
+        public void Execute(RequestToProcessDto requestToExecute, CancellationToken cancellationToken, ILoggerFactory loggerFactory)
         {
             using (logger.BeginScope(new Dictionary<string, object> { ["RequestId"] = requestToExecute.Request.Id }))
             {
 
                 logger.LogInformation($"Attempting to deploy the request with id '{requestToExecute.Request.Id}'.");
+
+                using var statusPoller = new RequestStatusPoller(
+                    requestsPersistentSource,
+                    loggerFactory.CreateLogger<RequestStatusPoller>(),
+                    pollInterval: TimeSpan.FromSeconds(10));
+
+                using var compositeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+                statusPoller.StartMonitoring(
+                    requestToExecute.Request.Id,
+                    compositeCts,
+                    cancellationToken);
 
                 _variableResolver = new VariableResolver(propertyValuesPersistentSource, _loggerFactory, _propertyEvaluator);
 
@@ -77,7 +100,10 @@ namespace Dorc.Monitor.RequestProcessors
 
                     try
                     {
-                        logger.LogDebug($"Request details:\r\n{requestToExecute.Request.RequestDetails}");
+                        // Debug-level convenience dump; RequestDetails carries
+                        // sensitive wizard parameter values in cleartext, so
+                        // redact before the payload touches any log sink.
+                        logger.LogDebug($"Request details:\r\n{RequestPropertyRedaction.RedactRequestDetailsXml(requestToExecute.Request.RequestDetails)}");
 
                         var requestDetail = requestToExecute.Details;
 
@@ -108,13 +134,14 @@ namespace Dorc.Monitor.RequestProcessors
 
                         SetUpRequestDetailsPropertiesAsProperties(requestDetail.Properties);
 
-                        InitializeDeploymentRequest(
-                            requestToExecute.Request);
+                        var deploymentStartedTime = DateTimeOffset.Now;
+
+                        if (!InitializeDeploymentRequest(requestToExecute.Request, deploymentStartedTime))
+                            return;
 
                         var deploymentRequestStatus = DeploymentRequestStatus.Completed;
 
-                        var orderedNonSkippedComponents = GetOrderedNonSkippedComponents(
-                            requestDetail);
+                        var orderedNonSkippedComponents = requestsPersistentSource.GetSubmittedComponents(requestToExecute.Request.Id);
 
                         logger.LogInformation($"Found {orderedNonSkippedComponents.Count} non-skipped components for request {requestToExecute.Request.Id}:");
 
@@ -122,18 +149,24 @@ namespace Dorc.Monitor.RequestProcessors
                         {
                             logger.LogWarning($"No non-skipped components are found for the request with id '{requestToExecute.Request.Id}'.");
 
+                            var completedTime = DateTimeOffset.Now;
+
                             requestsPersistentSource.SetRequestCompletionStatus(
                                 requestToExecute.Request.Id,
                                 deploymentRequestStatus,
-                                DateTimeOffset.Now);
+                                completedTime);
+                            requestToExecute.Request.Status = deploymentRequestStatus.ToString();
+                            requestToExecute.Request.CompletedTime = completedTime;
 
                             eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                             {
                                 Status = deploymentRequestStatus.ToString(),
-                                CompletedTime = DateTimeOffset.Now,
+                                CompletedTime = completedTime,
                             }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
                                 "fire-and-forget publish failed for requestId={RequestId}", requestToExecute.Request.Id),
                                 TaskContinuationOptions.OnlyOnFaulted);
+
+                            FireNotification(requestToExecute.Request, deploymentRequestStatus.ToString(), deploymentStartedTime, completedTime);
 
                             return;
                         }
@@ -153,10 +186,6 @@ namespace Dorc.Monitor.RequestProcessors
 
                                     deploymentResults.Add(componentId, deploymentResult);
                                 }
-                                else if (!deploymentResults[componentId].Status.Equals(DeploymentResultStatus.Confirmed.ToString()))
-                                {
-                                    logger.LogWarning($"Cannot create deployment result since duplicate component with id '{componentId}' is detected.");
-                                }
                             }
                             catch (Exception exception)
                             {
@@ -172,18 +201,24 @@ namespace Dorc.Monitor.RequestProcessors
                         {
                             logger.LogWarning($"No enabled non-skipped components are found for the request with id '{requestToExecute.Request.Id}'.");
 
+                            var completedTime = DateTimeOffset.Now;
+
                             requestsPersistentSource.SetRequestCompletionStatus(
                                 requestToExecute.Request.Id,
                                 deploymentRequestStatus,
-                                DateTimeOffset.Now);
+                                completedTime);
+                            requestToExecute.Request.Status = deploymentRequestStatus.ToString();
+                            requestToExecute.Request.CompletedTime = completedTime;
 
                             eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                             {
                                 Status = deploymentRequestStatus.ToString(),
-                                CompletedTime = DateTimeOffset.Now,
+                                CompletedTime = completedTime,
                             }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
                                 "fire-and-forget publish failed for requestId={RequestId}", requestToExecute.Request.Id),
                                 TaskContinuationOptions.OnlyOnFaulted);
+
+                            FireNotification(requestToExecute.Request, deploymentRequestStatus.ToString(), deploymentStartedTime, completedTime);
 
                             return;
                         }
@@ -195,7 +230,7 @@ namespace Dorc.Monitor.RequestProcessors
                         {
                             try
                             {
-                                cancellationToken.ThrowIfCancellationRequested();
+                                compositeCts.Token.ThrowIfCancellationRequested();
 
                                 if (IsRequestCancelledByAnotherNode(requestToExecute.Request.Id))
                                 {
@@ -210,6 +245,57 @@ namespace Dorc.Monitor.RequestProcessors
                                 var componentId = enabledNonSkippedComponent.ComponentId!.Value;
                                 var deploymentResult = deploymentResults[componentId];
 
+                                if (deploymentResult.Status != DeploymentResultStatus.Pending.ToString() &&
+                                    !(enabledNonSkippedComponent.ComponentType == ComponentType.Terraform &&
+                                      deploymentResult.Status == DeploymentResultStatus.Confirmed.ToString()))
+                                {
+                                    logger.LogInformation(
+                                        "Not dispatching component {ComponentId} in status {Status}.",
+                                        componentId, deploymentResult.Status);
+                                    if (deploymentResult.Status == DeploymentResultStatus.WaitingConfirmation.ToString() &&
+                                        deploymentRequestStatus == DeploymentRequestStatus.Completed)
+                                        deploymentRequestStatus = DeploymentRequestStatus.WaitingConfirmation;
+                                    else if (deploymentResult.Status == DeploymentResultStatus.Failed.ToString() ||
+                                             deploymentResult.Status == DeploymentResultStatus.Running.ToString() ||
+                                             deploymentResult.Status == DeploymentResultStatus.Cancelled.ToString())
+                                    {
+                                        if (deploymentResult.Status == DeploymentResultStatus.Running.ToString() ||
+                                            deploymentResult.Status == DeploymentResultStatus.Cancelled.ToString())
+                                        {
+                                            const string interrupted = "Component's execution was interrupted because the active monitor stopped or lost its lock. If this keeps happening reach out to DORC's support team.";
+                                            logger.LogError("Component {ComponentId}: {Reason}", componentId, interrupted);
+                                            var formattedInterruptedLog = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.ffffff}] [ERROR] {interrupted}";
+                                            var existingLog = string.IsNullOrEmpty(deploymentResult.Log)
+                                                ? formattedInterruptedLog
+                                                : deploymentResult.Log + System.Environment.NewLine + formattedInterruptedLog;
+                                            requestsPersistentSource.UpdateResultLog(deploymentResult, existingLog);
+                                            var priorStatus = deploymentResult.Status == DeploymentResultStatus.Cancelled.ToString()
+                                                ? DeploymentResultStatus.Cancelled
+                                                : DeploymentResultStatus.Running;
+                                            var transitionedToFailed = requestsPersistentSource.UpdateResultStatus(deploymentResult,
+                                                DeploymentResultStatus.Failed, priorStatus);
+                                            if (transitionedToFailed)
+                                            {
+                                                _componentsPersistentSource?.SaveEnvComponentStatus(
+                                                    environment.EnvironmentId,
+                                                    enabledNonSkippedComponent,
+                                                    DeploymentResultStatus.Failed.ToString(),
+                                                    requestToExecute.Request.Id);
+
+                                                eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                                                {
+                                                    Status = DeploymentResultStatus.Failed.ToString()
+                                                }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
+                                                    "fire-and-forget publish failed for result"), TaskContinuationOptions.OnlyOnFaulted);
+                                            }
+                                        }
+                                        deploymentRequestStatus = DeploymentRequestStatus.Failed;
+                                        if (enabledNonSkippedComponent.StopOnFailure)
+                                            break;
+                                    }
+                                    continue;
+                                }
+
                                 bool isSuccessful = componentProcessor.DeployComponent(
                                     enabledNonSkippedComponent,
                                     deploymentResult,
@@ -220,7 +306,7 @@ namespace Dorc.Monitor.RequestProcessors
                                     environmentName,
                                     scriptRoot,
                                     commonProperties,
-                                    cancellationToken);
+                                    compositeCts.Token);
 
                                 if (!isSuccessful)
                                 {
@@ -234,14 +320,64 @@ namespace Dorc.Monitor.RequestProcessors
                                         break;
                                     }
                                 }
-                                if (deploymentResult.Status == DeploymentResultStatus.WaitingConfirmation.ToString())
+                                if (deploymentResult.Status == DeploymentResultStatus.WaitingConfirmation.ToString() &&
+                                    deploymentRequestStatus == DeploymentRequestStatus.Completed)
                                 {
                                     deploymentRequestStatus = DeploymentRequestStatus.WaitingConfirmation;
                                 }
                             }
                             catch (OperationCanceledException)
                             {
-                                var currentDbRequestStatus = requestsPersistentSource.GetRequest(requestToExecute.Request.Id).Status;
+                                string? currentDbRequestStatus;
+                                try
+                                {
+                                    currentDbRequestStatus = requestsPersistentSource.GetRequest(requestToExecute.Request.Id)?.Status;
+                                }
+                                catch (Exception statusEx)
+                                {
+                                    logger.LogWarning(
+                                        statusEx,
+                                        "Failed to read request {RequestId} status after cancellation; leaving request for startup recovery.",
+                                        requestToExecute.Request.Id);
+                                    return;
+                                }
+
+                                if (string.Equals(currentDbRequestStatus, DeploymentRequestStatus.Running.ToString(), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    try
+                                    {
+                                        var resumed = requestsPersistentSource.ResumeInterruptedRunningRequest(
+                                            requestToExecute.Request.Id,
+                                            deploymentStartedTime);
+
+                                        if (resumed > 0)
+                                        {
+                                            requestToExecute.Request.Status = DeploymentRequestStatus.Pending.ToString();
+                                            eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(
+                                                RequestId: requestToExecute.Request.Id,
+                                                Status: DeploymentRequestStatus.Pending.ToString(),
+                                                StartedTime: null,
+                                                CompletedTime: null,
+                                                Timestamp: DateTimeOffset.UtcNow
+                                            )).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
+                                                "fire-and-forget publish failed for requestId={RequestId}", requestToExecute.Request.Id),
+                                                TaskContinuationOptions.OnlyOnFaulted);
+                                        }
+
+                                        logger.LogWarning(
+                                            "Request {RequestId} execution was interrupted while still Running in DB (monitor shutdown or lock loss); transitioned Running -> Pending for recovery.",
+                                            requestToExecute.Request.Id);
+                                    }
+                                    catch (Exception resumeEx)
+                                    {
+                                        logger.LogWarning(
+                                            resumeEx,
+                                            "Failed to immediately resume interrupted Running request {RequestId}; leaving Running for startup recovery.",
+                                            requestToExecute.Request.Id);
+                                    }
+
+                                    return;
+                                }
                                 deploymentRequestStatus = currentDbRequestStatus != DeploymentRequestStatus.Pending.ToString()
                                     ? DeploymentRequestStatus.Cancelled
                                     : DeploymentRequestStatus.Pending;
@@ -276,76 +412,101 @@ namespace Dorc.Monitor.RequestProcessors
                             CancelPendingDeploymentResults(requestToExecute.Request.Id, deploymentRequestStatus);
                         }
 
+                        var finalCompletedTime = DateTimeOffset.Now;
+
+                        // A user cancellation races with DeploymentRequestStateProcessor.CancelRequests
+                        // over the Cancelling -> Cancelled transition. Claim it optimistically before the
+                        // unconditional completion write below, so exactly one of the two components
+                        // notifies the requester — whichever wins this switch.
+                        var wonCancelledTransition = deploymentRequestStatus == DeploymentRequestStatus.Cancelled
+                            && requestsPersistentSource.SwitchDeploymentRequestStatuses(
+                                new List<DeploymentRequestApiModel> { requestToExecute.Request },
+                                DeploymentRequestStatus.Cancelling,
+                                DeploymentRequestStatus.Cancelled,
+                                finalCompletedTime) > 0;
+
                         requestsPersistentSource.SetRequestCompletionStatus(
                             requestToExecute.Request.Id,
                             deploymentRequestStatus,
-                            DateTimeOffset.Now);
+                            finalCompletedTime);
+                        requestToExecute.Request.Status = deploymentRequestStatus.ToString();
+                        requestToExecute.Request.CompletedTime = finalCompletedTime;
 
                         eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                         {
                             Status = deploymentRequestStatus.ToString(),
-                            CompletedTime = DateTimeOffset.Now,
+                            CompletedTime = finalCompletedTime,
                         }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
                             "fire-and-forget publish failed for requestId={RequestId}", requestToExecute.Request.Id),
                             TaskContinuationOptions.OnlyOnFaulted);
+
+                        if (deploymentRequestStatus != DeploymentRequestStatus.Cancelled || wonCancelledTransition)
+                        {
+                            FireNotification(requestToExecute.Request, deploymentRequestStatus.ToString(), deploymentStartedTime, finalCompletedTime);
+                        }
                     }
                     catch (Exception ex)
                     {
                         var criticalLogBuilder = new StringBuilder();
 
-                        logger.LogError($"Deployment execution failure. Exception: {ex}");
-                        criticalLogBuilder.AppendLine($"Deployment execution failure. Exception: {ex}");
-
-                        var log = new StringBuilder();
-                        while (ex != null)
-                        {
-                            log.AppendLine(ex.GetType().ToString());
-                            log.AppendLine(ex.Message);
-                            log.AppendLine(ex.StackTrace);
-                            ex = ex.InnerException;
-                        }
-                        logger.LogError(log.ToString());
-                        criticalLogBuilder.AppendLine(log.ToString());
+                        logger.LogError(ex, "Deployment execution failure: {ErrorMessage}", ex.Message);
+                        criticalLogBuilder.AppendLine($"Deployment execution failure: {ex.Message}");
+                        criticalLogBuilder.AppendLine();
+                        criticalLogBuilder.AppendLine(ex.ToString());
 
                         CancelPendingDeploymentResults(requestToExecute.Request.Id, DeploymentRequestStatus.Errored);
+
+                        var erroredTime = DateTimeOffset.Now;
 
                         requestsPersistentSource.SetRequestCompletionStatus(
                             requestToExecute.Request.Id,
                             DeploymentRequestStatus.Errored,
-                            DateTimeOffset.Now,
+                            erroredTime,
                             criticalLogBuilder.ToString());
+                        requestToExecute.Request.Status = DeploymentRequestStatus.Errored.ToString();
+                        requestToExecute.Request.CompletedTime = erroredTime;
 
                         eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                         {
                             Status = DeploymentRequestStatus.Errored.ToString(),
-                            CompletedTime = DateTimeOffset.Now,
+                            CompletedTime = erroredTime,
                         }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
                             "fire-and-forget publish failed for requestId={RequestId}", requestToExecute.Request.Id),
                             TaskContinuationOptions.OnlyOnFaulted);
+
+                        FireNotification(requestToExecute.Request, DeploymentRequestStatus.Errored.ToString(), requestToExecute.Request.StartedTime ?? erroredTime, erroredTime);
                     }
                 }
                 catch (Exception e)
                 {
                     var criticalLogBuilder = new StringBuilder();
 
-                    logger.LogError($"Failed while starting runner: {e}");
-                    criticalLogBuilder.AppendLine($"Failed while starting runner: {e}");
+                    logger.LogError(e, "Failed while starting runner: {ErrorMessage}", e.Message);
+                    criticalLogBuilder.AppendLine($"Failed while starting runner: {e.Message}");
+                    criticalLogBuilder.AppendLine();
+                    criticalLogBuilder.AppendLine(e.ToString());
 
                     CancelPendingDeploymentResults(requestToExecute.Request.Id, DeploymentRequestStatus.Errored);
+
+                    var erroredTime = DateTimeOffset.Now;
 
                     requestsPersistentSource.UpdateRequestStatus(
                         requestToExecute.Request.Id,
                         DeploymentRequestStatus.Errored,
-                        DateTimeOffset.Now,
+                        erroredTime,
                         criticalLogBuilder.ToString());
+                    requestToExecute.Request.Status = DeploymentRequestStatus.Errored.ToString();
+                    requestToExecute.Request.CompletedTime = erroredTime;
 
                     eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                     {
                         Status = DeploymentRequestStatus.Errored.ToString(),
-                        CompletedTime = DateTimeOffset.Now,
+                        CompletedTime = erroredTime,
                     }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
                         "fire-and-forget publish failed for requestId={RequestId}", requestToExecute.Request.Id),
                         TaskContinuationOptions.OnlyOnFaulted);
+
+                    FireNotification(requestToExecute.Request, DeploymentRequestStatus.Errored.ToString(), requestToExecute.Request.RequestedTime ?? erroredTime, erroredTime);
 
                     return;
                 }
@@ -361,13 +522,28 @@ namespace Dorc.Monitor.RequestProcessors
             }
         }
 
+        private void FireNotification(
+            DeploymentRequestApiModel request,
+            string finalStatus,
+            DateTimeOffset startedTime,
+            DateTimeOffset completedTime)
+        {
+            DeploymentNotificationDispatch.FireAndForget(_notificationSink, logger, request, finalStatus, startedTime, completedTime);
+        }
+
         private void CancelPendingDeploymentResults(int requestId, DeploymentRequestStatus requestStatus)
         {
             try
             {
+                var includeRunningResults = requestStatus == DeploymentRequestStatus.Cancelled ||
+                    requestStatus == DeploymentRequestStatus.Pending;
+
                 var pendingResults = requestsPersistentSource
                     .GetDeploymentResultsForRequest(requestId)
-                    .Where(r => r.Status == DeploymentResultStatus.Pending.ToString())
+                    .Where(r => r.Status == DeploymentResultStatus.Pending.ToString() ||
+                        r.Status == DeploymentResultStatus.WaitingConfirmation.ToString() ||
+                        r.Status == DeploymentResultStatus.Confirmed.ToString() ||
+                        (includeRunningResults && r.Status == DeploymentResultStatus.Running.ToString()))
                     .ToList();
 
                 if (pendingResults.Count == 0)
@@ -379,7 +555,17 @@ namespace Dorc.Monitor.RequestProcessors
 
                 foreach (var pendingResult in pendingResults)
                 {
-                    requestsPersistentSource.UpdateResultStatus(pendingResult, DeploymentResultStatus.Cancelled);
+                    var updated = pendingResult.Status == DeploymentResultStatus.Running.ToString()
+                        ? requestsPersistentSource.UpdateResultStatus(
+                            pendingResult,
+                            DeploymentResultStatus.Cancelled,
+                            DeploymentResultStatus.Running)
+                        : requestsPersistentSource.UpdateResultStatus(
+                            pendingResult,
+                            DeploymentResultStatus.Cancelled);
+
+                    if (!updated)
+                        continue;
 
                     eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(pendingResult)
                     {
@@ -399,50 +585,29 @@ namespace Dorc.Monitor.RequestProcessors
             }
         }
 
-        private void InitializeDeploymentRequest(DeploymentRequestApiModel request)
+        private bool InitializeDeploymentRequest(DeploymentRequestApiModel request, DateTimeOffset startedTime)
         {
             logger.LogInformation("Setting Request to Running state, Id: " + request.Id);
 
-            requestsPersistentSource.SetRequestStartStatus(
+            if (!requestsPersistentSource.SetRequestStartStatus(
                 request,
                 DeploymentRequestStatus.Running,
-                DateTimeOffset.Now);
+                startedTime))
+            {
+                logger.LogWarning("Request {RequestId} changed status before execution; not starting it.", request.Id);
+                return false;
+            }
 
             eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(request)
             {
                 Status = DeploymentRequestStatus.Running.ToString(),
-                StartedTime = DateTimeOffset.Now,
+                StartedTime = startedTime,
             }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
                 "fire-and-forget publish failed for requestId={RequestId}", request.Id),
                 TaskContinuationOptions.OnlyOnFaulted);
+            return true;
         }
 
-        private IList<ComponentApiModel> GetOrderedNonSkippedComponents(
-            DeploymentRequestDetail requestDetails)
-        {
-            logger.LogDebug("Getting ordered non-skipped components.");
-
-            var orderedComponents =
-                manageProjectsPersistentSource.GetOrderedComponents(requestDetails.Components);
-
-            var orderedNonSkippedComponents = new List<ComponentApiModel>();
-
-            foreach (var component in orderedComponents)
-            {
-                if (requestDetails.ComponentsToSkip == null
-                    || !requestDetails.ComponentsToSkip.Contains(component.ComponentName))
-                {
-                    orderedNonSkippedComponents.Add(component);
-
-                }
-                else
-                {
-                    logger.LogInformation($"Skipping component '{component.ComponentName}'.");
-                }
-            }
-
-            return orderedNonSkippedComponents;
-        }
 
         private IDictionary<string, VariableValue> GetCommonProperties(bool environmentIsProd)
         {
@@ -466,7 +631,11 @@ namespace Dorc.Monitor.RequestProcessors
 
             foreach (var propertyPair in properties)
             {
-                _variableResolver.SetPropertyValue(propertyPair.Name, propertyPair.Value);
+                // Supplied on the deployment request, so recorded as such: these values, and
+                // any curated value that interpolates them, must never reach the expression
+                // evaluator. It compiles and runs C# inside this process, which holds both
+                // deployment credential pairs.
+                _variableResolver.SetRequestSuppliedPropertyValue(propertyPair.Name, propertyPair.Value);
             }
         }
 
@@ -494,8 +663,8 @@ namespace Dorc.Monitor.RequestProcessors
 
         private void SetUpRefDataApiUrlAsProperty()
         {
-            string? refDataApiUrl = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
-                .GetSection("AppSettings")["RefDataApiUrl"];
+            string? refDataApiUrl = _configurationSettings?.GetRefDataApiUrl()
+                ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["RefDataApiUrl"];
             if (string.IsNullOrEmpty(refDataApiUrl))
             {
                 throw new Exception("'RefDataApiUrl' is not specified in 'appsettings.json'.");
@@ -572,8 +741,7 @@ namespace Dorc.Monitor.RequestProcessors
             if (!string.IsNullOrEmpty(envOwnerEmail))
             {
                 _variableResolver.SetPropertyValue(PropertyValueScopeOptionsFixed.EnvOwnerEmails, envOwnerEmail);
-                logger.LogInformation("Set EnvOwnerEmails property to '{EnvOwnerEmails}' for request {RequestId}",
-                    envOwnerEmail, request.Id);
+                logger.LogInformation("Set EnvOwnerEmails property for request {RequestId}", request.Id);
             }
             else
             {
