@@ -10,7 +10,6 @@ import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/grid/vaadin-grid-sorter';
 import '@vaadin/horizontal-layout';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import '@vaadin/text-field';
 import { css, PropertyValues } from 'lit';
@@ -170,7 +169,8 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
       Property: {
         Id: item.PropertyId,
         Name: item.Property,
-        Secure: item.Secure
+        Secure: item.Secure,
+        IsArray: item.IsArray
       }
     };
 
@@ -192,10 +192,10 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
           style="width: 100px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const textField = e.target as HTMLInputElement;
-              this.nameFilterValue = textField?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const textField = e.target as HTMLInputElement;
+            this.nameFilterValue = textField?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;
@@ -212,10 +212,10 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
           style="width: 100px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const textField = e.target as HTMLInputElement;
-              this.scopeFilterValue = textField?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const textField = e.target as HTMLInputElement;
+            this.scopeFilterValue = textField?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;
@@ -232,10 +232,10 @@ export class PageVariablesValueLookup extends ResponsiveMixin(PageElement) {
           style="width: 100px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const textField = e.target as HTMLInputElement;
-              this.valueFilterValue = textField?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const textField = e.target as HTMLInputElement;
+            this.valueFilterValue = textField?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;

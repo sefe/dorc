@@ -1,6 +1,7 @@
 ﻿using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Model;
+using Dorc.PersistentData.Security;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -18,17 +19,20 @@ namespace Dorc.PersistentData.Sources
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly ILogger _logger;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly ISourceHostAllowList _sourceHostAllowList;
 
         public ProjectsPersistentSource(IDeploymentContextFactory contextFactory,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             ILogger<ProjectsPersistentSource> logger,
-            IClaimsPrincipalReader claimsPrincipalReader
+            IClaimsPrincipalReader claimsPrincipalReader,
+            ISourceHostAllowList sourceHostAllowList
             )
         {
             _logger = logger;
             _environmentsPersistentSource = environmentsPersistentSource;
             _contextFactory = contextFactory;
             _claimsPrincipalReader = claimsPrincipalReader;
+            _sourceHostAllowList = sourceHostAllowList;
         }
 
         public IEnumerable<ProjectApiModel> GetProjects(IPrincipal user, int deprecated = 0)
@@ -181,6 +185,8 @@ namespace Dorc.PersistentData.Sources
 
         public void InsertProject(ProjectApiModel apiProject)
         {
+            ValidateSourceHosts(apiProject);
+
             using (var context = _contextFactory.GetContext())
             {
                 var project = new Project
@@ -191,6 +197,8 @@ namespace Dorc.PersistentData.Sources
                     TerraformGitRepoUrl = apiProject.TerraformGitRepoUrl,
                     NotificationEmail = apiProject.NotificationEmail,
                     LeanIXUrl = apiProject.LeanIXUrl,
+                    BusinessVertical = ProjectNamingCodes.NormaliseBusinessVertical(apiProject.BusinessVertical),
+                    ApplicationCode = ProjectNamingCodes.NormaliseApplicationCode(apiProject.ApplicationCode),
                     SourceControlType = apiProject.SourceControlType,
                 };
 
@@ -225,6 +233,8 @@ namespace Dorc.PersistentData.Sources
 
         public void UpdateProject(ProjectApiModel newProjectDetails)
         {
+            ValidateSourceHosts(newProjectDetails);
+
             //check if ProjectName has changed
             using (var context = _contextFactory.GetContext())
             {
@@ -237,6 +247,8 @@ namespace Dorc.PersistentData.Sources
                 currentProj.TerraformGitRepoUrl = newProjectDetails.TerraformGitRepoUrl;
                 currentProj.NotificationEmail = newProjectDetails.NotificationEmail;
                 currentProj.LeanIXUrl = newProjectDetails.LeanIXUrl;
+                currentProj.BusinessVertical = ProjectNamingCodes.NormaliseBusinessVertical(newProjectDetails.BusinessVertical);
+                currentProj.ApplicationCode = ProjectNamingCodes.NormaliseApplicationCode(newProjectDetails.ApplicationCode);
                 currentProj.SourceControlType = newProjectDetails.SourceControlType;
 
                 if (ProjectArtifactsUriHttpValid(newProjectDetails) || ProjectArtifactsUriFileValid(newProjectDetails))
@@ -316,8 +328,14 @@ namespace Dorc.PersistentData.Sources
                 }
                 catch (Exception e)
                 {
-                    var errMsg = $"Unable to map environment '{environment}' to '{project}'";
-                    _logger.LogError(errMsg, e);
+                    var safeEnvironment = environment?
+                        .Replace("\r", string.Empty)
+                        .Replace("\n", string.Empty);
+                    var safeProject = project?
+                        .Replace("\r", string.Empty)
+                        .Replace("\n", string.Empty);
+                    var errMsg = $"Unable to map environment '{safeEnvironment}' to '{safeProject}'";
+                    _logger.LogError(e, "Unable to map environment '{Environment}' to '{Project}'", safeEnvironment, safeProject);
                     throw new ArgumentOutOfRangeException(errMsg, e);
                 }
             }
@@ -330,6 +348,45 @@ namespace Dorc.PersistentData.Sources
             ValidateProjectNameIsNotNullOrEmpty(apiProject);
             ValidateProjectHasUrl(apiProject);
             ValidateProjectLengthRestrictions(apiProject);
+            ValidateSourceHosts(apiProject);
+        }
+
+        /// <summary>
+        /// Rejects a project naming a source host the deployment is not permitted to fetch
+        /// from. Both fields are execution input - the artefacts URL becomes the drop location
+        /// scripts are read from, and the Terraform repository is cloned and run - and both are
+        /// settable at per-project modify rights.
+        ///
+        /// Existing project data is untouched: this constrains what is written from here on,
+        /// so that enforcement never becomes a flag day.
+        /// </summary>
+        private void ValidateSourceHosts(ProjectApiModel apiProject)
+        {
+            if (_sourceHostAllowList.IsUnconfigured)
+            {
+                _logger.LogWarning(
+                    "No source host allow-list is configured ('{ArtefactSetting}' / '{TerraformSetting}'), so"
+                    + " project '{ProjectName}' may name any artefacts or Terraform host. Deployable content"
+                    + " is fetched and executed from these locations.",
+                    SourceHostAllowList.ArtefactHostsSetting,
+                    SourceHostAllowList.TerraformHostsSetting,
+                    LogText.SingleLine(apiProject.ProjectName));
+                return;
+            }
+
+            var artefacts = _sourceHostAllowList.CheckArtefactSource(apiProject.ArtefactsUrl);
+            if (!artefacts.Allowed)
+            {
+                throw new ArgumentOutOfRangeException(nameof(apiProject),
+                    "Project artefacts URL cannot be accepted, because " + artefacts.Reason);
+            }
+
+            var terraform = _sourceHostAllowList.CheckTerraformSource(apiProject.TerraformGitRepoUrl);
+            if (!terraform.Allowed)
+            {
+                throw new ArgumentOutOfRangeException(nameof(apiProject),
+                    "Project Terraform repository URL cannot be accepted, because " + terraform.Reason);
+            }
         }
 
         public bool ProjectArtifactsUriFileValid(ProjectApiModel apiProject)
@@ -423,7 +480,11 @@ namespace Dorc.PersistentData.Sources
                 ArtefactsBuildRegex = project.ArtefactsBuildRegex,
                 TerraformGitRepoUrl = project.TerraformGitRepoUrl,
                 NotificationEmail = project.NotificationEmail,
+                TerraformStateBackends = System.Text.Json.JsonSerializer.Deserialize<List<TerraformStateBackendApiModel>>(
+                    project.TerraformStateBackendsJson ?? "[]"),
                 LeanIXUrl = project.LeanIXUrl,
+                BusinessVertical = project.BusinessVertical,
+                ApplicationCode = project.ApplicationCode,
                 SourceDatabase = project.SourceDatabase != null ? DatabasesPersistentSource.MapToDatabaseApiModel(project.SourceDatabase) : null,
                 SourceControlType = project.SourceControlType
             };
@@ -451,6 +512,14 @@ namespace Dorc.PersistentData.Sources
 
                 if (project == null)
                     throw new ArgumentException($"Project with ID {projectId} not found.");
+
+                var projectAccessControls = context.AccessControls
+                    ?.Where(ac => ac.ObjectId == project.ObjectId)
+                    .ToList();
+                if (projectAccessControls is { Count: > 0 })
+                {
+                    context.AccessControls!.RemoveRange(projectAccessControls);
+                }
 
                 // Remove relationships before deleting the project
                 project.Components.Clear();

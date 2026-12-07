@@ -1,4 +1,5 @@
 import './style-registrations';
+import '../icons/dorc-icons.js';
 import { routes } from './routes.ts';
 import { router } from './router.ts';
 import { appConfig } from '../app-config';
@@ -34,6 +35,14 @@ new ApiConfigApi(dorcApiConfiguration).apiConfigGet().subscribe({
         next: user => {
           if (!user || !user.access_token) {
             oauthServiceContainer.service.signIn();
+          } else if (user.expired) {
+            void oauthServiceContainer.service
+              .recoverExpiredSession()
+              .then(renewedUser => {
+                if (renewedUser) {
+                  void router.setRoutes(routeConfig);
+                }
+              });
           } else {
             void router.setRoutes(routeConfig);
           }

@@ -11,7 +11,6 @@ import '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/grid/vaadin-grid-sorter';
 import '@vaadin/horizontal-layout';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import '@vaadin/text-field';
 import '@vaadin/checkbox';
@@ -247,8 +246,8 @@ export class PageVariablesAudit extends ResponsiveMixin(PageElement) {
     if (text.includes('highlight')) {
       return html` <div id="old" style="margin:0px">
           ${document
-              .createRange()
-              .createContextualFragment(displayFromValue ?? '')}
+            .createRange()
+            .createContextualFragment(displayFromValue ?? '')}
         </div>
         <div id="new">
           ${document.createRange().createContextualFragment(text)}
@@ -287,10 +286,10 @@ export class PageVariablesAudit extends ResponsiveMixin(PageElement) {
           style="width: 100px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const textField = e.target as HTMLInputElement;
-              this.nameFilterValue = textField?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const textField = e.target as HTMLInputElement;
+            this.nameFilterValue = textField?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;
@@ -307,10 +306,10 @@ export class PageVariablesAudit extends ResponsiveMixin(PageElement) {
           style="width: 100px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const textField = e.target as HTMLInputElement;
-              this.environmentFilterValue = textField?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const textField = e.target as HTMLInputElement;
+            this.environmentFilterValue = textField?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;
@@ -327,10 +326,10 @@ export class PageVariablesAudit extends ResponsiveMixin(PageElement) {
           style="width: 100px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const textField = e.target as HTMLInputElement;
-              this.userFilterValue = textField?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const textField = e.target as HTMLInputElement;
+            this.userFilterValue = textField?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;

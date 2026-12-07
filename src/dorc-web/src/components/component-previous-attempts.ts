@@ -8,17 +8,19 @@ import { css, LitElement } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import './log-dialog';
+import './terraform-plan-dialog';
 import {
   DeploymentRequestAttemptApiModel,
   DeploymentResultAttemptApiModel,
   RequestApi,
   ResultStatusesApi
 } from '../apis/dorc-api';
-import '@vaadin/icons/vaadin-icons';
+import '../icons/dorc-icons.js';
 import '@vaadin/icon';
 import '@vaadin/horizontal-layout';
 import '@vaadin/vertical-layout';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { renderCompactSourceEvidence, shaBadgeStyles } from './dorc-sha-badge';
 
 @customElement('component-previous-attempts')
 export class ComponentPreviousAttempts extends LitElement {
@@ -37,6 +39,8 @@ export class ComponentPreviousAttempts extends LitElement {
   @state()
   isLoadingLog = false;
 
+  @state() private planResultId = 0;
+
   constructor() {
     super();
 
@@ -48,14 +52,18 @@ export class ComponentPreviousAttempts extends LitElement {
 
   static get styles() {
     return css`
-      vaadin-grid#grid {
+      ${shaBadgeStyles}
+      vaadin-grid {
         overflow: auto;
         width: calc(100% - 4px);
         --divider-color: rgb(223, 232, 239);
       }
+      vaadin-grid::part(last-row) {
+        padding-bottom: 18px;
+      }
       vaadin-grid-cell-content {
-        padding-top: 0px;
-        padding-bottom: 0px;
+        padding-top: 4px;
+        padding-bottom: 4px;
         margin: 0px;
       }
 
@@ -127,6 +135,13 @@ export class ComponentPreviousAttempts extends LitElement {
         .isLoading="${this.isLoadingLog}"
       >
       </log-dialog>
+      <terraform-plan-dialog
+        .deploymentResultId=${this.planResultId}
+        .opened=${this.planResultId > 0}
+        @close-terraform-plan=${() => {
+          this.planResultId = 0;
+        }}
+      ></terraform-plan-dialog>
 
       ${sortedAttempts?.map(attempt => this.renderAttempt(attempt))}
     `;
@@ -180,10 +195,11 @@ export class ComponentPreviousAttempts extends LitElement {
                       style="min-width: 36px; padding: 0"
                       @click="${() => this.viewLog(attempt)}"
                       title="View Request Log"
+                      aria-label="View Request Log"
                     >
                       <vaadin-icon
-                        icon="vaadin:file-text-o"
-                        style="color: cornflowerblue"
+                        icon="dorc:file-log"
+                        style="color: var(--dorc-link-color)"
                       ></vaadin-icon>
                     </vaadin-button>
                   `
@@ -218,6 +234,11 @@ export class ComponentPreviousAttempts extends LitElement {
                         auto-width
                       ></vaadin-grid-column>
                       <vaadin-grid-column
+                        ${columnBodyRenderer(this.planRenderer, [])}
+                        header="Plan history"
+                        auto-width
+                      ></vaadin-grid-column>
+                      <vaadin-grid-column
                         ${columnBodyRenderer(this.componentLogRenderer, [])}
                         header="Log"
                         resizable
@@ -238,12 +259,40 @@ export class ComponentPreviousAttempts extends LitElement {
 
   componentNameRenderer(item: DeploymentResultAttemptApiModel) {
     const result = item as DeploymentResultAttemptApiModel;
+    if (result.ProjectId && result.ComponentId)
+      return html`
+        <div>
+          <a
+            href="/project-ref-data/${result.ProjectId}?componentId=${result.ComponentId}&amp;tab=history"
+            >${result.ComponentName}</a
+          >
+        </div>
+        <div>
+          ${renderCompactSourceEvidence(
+            result.SourceRevisionLabel,
+            result.DefinitionRevision
+          )}
+        </div>
+      `;
+    if (result.IsTerraform || result.HasTerraformPlan)
+      return html`${result.ComponentName}`;
     return html`
       <a href="scripts?search-name=${result.ComponentName}" target="_blank"
         >${result.ComponentName}</a
       >
     `;
   }
+
+  private planRenderer = (result: DeploymentResultAttemptApiModel) =>
+    result.HasTerraformPlan && result.DeploymentResultId
+      ? html`<vaadin-button
+          theme="small"
+          @click=${() => {
+            this.planResultId = result.DeploymentResultId!;
+          }}
+          >View retained plan</vaadin-button
+        >`
+      : html`<span>Unavailable</span>`;
 
   componentStatusRenderer = (item: DeploymentResultAttemptApiModel) => {
     const result = item as DeploymentResultAttemptApiModel;
@@ -305,24 +354,26 @@ export class ComponentPreviousAttempts extends LitElement {
           <vaadin-button
             theme="small"
             style="width: 36px; min-width: 36px; padding: 0"
+            aria-label="View Component Log"
+            title="View Component Log"
             @click="${() => this.viewComponentLog(result)}"
           >
             <vaadin-icon
-              icon="vaadin:file-text-o"
-              style="color: cornflowerblue"
+              icon="dorc:file-log"
+              style="color: var(--dorc-link-color)"
             ></vaadin-icon>
           </vaadin-button>
         </td>
         <td>
           <div style="font-family: monospace">
             ${lines?.map(
-                element =>
-                  html`<div
-                    style="font-size: var(--lumo-font-size-xs); color: var(--lumo-secondary-text-color);"
-                  >
-                    ${element}
-                  </div>`
-              )}
+              element =>
+                html`<div
+                  style="font-size: var(--lumo-font-size-xs); color: var(--lumo-secondary-text-color);"
+                >
+                  ${element}
+                </div>`
+            )}
           </div>
         </td>
       </tr>

@@ -2,12 +2,14 @@ using Dorc.ApiModel;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
 using Dorc.Core.HighAvailability;
+using Dorc.Monitor.Notifications;
 using Dorc.Monitor.RequestProcessors;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using System.Collections.Concurrent;
+using System.Linq;
 
 namespace Dorc.Monitor.Tests
 {
@@ -20,6 +22,8 @@ namespace Dorc.Monitor.Tests
         private IRequestsPersistentSource mockRequestsPersistentSource = null!;
         private IDeploymentEventsPublisher mockEventPublisher = null!;
         private IDistributedLockService mockDistributedLockService = null!;
+        private IDeploymentNotificationSink mockNotificationSink = null!;
+        private ILoggerFactory mockLoggerFactory = null!;
 
         private DeploymentRequestStateProcessor sut = null!;
         private ConcurrentBag<Task> publishTasks = null!;
@@ -33,6 +37,9 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource = Substitute.For<IRequestsPersistentSource>();
             mockEventPublisher = Substitute.For<IDeploymentEventsPublisher>();
             mockDistributedLockService = Substitute.For<IDistributedLockService>();
+            mockNotificationSink = Substitute.For<IDeploymentNotificationSink>();
+            mockLoggerFactory = Substitute.For<ILoggerFactory>();
+            mockLoggerFactory.CreateLogger(Arg.Any<string>()).Returns(Substitute.For<ILogger>());
 
             mockEventPublisher.PublishRequestStatusChangedAsync(Arg.Any<DeploymentRequestEventData>())
                 .Returns(Task.CompletedTask);
@@ -45,7 +52,9 @@ namespace Dorc.Monitor.Tests
                 mockProcessesPersistentSource,
                 mockRequestsPersistentSource,
                 mockEventPublisher,
-                mockDistributedLockService);
+                mockDistributedLockService,
+                mockNotificationSink,
+                mockLoggerFactory);
             sut.OnPublishTaskCreated = t => publishTasks.Add(t);
         }
 
@@ -310,6 +319,257 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void CancelRequests_WhenSwitchSucceeds_FiresNotificationPerCancelledRequest()
+        {
+            // Arrange
+            var requests = CreateCancelRequests(1, 2);
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Cancelling, false)
+                .Returns(requests);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    DeploymentRequestStatus.Cancelling,
+                    DeploymentRequestStatus.Cancelled,
+                    Arg.Any<DateTimeOffset>())
+                .Returns(2);
+
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+
+            // Act
+            sut.CancelRequests(false, cancellationSources, CancellationToken.None);
+
+            // Assert - a single batch covering both cancelled requests, not one DM each.
+            // The sink groups the batch per requester before sending.
+            mockNotificationSink.DidNotReceiveWithAnyArgs().NotifyRequestCompletedAsync(default!, default!, default, default);
+            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestsCompletedAsync(default!, default!, default);
+            mockNotificationSink.Received(1).NotifyRequestsCompletedAsync(
+                Arg.Is<IReadOnlyCollection<DeploymentRequestApiModel>>(batch =>
+                    batch.Count == 2 && requests.All(r => batch.Contains(r))),
+                DeploymentRequestStatus.Cancelled.ToString(),
+                Arg.Any<DateTimeOffset>());
+        }
+
+        [TestMethod]
+        public void CancelRequests_WhenSwitchReturnsZero_DoesNotFireNotifications()
+        {
+            // Arrange: another monitor already processed everything
+            var requests = CreateCancelRequests(1, 2);
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Cancelling, false)
+                .Returns(requests);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    DeploymentRequestStatus.Cancelling,
+                    DeploymentRequestStatus.Cancelled,
+                    Arg.Any<DateTimeOffset>())
+                .Returns(0);
+
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+
+            // Act
+            sut.CancelRequests(false, cancellationSources, CancellationToken.None);
+
+            // Assert - nothing was transitioned by this monitor, so the empty batch is not dispatched
+            mockNotificationSink.DidNotReceiveWithAnyArgs().NotifyRequestCompletedAsync(default!, default!, default, default);
+            mockNotificationSink.DidNotReceiveWithAnyArgs().NotifyRequestsCompletedAsync(default!, default!, default);
+        }
+
+        [TestMethod]
+        public void AbandonRequests_WhenSwitchSucceeds_FiresNotificationWithAbandonedStatus()
+        {
+            // Arrange
+            var requests = CreateRequests(5);
+            requests[0].Status = DeploymentRequestStatus.Running.ToString();
+            requests[0].RequestedTime = DateTimeOffset.Now.AddDays(-2);
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Running, false)
+                .Returns(requests);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    DeploymentRequestStatus.Running,
+                    DeploymentRequestStatus.Abandoned,
+                    Arg.Any<DateTimeOffset>())
+                .Returns(1);
+
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+
+            // Act
+            sut.AbandonRequests(false, cancellationSources, CancellationToken.None);
+
+            // Assert
+            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestsCompletedAsync(default!, default!, default);
+            mockNotificationSink.Received(1).NotifyRequestsCompletedAsync(
+                Arg.Is<IReadOnlyCollection<DeploymentRequestApiModel>>(batch =>
+                    batch.Count == 1 && batch.Contains(requests[0])),
+                DeploymentRequestStatus.Abandoned.ToString(),
+                Arg.Any<DateTimeOffset>());
+        }
+
+        [TestMethod]
+        public void CancelRequests_WhenSwitchIsPartial_NotifiesOnlyTransitionedRequests()
+        {
+            // Arrange: request 1 is transitioned by this monitor; request 2 was already
+            // processed by another monitor instance (its optimistic switch updates 0 rows).
+            var requests = CreateCancelRequests(1, 2);
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Cancelling, false)
+                .Returns(requests);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Is<IList<DeploymentRequestApiModel>>(l => l.Count == 1 && l[0].Id == 1),
+                    DeploymentRequestStatus.Cancelling,
+                    DeploymentRequestStatus.Cancelled,
+                    Arg.Any<DateTimeOffset>())
+                .Returns(1);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Is<IList<DeploymentRequestApiModel>>(l => l.Count == 1 && l[0].Id == 2),
+                    DeploymentRequestStatus.Cancelling,
+                    DeploymentRequestStatus.Cancelled,
+                    Arg.Any<DateTimeOffset>())
+                .Returns(0);
+
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+
+            // Act
+            sut.CancelRequests(false, cancellationSources, CancellationToken.None);
+
+            // Assert - the batch carries only the request this monitor transitioned; the one
+            // another monitor already handled must not appear, or it would be DMed twice.
+            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestsCompletedAsync(default!, default!, default);
+            mockNotificationSink.Received(1).NotifyRequestsCompletedAsync(
+                Arg.Is<IReadOnlyCollection<DeploymentRequestApiModel>>(batch =>
+                    batch.Count == 1 && batch.Contains(requests[0])),
+                DeploymentRequestStatus.Cancelled.ToString(),
+                Arg.Any<DateTimeOffset>());
+        }
+
+        [TestMethod]
+        public async Task CancelStaleRequests_NotifiesCancelledForStaleRequestingButNotResumedRunning()
+        {
+            // Arrange: one Running request resumed as Pending (must NOT notify) and one stale
+            // Requesting request cancelled (must notify).
+            var resumedRunning = new List<DeploymentRequestApiModel>
+            {
+                new() { Id = 70, EnvironmentName = "EnvC", Status = DeploymentRequestStatus.Running.ToString(), IsProd = false, UserName = "testuser" }
+            };
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Running, false)
+                .Returns(resumedRunning);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    DeploymentRequestStatus.Running,
+                    DeploymentRequestStatus.Pending)
+                .Returns(1);
+
+            var staleRequesting = new List<DeploymentRequestApiModel>
+            {
+                new() { Id = 71, EnvironmentName = "EnvC", Status = DeploymentRequestStatus.Requesting.ToString(), IsProd = false, UserName = "testuser" }
+            };
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Requesting, false)
+                .Returns(staleRequesting);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    DeploymentRequestStatus.Requesting,
+                    DeploymentRequestStatus.Cancelled,
+                    Arg.Any<DateTimeOffset>())
+                .Returns(1);
+
+            // Act
+            sut.CancelStaleRequests(false);
+            await Task.WhenAll(publishTasks);
+
+            // Assert - exactly one batch: the cancelled stale request, not the resumed one
+            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestsCompletedAsync(default!, default!, default);
+            mockNotificationSink.Received(1).NotifyRequestsCompletedAsync(
+                Arg.Is<IReadOnlyCollection<DeploymentRequestApiModel>>(batch =>
+                    batch.Count == 1 && batch.Contains(staleRequesting[0])),
+                DeploymentRequestStatus.Cancelled.ToString(),
+                Arg.Any<DateTimeOffset>());
+        }
+
+        [TestMethod]
+        public async Task ExecuteRequests_WhenRequestProcessorResolutionFails_NotifiesErrored()
+        {
+            // Arrange: the request is picked up (UpdateNonProcessedRequest returns 1) but the
+            // service provider cannot resolve IPendingRequestProcessor, so execution errors out.
+            var requests = new List<DeploymentRequestApiModel>
+            {
+                new() { Id = 80, EnvironmentName = "EnvErr", Status = DeploymentRequestStatus.Pending.ToString(),
+                        IsProd = false, UserName = "testuser",
+                        RequestDetails = "<DeploymentRequestDetail xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"><Components /><ComponentsToSkip /><Properties /></DeploymentRequestDetail>" }
+            };
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(
+                    DeploymentRequestStatus.Pending,
+                    DeploymentRequestStatus.Running,
+                    DeploymentRequestStatus.Confirmed,
+                    DeploymentRequestStatus.Paused,
+                    false)
+                .Returns(requests);
+            mockDistributedLockService.IsEnabled.Returns(false);
+            mockRequestsPersistentSource
+                .UpdateNonProcessedRequest(
+                    Arg.Any<DeploymentRequestApiModel>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DateTimeOffset>())
+                .Returns(1);
+            mockServiceProvider.GetService(typeof(IPendingRequestProcessor)).Returns((object?)null);
+
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+
+            // Act
+            var tasks = sut.ExecuteRequests(false, cancellationSources, CancellationToken.None);
+            await Task.WhenAll(tasks);
+            await Task.WhenAll(publishTasks);
+
+            // Assert
+            mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
+                Arg.Is<DeploymentRequestApiModel>(r => r.Id == 80),
+                DeploymentRequestStatus.Errored.ToString(),
+                Arg.Any<DateTimeOffset>(),
+                Arg.Any<DateTimeOffset>());
+        }
+
+        [TestMethod]
+        public void CancelRequests_WhenSinkReturnsFaultedTask_DoesNotThrow()
+        {
+            // Arrange: the sink fails asynchronously; the fault must be observed by the
+            // fire-and-forget continuation, never surfaced to the state processor.
+            var requests = CreateCancelRequests(1);
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Cancelling, false)
+                .Returns(requests);
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    DeploymentRequestStatus.Cancelling,
+                    DeploymentRequestStatus.Cancelled,
+                    Arg.Any<DateTimeOffset>())
+                .Returns(1);
+            mockNotificationSink
+                .NotifyRequestCompletedAsync(default!, default!, default, default)
+                .ReturnsForAnyArgs(Task.FromException(new InvalidOperationException("async sink failure")));
+
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+
+            // Act + Assert (no exception)
+            sut.CancelRequests(false, cancellationSources, CancellationToken.None);
+
+            mockRequestsPersistentSource.Received(1)
+                .SwitchDeploymentResultsStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    Arg.Is<DeploymentResultStatus>(s => s.Value == "Pending"),
+                    Arg.Is<DeploymentResultStatus>(s => s.Value == "Cancelled"));
+        }
+
+        [TestMethod]
         public void CancelRequests_WhenSwitchReturnsPartial_StillSwitchesDeploymentResults()
         {
             // Arrange: we cancelled 1 of 2
@@ -456,7 +716,9 @@ namespace Dorc.Monitor.Tests
                 mockProcessesPersistentSource,
                 mockRequestsPersistentSource,
                 mockEventPublisher,
-                mockDistributedLockService);
+                mockDistributedLockService,
+                mockNotificationSink,
+                mockLoggerFactory);
 
             mockDistributedLockService
                 .TryAcquireLockAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -595,14 +857,24 @@ namespace Dorc.Monitor.Tests
         // =====================================================================
 
         [TestMethod]
-        public async Task CancelStaleRequests_WhenHAEnabled_ResumesRunningRequestsAsPending()
+        public async Task CancelStaleRequests_WhenHAEnabled_SkipsGlobalRunningReset_AndOnlyResetsWhenLockAcquired()
         {
-            // Arrange - HA is enabled; Running → Pending resume is independent of the lock service (S-004 R4)
+            // Arrange - when HA is enabled, another peer Monitor node may actively own the environment lock
+            // and be executing the Running request, so CancelStaleRequests must NOT reset Running->Pending
+            // when the environment lock cannot be acquired, and MUST reset when the lock is acquired.
             mockDistributedLockService.IsEnabled.Returns(true);
+            var orphanLock = Substitute.For<IDistributedLock>();
+            mockDistributedLockService
+                .TryAcquireLockAsync("env:EnvLockedByPeer", Arg.Any<int>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<IDistributedLock?>(null));
+            mockDistributedLockService
+                .TryAcquireLockAsync("env:EnvOrphaned", Arg.Any<int>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<IDistributedLock?>(orphanLock));
 
             var staleRunning = new List<DeploymentRequestApiModel>
             {
-                new() { Id = 45, EnvironmentName = "EnvHA", Status = DeploymentRequestStatus.Running.ToString(), IsProd = false, UserName = "testuser" }
+                new() { Id = 45, EnvironmentName = "EnvLockedByPeer", Status = DeploymentRequestStatus.Running.ToString(), IsProd = false, UserName = "testuser" },
+                new() { Id = 46, EnvironmentName = "EnvOrphaned", Status = DeploymentRequestStatus.Running.ToString(), IsProd = false, UserName = "testuser" }
             };
             mockRequestsPersistentSource
                 .GetRequestsWithStatus(DeploymentRequestStatus.Running, false)
@@ -612,7 +884,7 @@ namespace Dorc.Monitor.Tests
                 .Returns(Enumerable.Empty<DeploymentRequestApiModel>());
             mockRequestsPersistentSource
                 .SwitchDeploymentRequestStatuses(
-                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    Arg.Is<IList<DeploymentRequestApiModel>>(l => l.Count == 1 && l[0].Id == 46),
                     DeploymentRequestStatus.Running,
                     DeploymentRequestStatus.Pending)
                 .Returns(1);
@@ -621,17 +893,20 @@ namespace Dorc.Monitor.Tests
             sut.CancelStaleRequests(false);
             await Task.WhenAll(publishTasks);
 
-            // Assert - Running resumed as Pending; lock service not involved in startup recovery
-            mockRequestsPersistentSource.Received(1)
+            // Assert - EnvLockedByPeer (45) is NOT reset; EnvOrphaned (46) IS reset under lock
+            mockRequestsPersistentSource.DidNotReceive()
                 .SwitchDeploymentRequestStatuses(
-                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    Arg.Is<IList<DeploymentRequestApiModel>>(l => l.Any(r => r.Id == 45)),
                     DeploymentRequestStatus.Running,
                     DeploymentRequestStatus.Pending);
-            mockDistributedLockService.DidNotReceive()
-                .TryAcquireLockAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
+            mockRequestsPersistentSource.Received(1)
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Is<IList<DeploymentRequestApiModel>>(l => l.Count == 1 && l[0].Id == 46),
+                    DeploymentRequestStatus.Running,
+                    DeploymentRequestStatus.Pending);
             mockEventPublisher.Received(1)
                 .PublishRequestStatusChangedAsync(Arg.Is<DeploymentRequestEventData>(e =>
-                    e.RequestId == 45 && e.Status == DeploymentRequestStatus.Pending.ToString()));
+                    e.RequestId == 46 && e.Status == DeploymentRequestStatus.Pending.ToString()));
         }
 
         [TestMethod]
@@ -1259,7 +1534,7 @@ namespace Dorc.Monitor.Tests
             CancellationToken capturedToken = default;
             var mockPendingProcessor = Substitute.For<IPendingRequestProcessor>();
             mockPendingProcessor
-                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>()))
+                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
                 .Do(ci => capturedToken = ci.Arg<CancellationToken>());
             mockServiceProvider.GetService(typeof(IPendingRequestProcessor)).Returns(mockPendingProcessor);
 
@@ -1299,7 +1574,7 @@ namespace Dorc.Monitor.Tests
             CancellationToken capturedToken = default;
             var mockPendingProcessor = Substitute.For<IPendingRequestProcessor>();
             mockPendingProcessor
-                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>()))
+                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
                 .Do(ci => capturedToken = ci.Arg<CancellationToken>());
             mockServiceProvider.GetService(typeof(IPendingRequestProcessor)).Returns(mockPendingProcessor);
 
@@ -1341,7 +1616,7 @@ namespace Dorc.Monitor.Tests
 
             var mockPendingProcessor = Substitute.For<IPendingRequestProcessor>();
             mockPendingProcessor
-                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>()))
+                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
                 .Do(ci =>
                 {
                     capturedToken = ci.Arg<CancellationToken>();
@@ -1399,7 +1674,7 @@ namespace Dorc.Monitor.Tests
 
             // Assert - the guard prevented Execute from being called
             mockPendingProcessor.DidNotReceive()
-                .Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>());
+                .Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>());
         }
 
         // =====================================================================
@@ -1626,6 +1901,233 @@ namespace Dorc.Monitor.Tests
             await mockDistributedLockService.Received(1)
                 .TryAcquireLockAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
             await mockLock.Received(1).DisposeAsync();
+        }
+
+        [TestMethod]
+        public void RestartRequests_TerminatesRunnerProcessesBeforeClearingDeploymentResults()
+        {
+            var requests = CreateRequests(1);
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.Restarting, false)
+                .Returns(requests);
+
+            var callOrder = new List<string>();
+            mockRequestsPersistentSource
+                .SwitchDeploymentRequestStatuses(
+                    Arg.Any<IList<DeploymentRequestApiModel>>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DeploymentRequestStatus>())
+                .Returns(_ =>
+                {
+                    callOrder.Add("SwitchStatus");
+                    return 1;
+                });
+            mockProcessesPersistentSource
+                .GetAssociatedRunnerProcessIds(1)
+                .Returns(_ =>
+                {
+                    callOrder.Add("TerminateRunnerProcesses");
+                    return Enumerable.Empty<int>();
+                });
+            mockRequestsPersistentSource
+                .When(x => x.ClearAllDeploymentResults(Arg.Any<IList<int>>()))
+                .Do(_ => callOrder.Add("ClearResults"));
+
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+            using var cts = new CancellationTokenSource();
+            cancellationSources[1] = cts;
+
+            sut.RestartRequests(false, cancellationSources, CancellationToken.None);
+
+            CollectionAssert.AreEqual(
+                new[] { "SwitchStatus", "TerminateRunnerProcesses", "ClearResults" },
+                callOrder);
+            Assert.IsTrue(cts.IsCancellationRequested);
+        }
+
+        [TestMethod]
+        public async Task ExecuteRequests_WhenEnvironmentHasWaitingConfirmationRequest_SkipsEnvironment()
+        {
+            var pendingRequests = new List<DeploymentRequestApiModel>
+            {
+                new()
+                {
+                    Id = 601,
+                    EnvironmentName = "EnvWaitingConfirm",
+                    Status = DeploymentRequestStatus.Pending.ToString(),
+                    IsProd = false,
+                    UserName = "testuser",
+                    RequestDetails = "<DeploymentRequestDetail xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"><Components /><ComponentsToSkip /><Properties /></DeploymentRequestDetail>"
+                }
+            };
+            var waitingConfirmRequests = new List<DeploymentRequestApiModel>
+            {
+                new()
+                {
+                    Id = 600,
+                    EnvironmentName = "EnvWaitingConfirm",
+                    Status = DeploymentRequestStatus.WaitingConfirmation.ToString(),
+                    IsProd = false,
+                    UserName = "testuser",
+                    RequestDetails = "<DeploymentRequestDetail xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\"><Components /><ComponentsToSkip /><Properties /></DeploymentRequestDetail>"
+                }
+            };
+
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(
+                    DeploymentRequestStatus.Pending,
+                    DeploymentRequestStatus.Running,
+                    DeploymentRequestStatus.Confirmed,
+                    DeploymentRequestStatus.Paused,
+                    false)
+                .Returns(pendingRequests);
+            mockRequestsPersistentSource
+                .GetRequestsWithStatus(DeploymentRequestStatus.WaitingConfirmation, false)
+                .Returns(waitingConfirmRequests);
+
+            mockDistributedLockService.IsEnabled.Returns(false);
+            var cancellationSources = new ConcurrentDictionary<int, CancellationTokenSource>();
+
+            var tasks = sut.ExecuteRequests(false, cancellationSources, CancellationToken.None);
+            await Task.WhenAll(tasks);
+
+            mockRequestsPersistentSource.DidNotReceive()
+                .UpdateNonProcessedRequest(
+                    Arg.Any<DeploymentRequestApiModel>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DateTimeOffset>());
+        }
+
+        [TestMethod]
+        public void PowerShellScriptRunner_AndCustomHost_EnforceNonZeroExitCodeAndStopSubsequentScripts()
+        {
+            var host = new Dorc.PowerShell.CustomHost();
+            Assert.AreEqual("CustomHost", host.Name);
+            Assert.IsNotNull(host.Version);
+            Assert.AreNotEqual(Guid.Empty, host.InstanceId);
+            Assert.IsNull(host.UI);
+            Assert.IsNotNull(host.CurrentCulture);
+            Assert.IsNotNull(host.CurrentUICulture);
+            Assert.IsFalse(host.ShouldExit);
+            Assert.AreEqual(0, host.ExitCode);
+            Assert.Throws<NotSupportedException>(() => host.EnterNestedPrompt());
+            Assert.Throws<NotSupportedException>(() => host.ExitNestedPrompt());
+            host.NotifyBeginApplication();
+            host.NotifyEndApplication();
+            host.SetShouldExit(42);
+            Assert.IsTrue(host.ShouldExit);
+            Assert.AreEqual(42, host.ExitCode);
+
+            var tempDir = Path.Join(Path.GetTempPath(), $"dorc-ps-exit-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var exitZeroScript = Path.Join(tempDir, "exit0.ps1");
+                var exitOneScript = Path.Join(tempDir, "exit1.ps1");
+                var nonTerminatingErrorScript = Path.Join(tempDir, "write-error.ps1");
+                var secondScriptMarker = Path.Join(tempDir, "second-ran.txt");
+                var secondScript = Path.Join(tempDir, "second.ps1");
+
+                File.WriteAllText(exitZeroScript, "Write-Information 'ok'; exit 0");
+                File.WriteAllText(exitOneScript, "Write-Information 'failing'; exit 7");
+                File.WriteAllText(nonTerminatingErrorScript, "Write-Error 'NonTerminatingSecretLeak MySecret123'");
+                File.WriteAllText(secondScript, $"Set-Content -Path '{secondScriptMarker}' -Value 'ran'");
+
+                var runnerLogger = Substitute.For<Dorc.Runner.Logger.IRunnerLogger>();
+                var fileLogger = Substitute.For<Microsoft.Extensions.Logging.ILogger>();
+                runnerLogger.FileLogger.Returns(fileLogger);
+
+                void WriteAllocatedEvidence(int ordinal, string sourcePath)
+                {
+                    var evidencePath = Path.Join(tempDir, $"{ordinal}.json");
+                    File.WriteAllText(evidencePath, System.Text.Json.JsonSerializer.Serialize(new PowerShellEvidence
+                    {
+                        SchemaVersion = 1,
+                        RequestId = 101,
+                        ResultId = 1,
+                        ScriptOrdinal = ordinal,
+                        DefinitionRevision = "rev1",
+                        Phase = "Allocated",
+                        SourcePath = sourcePath
+                    }));
+                }
+
+                var evidenceContract = new ScriptGroup
+                {
+                    ID = Guid.NewGuid(),
+                    DefinitionRequestId = 101,
+                    DeployResultId = 1,
+                    DefinitionRevision = "rev1",
+                    PowerShellEvidenceDirectory = tempDir,
+                    PowerShellVersionNumber = "7",
+                    EvidenceOrdinalOffset = 0
+                };
+
+                var psRunner = new Dorc.PowerShell.PowerShellScriptRunner(runnerLogger, evidenceContract);
+
+                var props = new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>
+                {
+                    ["EnvVar1"] = new Dorc.ApiModel.MonitorRunnerApi.VariableValue { Value = "Val1", Type = typeof(string) }
+                };
+                var commonProps = new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>
+                {
+                    ["DORC_NonProdDeployPassword"] = new Dorc.ApiModel.MonitorRunnerApi.VariableValue { Value = "MySecret123", Type = typeof(string) }
+                };
+
+                // 1. exit 0 returns 0
+                WriteAllocatedEvidence(0, exitZeroScript);
+                var exitZeroCode = psRunner.Run(tempDir, exitZeroScript, props, commonProps);
+                Assert.AreEqual(0, exitZeroCode);
+
+                // 2. Non-terminating Write-Error logs redacted error message via logger.Error
+                WriteAllocatedEvidence(1, nonTerminatingErrorScript);
+                var nonTermCode = psRunner.Run(tempDir, nonTerminatingErrorScript, props, commonProps);
+                Assert.AreEqual(0, nonTermCode);
+                runnerLogger.Received().Error(Arg.Is<string>(msg =>
+                    msg.Contains("[REDACTED]") && !msg.Contains("MySecret123")));
+
+                // 3. exit 7 returns -1 and logs non-zero exit code 7
+                WriteAllocatedEvidence(2, exitOneScript);
+                var exitSevenCode = psRunner.Run(tempDir, exitOneScript, props, commonProps);
+                Assert.AreEqual(-1, exitSevenCode);
+                runnerLogger.Received().Error(Arg.Is<string>(msg =>
+                    msg.Contains("non-zero exit code: 7")));
+
+                // 4. ScriptGroupProcessor stops executing subsequent scripts in the group when an earlier script fails
+                WriteAllocatedEvidence(0, exitOneScript);
+                WriteAllocatedEvidence(1, secondScript);
+                var reader = Substitute.For<Dorc.Runner.Pipes.IScriptGroupPipeClient>();
+                reader.GetScriptGroupProperties(Arg.Any<string>()).Returns(new ScriptGroup
+                {
+                    ID = Guid.NewGuid(),
+                    DefinitionRequestId = 101,
+                    DeployResultId = 1,
+                    DefinitionRevision = "rev1",
+                    PowerShellEvidenceDirectory = tempDir,
+                    PowerShellVersionNumber = "7",
+                    EvidenceOrdinalOffset = 0,
+                    ScriptsLocation = tempDir,
+                    CommonProperties = commonProps,
+                    ScriptProperties = new List<ScriptProperties>
+                    {
+                        new ScriptProperties { ScriptPath = exitOneScript, Properties = props },
+                        new ScriptProperties { ScriptPath = secondScript, Properties = props }
+                    }
+                });
+
+                var processor = new Dorc.Runner.ScriptGroupProcessor(runnerLogger, reader);
+                var groupExitCode = processor.Process("pipe-test", 101);
+                Assert.AreEqual(-1, groupExitCode);
+                Assert.IsFalse(File.Exists(secondScriptMarker),
+                    "Subsequent script in ScriptGroup must NOT execute after an earlier script fails with non-zero exit code.");
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
         }
     }
 }

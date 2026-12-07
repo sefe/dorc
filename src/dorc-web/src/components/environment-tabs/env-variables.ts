@@ -38,12 +38,15 @@ import {
 } from '../../apis/dorc-api';
 import { PageEnvBase } from './page-env-base';
 import { ResponsiveMixin } from '../../helpers/responsive-mixin';
+import { retrieveErrorMessage } from '../../helpers/errorMessage-retriever';
 import { ErrorNotification } from '../notifications/error-notification';
 import { Notification } from '@vaadin/notification';
+import { confirmPrompt } from '../confirm-prompt';
 import '@vaadin/grid/vaadin-grid-sorter';
 import '@vaadin/combo-box';
 import '@vaadin/text-field';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { firstValueFrom, Observable } from 'rxjs';
 
 const variableValue = 'PropertyValue';
 const variableName = 'Property';
@@ -51,6 +54,13 @@ const variableScope = 'PropertyValueScope';
 const variableIsShowDefaultProps = 'ShowDefaults';
 
 let _environment: EnvironmentApiModel | undefined;
+
+type ImportedPropertyCsvRow = {
+  propertyName: string;
+  value: string;
+  isSecure: boolean;
+};
+
 @customElement('env-variables')
 export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
   private secureMessage =
@@ -61,6 +71,10 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
   @property({ type: Boolean }) loadingScopeOptions = true;
 
   @property({ type: Boolean }) addingVariableValue = false;
+
+  @property({ type: Boolean }) importingProperties = false;
+
+  @property({ type: Boolean }) exportingNonSecureProperties = false;
 
   @property({ type: Array }) properties: PropertyApiModel[] | undefined;
 
@@ -130,6 +144,19 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         max-width: none;
         margin-left: var(--lumo-space-xs);
       }
+
+      .env-variable-import-actions {
+        margin-top: var(--lumo-space-s);
+        margin-left: var(--lumo-space-xs);
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-xs);
+      }
+
+      .env-variable-add-actions {
+        padding-top: 16px;
+      }
+
       @keyframes spin {
         100% {
           transform: rotate(360deg);
@@ -139,6 +166,10 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         .env-variable-selector-combo {
           width: 100%;
           min-width: 0;
+          margin-left: 0;
+        }
+
+        .env-variable-import-actions {
           margin-left: 0;
         }
 
@@ -275,13 +306,13 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                       <tr>
                         <td style="vertical-align: center; min-width: 20px">
                           ${
-                          this.loadingProperties
-                            ? html`<div
-                                style="vertical-align: center"
-                                class="small-loader"
-                              ></div> `
-                            : html``
-                        }
+                            this.loadingProperties
+                              ? html`<div
+                                  style="vertical-align: center"
+                                  class="small-loader"
+                                ></div> `
+                              : html``
+                          }
                         </td>
                         <td style="vertical-align: top;">
                           <vaadin-combo-box
@@ -297,18 +328,48 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                           ></vaadin-combo-box>
                         </td>
                       </tr>
+                      <tr>
+                        <td></td>
+                        <td style="padding-top: 8px;">
+                          <div class="env-variable-import-actions">
+                            <vaadin-button
+                              @click="${this.downloadNonSecureVariables}"
+                              ?disabled="${
+                                !this.environmentName ||
+                                this.exportingNonSecureProperties
+                              }"
+                              >Export Values</vaadin-button
+                            >
+                            <vaadin-button
+                              @click="${this.openImportPropertiesDialog}"
+                              ?disabled="${
+                                !this.environment?.UserEditable ||
+                                this.importingProperties
+                              }"
+                              >Import Values</vaadin-button
+                            >
+                            <input
+                              id="import-environment-properties-csv"
+                              type="file"
+                              accept=".csv,text/csv"
+                              style="display: none"
+                              @change="${this.importPropertiesCsvSelected}"
+                            />
+                          </div>
+                        </td>
+                      </tr>
                     </table>
                     <table style="flex: 1; min-width: 400px">
                       <tr>
                         <td style="vertical-align: center; min-width: 20px">
                           ${
-                          this.loadingScopeOptions
-                            ? html`<div
-                                style="vertical-align: center"
-                                class="small-loader"
-                              ></div> `
-                            : html``
-                        }
+                            this.loadingScopeOptions
+                              ? html`<div
+                                  style="vertical-align: center"
+                                  class="small-loader"
+                                ></div> `
+                              : html``
+                          }
                         </td>
                         <td style="vertical-align: top; width: 100%;">
                           <vaadin-combo-box
@@ -323,22 +384,26 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                             helper-text="Include a resolver eg. $AnotherVariable$ or specify value directly"
                           ></vaadin-combo-box>
                         </td>
-                        <td style="vertical-align: middle;">
-                          <vaadin-button
-                            @click="${this._addVariableValueClick}"
-                            ?disabled="${!this.environment?.UserEditable}"
-                            >Add Variable Value</vaadin-button
-                          >
+                        <td style="vertical-align: top;">
+                          <div class="env-variable-add-actions">
+                            <vaadin-button
+                              @click="${this._addVariableValueClick}"
+                              ?disabled="${!this.environment?.UserEditable}"
+                              >Add Variable Value</vaadin-button
+                            >
+                          </div>
                         </td>
                         <td style="vertical-align: middle; min-width: 20px">
                           ${
-                          this.addingVariableValue
-                            ? html`<div
-                                style="vertical-align: middle"
-                                class="small-loader"
-                              ></div> `
-                            : html``
-                        }
+                            this.addingVariableValue ||
+                            this.importingProperties ||
+                            this.exportingNonSecureProperties
+                              ? html`<div
+                                  style="vertical-align: middle"
+                                  class="small-loader"
+                                ></div> `
+                              : html``
+                          }
                         </td>
                       </tr>
                     </table>
@@ -346,13 +411,13 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                 </vaadin-details>
 
                 ${
-                !this.environment?.EnvironmentSecure
-                  ? html`<dismissible-item
-                      style="flex: 0 1 auto; width: 100%;"
-                      .message="${this.secureMessage}"
-                    ></dismissible-item>`
-                  : html``
-              }
+                  !this.environment?.EnvironmentSecure
+                    ? html`<dismissible-item
+                        style="flex: 0 1 auto; width: 100%;"
+                        .message="${this.secureMessage}"
+                      ></dismissible-item>`
+                    : html``
+                }
                 <vaadin-grid
                   id="grid"
                   column-reordering-allowed
@@ -395,8 +460,8 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
                     header="Variable Value"
                     ${columnHeaderRenderer(this.valueHeaderRenderer, [])}
                     ${columnBodyRenderer(this.variableValueControlsRenderer, [
-                    this._editingValueId
-                  ])}
+                      this._editingValueId
+                    ])}
                     resizable
                     flex-grow="1"
                     width="20rem"
@@ -428,6 +493,10 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       'variable-value-deleted',
       this.variableValueDeleted as EventListener
     );
+    this.addEventListener(
+      'variable-value-updated',
+      this.variableValueUpdated as EventListener
+    );
     this.addEventListener('editing-started', ((e: CustomEvent) => {
       this._editingValueId = e.detail.id;
     }) as EventListener);
@@ -442,6 +511,454 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     if (event.detail.value !== undefined) {
       this.debouncedInputHandler(event.detail.field, event.detail.value);
     }
+  }
+
+  async downloadNonSecureVariables() {
+    const environmentName = this.environmentName;
+
+    if (!environmentName) {
+      this.showImportError('Environment is not selected.');
+      return;
+    }
+
+    const confirmed = await confirmPrompt(
+      'Only non-secure values will be downloaded. Secure values are excluded.\n\nDo you want to continue?',
+      {
+        header: 'Download Values',
+        confirmText: 'Download',
+        confirmTheme: 'primary',
+        cancelTheme: 'primary'
+      }
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    this.exportingNonSecureProperties = true;
+    try {
+      const endpoint = `${dorcApiConfiguration.basePath}/PropertyValues/non-secure-export?environmentName=${encodeURIComponent(environmentName)}`;
+      const headers: Record<string, string> = {};
+      const accessToken = dorcApiConfiguration.accessToken?.('oauth2', [
+        'dorc-api-np.manage'
+      ]);
+      if (accessToken) {
+        headers.Authorization = accessToken;
+      }
+
+      const response = await fetch(endpoint, {
+        method: 'GET',
+        headers,
+        credentials: 'include'
+      });
+
+      if (!response.ok) {
+        throw new Error(
+          `Download failed: ${response.status} ${response.statusText}`
+        );
+      }
+
+      const blob = await response.blob();
+      const contentDisposition = response.headers.get('content-disposition');
+      const extractedFileName = contentDisposition
+        ?.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i)
+        ?.slice(1)
+        .find(Boolean);
+
+      if (!blob.size) {
+        Notification.show(
+          'No non-secure variables found for this environment.',
+          {
+            theme: 'contrast',
+            position: 'bottom-start',
+            duration: 5000
+          }
+        );
+        return;
+      }
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = decodeURIComponent(
+        extractedFileName ?? `${environmentName}-non-secure-variables.csv`
+      );
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      this.showSuccessMessage('Non-secure variables downloaded successfully.');
+    } catch (error) {
+      this.showImportError(this.getErrorMessage(error));
+    } finally {
+      this.exportingNonSecureProperties = false;
+    }
+  }
+
+  openImportPropertiesDialog() {
+    const fileInput = this.shadowRoot?.querySelector(
+      '#import-environment-properties-csv'
+    ) as HTMLInputElement | null;
+    fileInput?.click();
+  }
+
+  async importPropertiesCsvSelected(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    const environmentName = this.environmentName;
+
+    if (!file) {
+      return;
+    }
+
+    if (!environmentName) {
+      this.showImportError('Environment is not selected.');
+      input.value = '';
+      return;
+    }
+
+    try {
+      const content = await file.text();
+      const parsedRows = this.parseImportedCsvRows(content);
+
+      const confirmed = await confirmPrompt(
+        `You are about to update ${parsedRows.length} value(s) for ${environmentName} env, proceed?`,
+        {
+          header: 'Import Values',
+          confirmText: 'Proceed',
+          confirmTheme: 'primary',
+          cancelTheme: 'primary'
+        }
+      );
+
+      if (!confirmed) {
+        return;
+      }
+
+      await this.importPropertiesFromCsv(parsedRows);
+    } catch (error) {
+      this.showImportError(this.getErrorMessage(error));
+    } finally {
+      input.value = '';
+    }
+  }
+
+  private async importPropertiesFromCsv(rows: ImportedPropertyCsvRow[]) {
+    if (!this.environmentName) {
+      this.showImportError('Environment is not selected.');
+      return;
+    }
+
+    if (rows.length === 0) {
+      this.showImportError('CSV file does not contain any property rows.');
+      return;
+    }
+
+    this.importingProperties = true;
+
+    try {
+      const latestRowByProperty = new Map<string, ImportedPropertyCsvRow>();
+      rows.forEach(row =>
+        latestRowByProperty.set(row.propertyName.toLowerCase(), row)
+      );
+      const deduplicatedRows = Array.from(latestRowByProperty.values());
+
+      const secureByProperty = new Map<string, boolean>();
+      for (const row of deduplicatedRows) {
+        const key = row.propertyName.toLowerCase();
+        const existing = secureByProperty.get(key);
+        if (existing !== undefined && existing !== row.isSecure) {
+          this.showImportError(
+            `Property "${row.propertyName}" has conflicting values for Is Secure in the CSV file.`
+          );
+          return;
+        }
+        secureByProperty.set(key, row.isSecure);
+      }
+
+      const propertiesApi = new PropertiesApi(dorcApiConfiguration);
+      const propertyValuesApi = new PropertyValuesApi(dorcApiConfiguration);
+
+      const existingProperties: PropertyApiModel[] =
+        await this.resolveObservable(propertiesApi.propertiesGet());
+      const existingPropertyMap = new Map<string, PropertyApiModel>();
+      existingProperties.forEach((prop: PropertyApiModel) => {
+        if (prop.Name) {
+          existingPropertyMap.set(prop.Name.toLowerCase(), prop);
+        }
+      });
+
+      const propertiesToCreate: PropertyApiModel[] = Array.from(
+        secureByProperty.entries()
+      )
+        .filter(([key]) => !existingPropertyMap.has(key))
+        .map(([key, secure]) => {
+          const sourceRow = deduplicatedRows.find(
+            r => r.propertyName.toLowerCase() === key
+          );
+          return {
+            Name: sourceRow?.propertyName,
+            Secure: secure
+          };
+        });
+
+      const propertyResponses: Response[] = propertiesToCreate.length
+        ? await this.resolveObservable(
+            propertiesApi.propertiesPost({
+              propertyApiModel: propertiesToCreate
+            })
+          )
+        : [];
+
+      let existingValues: PropertyValueDto[] = [];
+      try {
+        existingValues = await this.resolveObservable(
+          propertyValuesApi.propertyValuesGet({
+            environmentName: this.environmentName
+          })
+        );
+      } catch (error: any) {
+        if (error?.status !== 404) {
+          throw error;
+        }
+      }
+
+      const existingValuePropertySet = new Set(
+        existingValues
+          .map(v => v.Property?.Name?.toLowerCase())
+          .filter((name): name is string => Boolean(name))
+      );
+
+      const effectiveSecureForProperty = (
+        propertyName: string,
+        csvSecure: boolean
+      ) => {
+        const existingProperty = existingPropertyMap.get(
+          propertyName.toLowerCase()
+        );
+        if (existingProperty?.Secure !== undefined) {
+          return existingProperty.Secure;
+        }
+
+        return csvSecure;
+      };
+
+      const toDto = (row: ImportedPropertyCsvRow): PropertyValueDto => ({
+        Property: {
+          Name: row.propertyName,
+          Secure: effectiveSecureForProperty(row.propertyName, row.isSecure)
+        },
+        Value: row.value,
+        PropertyValueFilter: this.environmentName
+      });
+
+      const createDtos = deduplicatedRows
+        .filter(
+          row => !existingValuePropertySet.has(row.propertyName.toLowerCase())
+        )
+        .map(toDto);
+
+      const updateDtos = deduplicatedRows
+        .filter(row =>
+          existingValuePropertySet.has(row.propertyName.toLowerCase())
+        )
+        .map(toDto);
+
+      const valueCreateResponses: Response[] = createDtos.length
+        ? await this.resolveObservable(
+            propertyValuesApi.propertyValuesPost({
+              propertyValueDto: createDtos
+            })
+          )
+        : [];
+
+      const valueUpdateResponses: Response[] = updateDtos.length
+        ? await this.resolveObservable(
+            propertyValuesApi.propertyValuesPut({
+              propertyValueDto: updateDtos
+            })
+          )
+        : [];
+
+      const allResponses = [
+        ...propertyResponses,
+        ...valueCreateResponses,
+        ...valueUpdateResponses
+      ];
+      const failedResponses = allResponses.filter(
+        response => response.Status?.toLowerCase() !== 'success'
+      );
+
+      if (failedResponses.length > 0) {
+        this.errorAlert(failedResponses);
+        Notification.show(
+          `CSV import completed with ${failedResponses.length} error(s).`,
+          {
+            theme: 'contrast',
+            position: 'bottom-start',
+            duration: 5000
+          }
+        );
+      } else {
+        this.showSuccessMessage(
+          `CSV import completed successfully. Imported ${deduplicatedRows.length} variable value(s).`
+        );
+      }
+
+      this.grid?.clearCache();
+      this.loading = true;
+      this.getAllVariableNames();
+    } finally {
+      this.importingProperties = false;
+    }
+  }
+
+  private parseImportedCsvRows(csvContent: string): ImportedPropertyCsvRow[] {
+    const rows = csvContent
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => line !== '');
+
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const parsedRows = rows.map(line => this.parseCsvLine(line));
+    let dataStartIndex = 0;
+    let propertyNameIndex = 0;
+    let valueIndex = 1;
+    let isSecureIndex = 2;
+
+    const normalizedHeaders = parsedRows[0].map(header =>
+      this.normalizeCsvHeader(header)
+    );
+
+    const hasHeader =
+      (normalizedHeaders.indexOf('propertyname') >= 0 ||
+        normalizedHeaders.indexOf('properyname') >= 0) &&
+      normalizedHeaders.indexOf('value') >= 0;
+
+    if (hasHeader) {
+      dataStartIndex = 1;
+      propertyNameIndex = normalizedHeaders.findIndex(
+        header => header === 'propertyname' || header === 'properyname'
+      );
+      valueIndex = normalizedHeaders.findIndex(header => header === 'value');
+      const secureHeaderIndex = normalizedHeaders.findIndex(
+        header => header === 'issecure' || header === 'issecured'
+      );
+      if (secureHeaderIndex === -1) {
+        throw new Error(
+          "CSV header must include 'Is Secure' (or 'IsSecured') column."
+        );
+      }
+      isSecureIndex = secureHeaderIndex;
+    }
+
+    if (propertyNameIndex === -1 || valueIndex === -1 || isSecureIndex === -1) {
+      throw new Error(
+        'CSV must provide PropertyName, Value and Is Secure columns.'
+      );
+    }
+
+    return parsedRows.slice(dataStartIndex).map((columns, index) => {
+      const rowNumber = index + dataStartIndex + 1;
+      const propertyName = (columns[propertyNameIndex] ?? '').trim();
+      const value = (columns[valueIndex] ?? '').trim();
+      const rawSecure = (columns[isSecureIndex] ?? '').trim();
+
+      if (!propertyName) {
+        throw new Error(`PropertyName cannot be blank (row ${rowNumber}).`);
+      }
+
+      if (!value) {
+        throw new Error(
+          `Property value cannot be blank for '${propertyName}' (row ${rowNumber}).`
+        );
+      }
+
+      return {
+        propertyName,
+        value,
+        isSecure: this.parseCsvSecureValue(rawSecure, rowNumber)
+      };
+    });
+  }
+
+  private parseCsvLine(line: string): string[] {
+    const columns: string[] = [];
+    let current = '';
+    let isInQuotes = false;
+
+    for (let i = 0; i < line.length; i += 1) {
+      const char = line[i];
+      const next = line[i + 1];
+
+      if (char === '"') {
+        if (isInQuotes && next === '"') {
+          current += '"';
+          i += 1;
+          continue;
+        }
+
+        isInQuotes = !isInQuotes;
+        continue;
+      }
+
+      if (char === ',' && !isInQuotes) {
+        columns.push(current);
+        current = '';
+        continue;
+      }
+
+      current += char;
+    }
+
+    columns.push(current);
+    return columns;
+  }
+
+  private parseCsvSecureValue(value: string, rowNumber: number): boolean {
+    const normalized = value.toLowerCase();
+    if (normalized === 'true' || normalized === '1') {
+      return true;
+    }
+
+    if (normalized === 'false' || normalized === '0') {
+      return false;
+    }
+
+    throw new Error(
+      `Invalid Is Secure value '${value}' on row ${rowNumber}. Use TRUE/FALSE or 1/0.`
+    );
+  }
+
+  private normalizeCsvHeader(header: string): string {
+    return header.toLowerCase().replace(/[^a-z]/g, '');
+  }
+
+  private async resolveObservable<T>(observable: Observable<T>): Promise<T> {
+    return firstValueFrom(observable);
+  }
+
+  private showImportError(message: string) {
+    const notification = new ErrorNotification();
+    notification.setAttribute('errorMessage', message);
+    this.shadowRoot?.appendChild(notification);
+    notification.open();
+  }
+
+  private getErrorMessage(error: unknown): string {
+    if (error instanceof Error) {
+      return error.message;
+    }
+
+    if (typeof error === 'string') {
+      return error;
+    }
+
+    return 'CSV import failed.';
   }
 
   private debouncedInputHandler = this.debounce(
@@ -490,6 +1007,13 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     }
   }
 
+  private variableValueUpdated() {
+    if (this.grid) {
+      this.grid.clearCache();
+      this.loading = true;
+    }
+  }
+
   private debounce(func: (...args: any[]) => void, wait: number) {
     let timeout: number | undefined;
     return function executedFunction(...args: any[]) {
@@ -509,7 +1033,10 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         this.properties = data.sort(this.sortProperties);
         this.loadingProperties = false;
       },
-      error: (err: any) => console.error(err),
+      error: (err: any) => {
+        this.loadingProperties = false;
+        this.errorAlert(err);
+      },
       complete: () => console.log('done loading properties')
     });
 
@@ -526,7 +1053,10 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
           });
           this.loadingScopeOptions = false;
         },
-        error: (err: any) => this.errorAlert(err),
+        error: (err: any) => {
+          this.loadingScopeOptions = false;
+          this.errorAlert(err);
+        },
         complete: () => console.log('done loading variable value scope options')
       });
   }
@@ -562,12 +1092,12 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     const textField = this.shadowRoot?.querySelector(
       '#newVariableValue'
     ) as unknown as TextField;
-    this.addingVariableValue = true;
     const api = new PropertyValuesApi(dorcApiConfiguration);
     const existingProperty = this.properties?.find(
       value => value.Name === this.propertyName
     );
     if (existingProperty) {
+      this.addingVariableValue = true;
       const propertyValueDto: PropertyValueDto = {
         Property: existingProperty,
         Value: textField.value,
@@ -581,6 +1111,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
               value.forEach((response: Response) => {
                 console.log(response.Status);
               });
+              if (textField) textField.value = '';
               this.grid?.clearCache();
               this.getAllVariableNames();
               this.addingVariableValue = false;
@@ -626,18 +1157,29 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
     return msg;
   }
 
-  errorAlert(errs: Response[]) {
+  errorAlert(errs: Response[] | any) {
     console.error(errs);
 
-    errs.forEach(element => {
-      const msg = this.processError(element);
-      if (msg !== '') {
-        const notification = new ErrorNotification();
-        notification.setAttribute('errorMessage', msg);
-        this.shadowRoot?.appendChild(notification);
-        notification.open();
-      }
-    });
+    if (Array.isArray(errs)) {
+      errs.forEach(element => {
+        const msg = this.processError(element);
+        if (msg !== '') {
+          const notification = new ErrorNotification();
+          notification.setAttribute('errorMessage', msg);
+          this.shadowRoot?.appendChild(notification);
+          notification.open();
+        }
+      });
+      return;
+    }
+
+    const msg = retrieveErrorMessage(errs, 'An unexpected error occurred.');
+    if (msg !== '') {
+      const notification = new ErrorNotification();
+      notification.setAttribute('errorMessage', msg);
+      this.shadowRoot?.appendChild(notification);
+      notification.open();
+    }
   }
 
   variableValueControlsRenderer = (item: FlatPropertyValueApiModel) => {
@@ -650,7 +1192,8 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       Property: {
         Id: item.PropertyId,
         Name: item.Property,
-        Secure: item.Secure
+        Secure: item.Secure,
+        IsArray: item.IsArray
       }
     };
 
@@ -691,19 +1234,19 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         style="width: 100px"
         theme="small"
         @input="${(e: InputEvent) => {
-            const textField = e.target as TextField;
+          const textField = e.target as TextField;
 
-            this.dispatchEvent(
-              new CustomEvent('searching-env-variables-started', {
-                detail: {
-                  field: variableName,
-                  value: textField?.value
-                },
-                bubbles: true,
-                composed: true
-              })
-            );
-          }}"
+          this.dispatchEvent(
+            new CustomEvent('searching-env-variables-started', {
+              detail: {
+                field: variableName,
+                value: textField?.value
+              },
+              bubbles: true,
+              composed: true
+            })
+          );
+        }}"
       ></vaadin-text-field>
     `;
   }
@@ -717,19 +1260,19 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         style="width: 100px"
         theme="small"
         @input="${(e: InputEvent) => {
-            const textField = e.target as TextField;
+          const textField = e.target as TextField;
 
-            this.dispatchEvent(
-              new CustomEvent('searching-env-variables-started', {
-                detail: {
-                  field: variableValue,
-                  value: textField?.value
-                },
-                bubbles: true,
-                composed: true
-              })
-            );
-          }}"
+          this.dispatchEvent(
+            new CustomEvent('searching-env-variables-started', {
+              detail: {
+                field: variableValue,
+                value: textField?.value
+              },
+              bubbles: true,
+              composed: true
+            })
+          );
+        }}"
       ></vaadin-text-field>
     `;
   }
@@ -772,19 +1315,19 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
               style="width: 100px"
               theme="small"
               @input="${(e: InputEvent) => {
-                  const textField = e.target as TextField;
+                const textField = e.target as TextField;
 
-                  this.dispatchEvent(
-                    new CustomEvent('searching-env-variables-started', {
-                      detail: {
-                        field: variableScope,
-                        value: textField?.value
-                      },
-                      bubbles: true,
-                      composed: true
-                    })
-                  );
-                }}"
+                this.dispatchEvent(
+                  new CustomEvent('searching-env-variables-started', {
+                    detail: {
+                      field: variableScope,
+                      value: textField?.value
+                    },
+                    bubbles: true,
+                    composed: true
+                  })
+                );
+              }}"
             ></vaadin-text-field>
           </td>
           <td>
@@ -793,17 +1336,17 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
               theme="small"
               ?checked="${!_environment?.EnvironmentSecure}"
               @change="${(e: any) => {
-                  this.dispatchEvent(
-                    new CustomEvent('searching-env-variables-started', {
-                      detail: {
-                        field: variableIsShowDefaultProps,
-                        value: e.target.checked
-                      },
-                      bubbles: true,
-                      composed: true
-                    })
-                  );
-                }}"
+                this.dispatchEvent(
+                  new CustomEvent('searching-env-variables-started', {
+                    detail: {
+                      field: variableIsShowDefaultProps,
+                      value: e.target.checked
+                    },
+                    bubbles: true,
+                    composed: true
+                  })
+                );
+              }}"
             >
               <label slot="label" title="Show default property values also"
                 >Show Defaults</label

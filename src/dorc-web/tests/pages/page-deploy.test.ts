@@ -61,4 +61,92 @@ describe('PageDeploy responsive layout', () => {
     const deployEnv = el.shadowRoot!.querySelector('deploy-env');
     expect(deployEnv).to.not.be.null;
   });
+
+  it('keeps the deploy mascot visible and centered in the right pane after selecting a project and environment', async () => {
+    const el = await fixture<PageDeploy>(html` <page-deploy></page-deploy> `);
+    el.selectedEnvironmentName = 'Endur DV 10';
+    await el.updateComplete;
+
+    const pane = el.shadowRoot!.querySelector(
+      '.deploy-mascot-pane'
+    ) as HTMLElement | null;
+    const img = el.shadowRoot!.querySelector(
+      '.deploy-mascot-pane img.cover'
+    ) as HTMLImageElement | null;
+    expect(pane).to.not.be.null;
+    expect(img).to.not.be.null;
+    expect(img!.hidden).to.be.false;
+    expect(img!.getAttribute('src')).to.match(/^\/modern-dorc-deploy/);
+    expect(getComputedStyle(pane!).justifyContent).to.equal('center');
+    expect(getComputedStyle(pane!).alignItems).to.equal('center');
+  });
+
+  it('keeps the mascot theme switcher hidden by default and reveals it for Admin users via the Ctrl+Shift+M Easter egg', async () => {
+    const el = await fixture<PageDeploy>(html` <page-deploy></page-deploy> `);
+    el.isAdmin = false;
+    await el.updateComplete;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'M',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.mascot-theme-switcher')).to.be.null;
+
+    el.isAdmin = true;
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('.mascot-theme-switcher'),
+      'Switcher should stay hidden for Admins until the Easter egg is triggered'
+    ).to.be.null;
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'M',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true
+      })
+    );
+    await el.updateComplete;
+
+    const switcher = el.shadowRoot!.querySelector('.mascot-theme-switcher');
+    expect(switcher).to.not.be.null;
+
+    const buttons = Array.from(
+      switcher!.querySelectorAll<HTMLButtonElement>('.mascot-theme-btn')
+    );
+    const halloweenBtn = buttons.find(
+      b => b.textContent?.trim() === 'Halloween'
+    );
+    expect(halloweenBtn).to.not.be.undefined;
+    halloweenBtn!.click();
+    await el.updateComplete;
+
+    const img = el.shadowRoot!.querySelector(
+      '.deploy-mascot-pane img.cover'
+    ) as HTMLImageElement;
+    expect(img.getAttribute('src')).to.equal(
+      '/modern-dorc-deploy-halloween.webp'
+    );
+
+    const autoBtn = buttons.find(b => b.textContent?.trim() === 'Auto');
+    autoBtn!.click();
+    await el.updateComplete;
+
+    // Pressing Ctrl+Shift+M again hides the switcher
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'm',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true
+      })
+    );
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('.mascot-theme-switcher')).to.be.null;
+  });
 });

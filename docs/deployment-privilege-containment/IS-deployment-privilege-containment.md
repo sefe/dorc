@@ -28,17 +28,17 @@ Four rules determine the order below. They are stated up front because several a
 | ID | Title | Addresses | Depends On |
 |----|-------|-----------|------------|
 | ⚙ S-000 | Interim exposure containment via `IsForProd` | SD-0, W-4 | **APPLIED in production 2026-08-10** (Ids 9, 13, 16). Verification outstanding; ST not yet changed. |
-| S-001 | Implement the Terraform approval predicates | SD-10, W-10, SC-05a | — |
-| S-002 | Authorize the daemon status endpoint | W-15, SC-05a | — |
-| S-003 | Enforce the API scope policy in combined auth mode | W-17 | — |
-| S-004 | Contain expression evaluation by provenance | SD-1a, W-1, SC-01, SC-02 | — |
-| S-005 | Confine the build drop location | W-14, SC-05 | — |
-| S-006 | Remove resolved property values from runner logging | SD-6, W-7, SC-06 | — |
-| S-007 | Expire execution artefacts | SD-7, W-8, W-12, SC-08, SC-08a | — |
-| S-008 | Replace the null process security descriptor | SD-2, W-2, SC-04 | — |
-| S-009 | Authenticate the script-group transport | SD-2, W-3, SC-04 | — |
-| S-010 | Validate script paths at the write path | SD-5, W-5 | — |
-| S-011 | Validate source URLs at the write path | SD-9, W-11, W-16 | — |
+| S-001 | Implement the Terraform approval predicates | SD-10, W-10, SC-05a | **DONE** |
+| S-002 | Authorize the daemon status endpoint | W-15, SC-05a | **DECLINED** — daemon status reads remain available to authenticated users |
+| S-003 | Enforce the API scope policy in combined auth mode | W-17 | **DONE** |
+| S-004 | Contain expression evaluation by provenance | SD-1a, W-1, SC-01, SC-02 | **DONE** |
+| S-005 | Confine the build drop location | W-14, SC-05 | **DONE** |
+| S-006 | Remove resolved property values from runner logging | SD-6, W-7, SC-06 | **DONE** |
+| S-007 | Expire execution artefacts | SD-7, W-8, W-12, SC-08, SC-08a | **DONE** (W-8a disclosure closed; its retention deferred to S-021) |
+| S-008 | Replace the null process security descriptor | SD-2, W-2, SC-04 | **DONE** — see the W-2 correction |
+| S-009 | Authenticate the script-group transport | SD-2, W-3, SC-04 | **DONE** — must ship in lockstep, see the step |
+| S-010 | Validate script paths at the write path | SD-5, W-5 | **DONE** (W-5a recorded, deferred to S-011) |
+| S-011 | Validate source URLs at the write path | SD-9, W-11, W-16, W-5a | **DONE** — unenforced until configured, see the step |
 | S-012 | Bind source credentials to validated hosts | SD-9, W-11, W-16, SC-05b | S-011 |
 | ⚙ S-013 | Migrate the three `DORC_NonProdDeployPassword` consumers | SD-3a precondition | **U-12 CLOSED** |
 | S-014 | Denylist the operator-only secret keys | SD-3a, W-4, SC-03 | S-006, S-013 |
@@ -53,7 +53,7 @@ Four rules determine the order below. They are stated up front because several a
 | S-022 | Record attribution reached and not reached | SD-8, W-9 | S-021 |
 | S-023 | Replace the expression compiler with a fixed grammar | SD-1b, W-1 | S-004 |
 
-**Independently shippable today, in any order:** S-001, S-002, S-003, S-004, S-005, S-006, S-007, S-008, S-009, S-010, S-011. Eleven steps, covering every rank-1 and rank-2 weakness and the write-path half of every rank-3 weakness. Nothing in that set waits on an unknown.
+**Independently shippable today, in any order:** S-001, S-003, S-004, S-005, S-006, S-007, S-008, S-009, S-010, S-011. Ten steps, covering every accepted rank-1 and rank-2 remediation and the write-path half of every rank-3 weakness. Nothing in that set waits on an unknown.
 
 ---
 
@@ -93,19 +93,19 @@ Two policy decisions must be made explicitly rather than defaulted:
 
 ### S-002 — Authorize the daemon status endpoint
 
-**What changes.** The daemon status retrieval endpoint gains an authorization check against the environment identified in the request, matching the pattern used elsewhere for environment-scoped reads.
+**Decision.** Declined after review. Daemon status retrieval remains available to any authenticated user and does not require environment write permission.
 
-**Why it changes.** W-15, rank 1. The endpoint takes an environment identifier and drives a production-credential logon inside the API process, with no check beyond requiring authentication. This step closes the *reachability*; S-021 addresses the underlying fact that the API process resolves deployment credentials at all.
+**Residual risk.** W-15 remains open: the endpoint takes an environment identifier and drives a production-credential logon inside the API process. S-021 remains the planned remediation for removing that credential resolution from the API process without restricting status reads.
 
-**Dependencies.** None.
-
-**Verification intent.** A user without rights on the identified environment is refused before any credential resolution occurs — verified by asserting the probe is not invoked, not merely that the response is a failure. Users with rights are unaffected.
+**Verification intent.** Authenticated users retain the existing read behaviour. S-021 must preserve that behaviour while removing the privileged credential use.
 
 ### S-003 — Enforce the API scope policy in combined auth mode
 
 **What changes.** The composition root's conditional that applies the global scope authorization policy is corrected so that it also applies in the combined OAuth-plus-Windows authentication mode, not only in the OAuth-only mode. The current test is an exact string comparison that the combined mode's distinct value does not satisfy.
 
 **Why it changes.** W-17. In combined mode the scope requirement is silently never enforced. Audience validation and the authenticated-principal requirement still hold, so this is a narrowing of an existing gap rather than an open door — but a policy that is registered and not applied is worse than one that was never written, because it reads as protection.
+
+This is transitional hardening while combined authentication remains supported. It does not reverse the planned removal of Negotiate/Windows authentication from the primary API in the API-split plan's S-007; once that removal lands, only the OAuth policy path remains.
 
 **Dependencies.** None.
 
@@ -161,7 +161,13 @@ The bundle directory's privileged-identity set is corrected to grant the deploym
 
 **Dependencies.** None.
 
+**Deliberately excluded, found while implementing — reduced after review.** The *local* copies of the plan files under `%ProgramData%\dorc\terraform-plans` are a third artefact family. Two separate questions live in it: who can read the directory, and how long its contents survive. **The first is now closed here.** The directory is created and re-asserted under the same protected access control list as the Terraform working directory, admitting the Monitor, SYSTEM, Administrators and — because the Runner writes the plan as the deployment account, not as the Monitor — that deployment account at Modify. The principal comes from the same credential resolution point as the bundle's reader, so it moves with S-021 rather than needing it. Applying the restriction is fatal to the dispatch if it fails, because the alternative is staging a plan in a directory the whole host can read; failing to resolve the deployment account is not, for the same reason the bundle's reader grant is best-effort — it only ever widens access. **The second remains excluded**: deleting the local copies means relying on the blob upload having succeeded, and the local file is the only remaining copy if it did not — a correctness risk in the plan/apply handshake that this step has no business taking. **Recorded as W-8a**, now reduced to its retention half and still belonging with S-021, and noted here so that closing S-007 is not mistaken for closing the artefact question.
+
 **Verification intent.** After a successful deployment and after a failed one, no bundle and no Terraform working directory remains. A newly created working directory carries the restricted access control list rather than inherited permissions. The deployment identity can read the bundle it is meant to consume — this is the regression the current identity set would produce if corrected carelessly.
+
+**Which half ships where, corrected after implementation.** The bundle half reaches **Debug builds only**. The file transport is selected under `#if DEBUG` on both sides — the Monitor's registration and the `--useFile=true` argument it puts on the Runner's command line — so a Release build never writes a bundle. The Terraform working-directory half is unconditional and does reach production. This step therefore closes W-12 in production and W-8 in development, and the production exposure of the same payload remains **W-3**, closed by S-009. S-009 is consequently the higher-value step of the two and should not be sequenced behind anything.
+
+**Failure posture of the reader grant.** The per-file grant to the deployment account only ever widens access; the confinement is the directory access control list, applied before it. It is therefore best-effort: a failure to resolve the account — a directory-service blip, an unjoined host — is logged and the deployment proceeds. Throwing would convert a transient directory-service fault into a failed production deployment, which is worse than the exposure being guarded against, and cannot make the bundle over-readable in any case.
 
 ---
 
@@ -174,6 +180,13 @@ The bundle directory's privileged-identity set is corrected to grant the deploym
 **Why it changes.** W-2. Any local principal can currently open a runner process for full access — reading the decrypted property bag from its memory or injecting code to execute as the deployment account. This also bounds what S-009 can achieve: transport confidentiality is worth little when the consuming process object is world-writable.
 
 **Dependencies.** None. Derive the principal from the credential resolution point.
+
+**Corrected during implementation.** The NULL access list this step was written to replace never reached `CreateProcessAsUser`: the interop modified a managed copy of the descriptor while the pointer that was passed addressed a separate unmanaged buffer with no access list *present*, which makes Windows apply the token's default instead. See the correction under W-2. The step still lands, and matters more for it — the defect was one routine tidy-up away from becoming the exposure it was mistaken for. The hand-rolled descriptor interop is deleted rather than repaired, and the descriptor is built in managed code from the logon token's own user, so it needs no directory lookup and cannot fail a deployment over a transient one.
+
+Two leaks are closed alongside it: the `LogonUser` token, which was never closed because only its duplicate was returned and disposed, and the unmanaged descriptor buffer, which was allocated per script group and never freed. Both accrued for the life of the service.
+
+The cleartext logon type is reassessed and retained. Deployment scripts reach target servers and script shares over the network as this account, which needs a logon that keeps the credential available for outbound authentication; the alternatives either drop it or require the interactive logon right on every Monitor host. The credential's residence in a non-zeroable managed string stays recorded against S-020.
+
 
 **Verification intent.** A local principal that is neither the Monitor service account nor system cannot open a runner process for write access. The runner still starts, runs and exits normally under the deployment identity. No handle is leaked across a deployment cycle.
 
@@ -189,6 +202,16 @@ If an unpredictable pipe name is adopted as defence in depth, it must be generat
 
 **Verification intent.** A process other than the Monitor cannot read a script group in transit. A runner refuses a script group offered by a process that is not the expected server. A squatter holding the pipe name before the Monitor creates it does not receive the bundle and does not cause the runner to execute attacker-supplied content. Normal deployments are unaffected on both transports.
 
+**Release constraint, established during implementation — this step must ship in lockstep.** The Runner cannot know which account the Monitor runs as, so it is told, on the command line: the Monitor emits `--serverSid=<its own SID>` and the Runner refuses any pipe not owned by it. Command-line arguments are parsed strictly, so **a Monitor carrying this change will fail every deployment against a Runner that predates it**, at argument parsing, before anything else. The Monitor and all three Runners are installed together, which is what makes this acceptable; an upgrade that replaces the Monitor while leaving a Runner path pointing at an older deployment will break. This is the concrete instance of the release-ordering risk S-018 owns.
+
+**Two decisions worth recording.**
+
+*An absent or malformed server identity is a refusal, not a pass.* A Runner that was never told whom to trust cannot authenticate anything, and defaulting to trust in exactly that case would leave the weakness open wherever the argument failed to arrive.
+
+*The pipe's owner is set explicitly rather than left to default.* The owner of a kernel object comes from the creating token's default owner, which for an account belonging to Administrators is `BUILTIN\Administrators` rather than the account itself. Left at the default, the check would either fail for a Monitor running as an administrator, or — if relaxed to accept the group — admit anyone who can become a local administrator as a legitimate server.
+
+**One trade accepted.** A squatter that claims the pipe name first now causes the Monitor's create to fail, and the deployment fails loudly rather than proceeding against an unknown counterparty. Any local user can therefore deny deployments on a Monitor host by squatting names. That is strictly better than the present behaviour, where the same act yields code execution as the deployment account, but it is a denial of service that did not previously exist and should be expected in operation.
+
 ---
 
 ## Phase E — Write-path validation
@@ -203,7 +226,13 @@ If an unpredictable pipe name is adopted as defence in depth, it must be generat
 
 **Verification intent.** A component update supplying a rooted path outside the script root is rejected with a clear message. A relative path within the root succeeds. Traversal sequences are rejected. Existing components are untouched — this step deliberately does not validate stored data.
 
+**Implemented as a rule over the stored value, not the joined result.** A path that is relative and free of traversal cannot resolve outside whatever root it is later joined to, so the check is exactly equivalent to canonicalising against the root and comparing — and needs no knowledge of the root. That matters: the write path lives in `Dorc.PersistentData`, which has no reason to know where scripts live and no access to `Dorc.Core`'s existing path helper, since the dependency runs the other way. Both stored forms are covered, the plain path and the JSON document carrying one under `ScriptPath`; checking only the plain form would have left the JSON form as an open door to the identical escape.
+
+**Scoped to PowerShell components, and this is load-bearing rather than incidental.** A Terraform component's `ScriptPath` is not a script relative to the root: for the `SharedFolder` source type it *is* the location, and is legitimately an absolute UNC path. Applying a relativity rule to it would reject every Terraform component on that source type. Confining it needs a host allow-list rather than a relativity rule — a different control, recorded as **W-5a**.
+
 ### S-011 — Validate source URLs at the write path
+
+**Also picks up W-5a**, deferred out of S-010: a Terraform component's `ScriptPath` under the `SharedFolder` source type is an absolute UNC location rather than a path relative to the script root, and belongs against the same host allow-list as the two project URLs.
 
 **What changes.** Project validation is extended to check both the Terraform repository URL and the artefacts URL against a host allow-list. Neither is inspected today: project validation runs five checks, none of which examines a URL's host, and the artefacts URL is accepted on a bare scheme-prefix test.
 
@@ -212,6 +241,14 @@ If an unpredictable pipe name is adopted as defence in depth, it must be generat
 **Dependencies.** None.
 
 **Verification intent.** A project update naming a host outside the allow-list is rejected for either field. Allowed hosts succeed. The allow-list is configurable rather than compiled in, since it is deployment-specific.
+
+**Two lists, not one.** `AllowedArtefactHosts` and `AllowedTerraformSourceHosts`, because permission to drop build artefacts somewhere is not permission to clone and execute infrastructure code from it. The Terraform list also governs W-5a's component-level shared folder, which is the same kind of source reached by another route.
+
+**The control is inert until configured, and this is deliberate.** There is no safe built-in default for a host allow-list — every estate's hosts are its own — and an empty list cannot be distinguished from one an operator has not filled in yet. Enforcing against an unfilled list would reject every project and component edit in every deployment on the day this ships, which is precisely the flag day sequencing principle 3 exists to prevent. So an unconfigured list admits everything, and says so: `ISourceHostAllowList.IsUnconfigured` is reportable, and the write path logs a warning naming both settings each time it declines to check. Filling either list turns that list on; the other stays inert until filled.
+
+This makes S-011 a two-part delivery: the code ships here, and the estate's hosts are entered by an operator afterwards. Until they are, W-11, W-16 and W-5a remain open — the step should not be read as closing them on merge.
+
+**The host is parsed, never matched.** A substring test for `build.corp.example.com` is satisfied by `build.corp.example.com.attacker.net`, and by the same host placed in a path, a query, a fragment or userinfo. Only comparing the parsed authority avoids that. UNC paths are read directly rather than through `Uri`, which does not treat `\\host\share` as a URI on a non-Windows host — the check has to answer identically wherever it runs.
 
 ### S-012 — Bind source credentials to validated hosts
 
@@ -362,6 +399,8 @@ Binding granularity is by sensitivity tier rather than per environment: the esta
 **Why it changes.** W-6 and W-15. Execution identity is currently a boolean, and four sites across two processes duplicate the same resolution logic.
 
 **Dependencies.** S-020. **Revisits S-007, S-008 and S-009** — each sets an access control list naming the deployment identity, which this step makes environment-dependent. If those steps derived their principal from the credential resolution point as instructed, this is a drop-in; if not, they must be corrected here.
+
+**Also picks up what remains of W-8a**, reduced in S-007: the local Terraform plan directory is now restricted, admitting the deployment account resolved at the credential resolution point, so the identity change here is a drop-in for it as it is for the rest. What is still open is the *retention* question, which is entangled with the plan/apply blob handshake rather than being housekeeping.
 
 **Verification intent.** An environment with a configured identity deploys under it on both dispatch paths and both API-side sites. An environment without one deploys exactly as before. No resolution site returns a credential for an environment it is not bound to. The fallback count is reportable.
 

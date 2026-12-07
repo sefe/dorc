@@ -2,10 +2,8 @@ import { columnBodyRenderer } from '@vaadin/grid/lit';
 import { Grid, GridItemModel } from '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/text-field';
 import { TextField } from '@vaadin/text-field';
-import '@vaadin/vaadin-lumo-styles/icons.js';
 import { css, PropertyValues } from 'lit';
 import { customElement, property, query } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
@@ -200,8 +198,8 @@ export class PageEnvironmentHistory extends ResponsiveMixin(PageElement) {
       .value="${live(history.Comment ?? '')}"
       .history="${history}"
       @change="${(e: Event) => {
-          history.Comment = (e.currentTarget as TextField).value;
-        }}"
+        history.Comment = (e.currentTarget as TextField).value;
+      }}"
     >
     </vaadin-text-field>`;
   }

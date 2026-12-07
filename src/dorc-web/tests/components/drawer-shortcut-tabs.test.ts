@@ -251,7 +251,9 @@ describe('Drawer shortcut tabs — P0 regressions', () => {
       (HTMLElement & { selected: number }) | null;
     expect(tabs?.selected).to.be.greaterThan(-1);
     expect(
-      tabs?.children[tabs.selected]?.querySelector('env-detail-tab')
+      tabs
+        ?.querySelectorAll('vaadin-tab')
+        [tabs.selected]?.querySelector('env-detail-tab')
     ).to.not.equal(null);
     drawerShortcuts.clear();
   });
@@ -359,7 +361,9 @@ describe('D-05: opening project environments must not mutate the caller model', 
     const tabs = navbar?.shadowRoot?.getElementById('tabs') as
       (HTMLElement & { selected: number }) | null;
     expect(
-      tabs?.children[tabs.selected]?.querySelector('env-detail-tab')
+      tabs
+        ?.querySelectorAll('vaadin-tab')
+        [tabs.selected]?.querySelector('env-detail-tab')
     ).to.not.equal(null);
   });
 });

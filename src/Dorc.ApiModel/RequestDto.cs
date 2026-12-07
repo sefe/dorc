@@ -21,6 +21,10 @@ namespace Dorc.ApiModel
         public string ChangeRequestNumber { set; get; }
         public bool OverrideCr { set; get; }
 
+        [System.Text.Json.Serialization.JsonIgnore]
+        [System.Runtime.Serialization.IgnoreDataMember]
+        public CatalogSubmissionIdentity CatalogSubmission { get; set; }
+
         public override string ToString()
         {
             return

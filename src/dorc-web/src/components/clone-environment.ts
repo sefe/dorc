@@ -5,7 +5,7 @@ import '@vaadin/button';
 import '@vaadin/checkbox';
 import '@vaadin/text-field';
 import '@vaadin/vertical-layout';
-import '@vaadin/icons/vaadin-icons';
+import '../icons/dorc-icons.js';
 import '@vaadin/icon';
 import { css, LitElement } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -17,6 +17,7 @@ import {
   RefDataEnvironmentsApi
 } from '../apis/dorc-api';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
 
 @customElement('clone-environment')
 export class CloneEnvironment extends LitElement {
@@ -30,6 +31,9 @@ export class CloneEnvironment extends LitElement {
   @state() private copyServerMappings = false;
   @state() private copyDatabaseMappings = false;
   @state() private copyProjectMappings = false;
+  @state() private copyContainerMappings = false;
+  @state() private copyCloudResourceMappings = false;
+  @state() private copyApiRegistrationMappings = false;
   @state() private copyAccessControls = false;
   @state() private isCloning = false;
   @state() private canClone = false;
@@ -80,6 +84,16 @@ export class CloneEnvironment extends LitElement {
         font-size: var(--lumo-font-size-s);
         margin-left: 8px;
       }
+      .dialog-actions {
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-m, 1rem);
+      }
+      .clone-action {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--lumo-space-xs, 0.375rem);
+      }
     `;
   }
 
@@ -106,6 +120,9 @@ export class CloneEnvironment extends LitElement {
           this.copyServerMappings,
           this.copyDatabaseMappings,
           this.copyProjectMappings,
+          this.copyContainerMappings,
+          this.copyCloudResourceMappings,
+          this.copyApiRegistrationMappings,
           this.copyAccessControls
         ])}
         ${dialogFooterRenderer(this.renderCloneFooter, [
@@ -117,6 +134,9 @@ export class CloneEnvironment extends LitElement {
           this.copyServerMappings,
           this.copyDatabaseMappings,
           this.copyProjectMappings,
+          this.copyContainerMappings,
+          this.copyCloudResourceMappings,
+          this.copyApiRegistrationMappings,
           this.copyAccessControls
         ])}
       ></vaadin-dialog>
@@ -161,6 +181,9 @@ export class CloneEnvironment extends LitElement {
       CopyServerMappings: this.copyServerMappings,
       CopyDatabaseMappings: this.copyDatabaseMappings,
       CopyProjectMappings: this.copyProjectMappings,
+      CopyContainerMappings: this.copyContainerMappings,
+      CopyCloudResourceMappings: this.copyCloudResourceMappings,
+      CopyApiRegistrationMappings: this.copyApiRegistrationMappings,
       CopyAccessControls: this.copyAccessControls
     };
 
@@ -194,13 +217,10 @@ export class CloneEnvironment extends LitElement {
         error: (err: any) => {
           this.isCloning = false;
           console.error('Error cloning environment:', err);
-          const message =
-            err?.response?.Message ||
-            err?.response ||
-            err?.message ||
-            'Failed to clone environment';
-          this.errorMessage =
-            typeof message === 'string' ? message : JSON.stringify(message);
+          this.errorMessage = retrieveErrorMessage(
+            err,
+            'Failed to clone environment'
+          );
         }
       });
   }
@@ -211,6 +231,9 @@ export class CloneEnvironment extends LitElement {
     this.copyServerMappings = false;
     this.copyDatabaseMappings = false;
     this.copyProjectMappings = false;
+    this.copyContainerMappings = false;
+    this.copyCloudResourceMappings = false;
+    this.copyApiRegistrationMappings = false;
     this.copyAccessControls = false;
     this.canClone = false;
     this.errorMessage = '';
@@ -227,7 +250,7 @@ export class CloneEnvironment extends LitElement {
       <tr>
         <td>
           <vaadin-icon
-            icon="vaadin:copy-o"
+            icon="dorc:clone"
             style="color: var(--dorc-link-color)"
           ></vaadin-icon>
         </td>
@@ -235,10 +258,10 @@ export class CloneEnvironment extends LitElement {
           <h2>
             ${this.sourceEnvironment?.EnvironmentName ?? 'Not selected'}
             ${
-                  this.sourceEnvironment?.EnvironmentIsProd
-                    ? html`<span class="prod-badge">(Production)</span>`
-                    : ''
-                }
+              this.sourceEnvironment?.EnvironmentIsProd
+                ? html`<span class="prod-badge">(Production)</span>`
+                : ''
+            }
           </h2>
         </td>
       </tr>
@@ -262,8 +285,8 @@ export class CloneEnvironment extends LitElement {
         <vaadin-checkbox
           .checked=${this.copyPropertyValues}
           @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
-                this.copyPropertyValues = e.detail.value;
-              }}
+            this.copyPropertyValues = e.detail.value;
+          }}
         >
           <label slot="label">Copy Property Values (Variables)</label>
         </vaadin-checkbox>
@@ -271,8 +294,8 @@ export class CloneEnvironment extends LitElement {
         <vaadin-checkbox
           .checked=${this.copyServerMappings}
           @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
-                this.copyServerMappings = e.detail.value;
-              }}
+            this.copyServerMappings = e.detail.value;
+          }}
         >
           <label slot="label">Copy Server Mappings</label>
         </vaadin-checkbox>
@@ -280,8 +303,8 @@ export class CloneEnvironment extends LitElement {
         <vaadin-checkbox
           .checked=${this.copyDatabaseMappings}
           @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
-                this.copyDatabaseMappings = e.detail.value;
-              }}
+            this.copyDatabaseMappings = e.detail.value;
+          }}
         >
           <label slot="label">Copy Database Mappings</label>
         </vaadin-checkbox>
@@ -289,35 +312,65 @@ export class CloneEnvironment extends LitElement {
         <vaadin-checkbox
           .checked=${this.copyProjectMappings}
           @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
-                this.copyProjectMappings = e.detail.value;
-              }}
+            this.copyProjectMappings = e.detail.value;
+          }}
         >
           <label slot="label">Copy Project Mappings</label>
         </vaadin-checkbox>
 
+        <p>
+          Component mappings attach the same existing resources; they do not
+          provision new ones. Copying Cloud mappings also copies subscription
+          and resource-group targeting.
+        </p>
+        <vaadin-checkbox
+          id="copy-container-mappings"
+          .checked=${this.copyContainerMappings}
+          @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
+            this.copyContainerMappings = e.detail.value;
+          }}
+        >
+          <label slot="label">Copy Container Mappings</label>
+        </vaadin-checkbox>
+        <vaadin-checkbox
+          id="copy-cloud-mappings"
+          .checked=${this.copyCloudResourceMappings}
+          @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
+            this.copyCloudResourceMappings = e.detail.value;
+          }}
+        >
+          <label slot="label">Copy Cloud Resource Mappings</label>
+        </vaadin-checkbox>
+        <vaadin-checkbox
+          id="copy-api-mappings"
+          .checked=${this.copyApiRegistrationMappings}
+          @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
+            this.copyApiRegistrationMappings = e.detail.value;
+          }}
+        >
+          <label slot="label">Copy API Registration Mappings</label>
+        </vaadin-checkbox>
         <vaadin-checkbox
           .checked=${this.copyAccessControls}
           @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
-                this.copyAccessControls = e.detail.value;
-              }}
+            this.copyAccessControls = e.detail.value;
+          }}
         >
           <label slot="label">Copy Access Controls (Permissions)</label>
         </vaadin-checkbox>
       </div>
 
       ${
-            this.errorMessage
-              ? html`<div class="error-message">${this.errorMessage}</div>`
-              : ''
-          }
+        this.errorMessage
+          ? html`<div class="error-message">${this.errorMessage}</div>`
+          : ''
+      }
     </div>
   `;
 
   private renderCloneFooter = () => html`
-    <div
-      style="display: flex; justify-content: space-between; align-items: center; margin-top: 16px;"
-    >
-      <div>
+    <div class="dialog-actions">
+      <div class="clone-action">
         <vaadin-button
           .disabled=${!this.canClone || this.isCloning}
           @click=${this._cloneEnvironment}

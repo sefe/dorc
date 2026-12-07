@@ -33,6 +33,8 @@ namespace Dorc.PersistentData.EntityTypeConfigurations
                 .Property(e => e.TerraformGitRepoUrl)
                 .HasMaxLength(512);
 
+            builder.Property(e => e.TerraformStateBackendsJson).HasColumnType("nvarchar(max)");
+
             builder
                 .Property(e => e.NotificationEmail)
                 .HasMaxLength(512);
@@ -40,6 +42,14 @@ namespace Dorc.PersistentData.EntityTypeConfigurations
             builder
                 .Property(e => e.LeanIXUrl)
                 .HasMaxLength(512);
+
+            builder
+                .Property(e => e.BusinessVertical)
+                .HasMaxLength(2);
+
+            builder
+                .Property(e => e.ApplicationCode)
+                .HasMaxLength(3);
 
             builder
                 .Property(x => x.SourceDatabaseId);

@@ -8,13 +8,17 @@ import { TreeAction } from './TreeAction';
 
 @customElement('hegs-tree')
 export class HegsTree extends LitElement {
-  private selected: TreeNode | undefined = undefined;
+  private selected: HegsTreeNode | undefined = undefined;
 
   @property({ type: Array }) data: TreeNode[] | undefined;
 
   @property({ type: Array }) actions: TreeAction[] = [];
 
   @property({ type: Boolean }) componentsLoading = false;
+
+  @property({ type: Boolean }) selectable = false;
+
+  @property({ type: String }) selectedPath = '';
 
   constructor() {
     super();
@@ -23,6 +27,20 @@ export class HegsTree extends LitElement {
 
   static get styles() {
     return css`
+      :host {
+        display: block;
+        min-width: 0;
+      }
+
+      .tree-root {
+        width: 700px;
+        max-width: 100%;
+      }
+
+      .tree-root.selectable {
+        width: 100%;
+      }
+
       .small-loader {
         border: 2px solid #f3f3f3; /* Light grey */
         border-top: 2px solid #3498db; /* Blue */
@@ -49,14 +67,18 @@ export class HegsTree extends LitElement {
         this.componentsLoading
           ? html` <div class="small-loader"></div> `
           : html`
-              <div style="width: 700px">
+              <div class="tree-root ${this.selectable ? 'selectable' : ''}">
                 <div style="padding: 3px"></div>
                 ${this.data?.map(
                   (child: TreeNode) => html`
                     <hegs-tree-node
                       id="hegs-tree-node"
                       .data="${child}"
+                      .checked="${child.checked}"
+                      .indeterminate="${child.indeterminate}"
                       .actions="${this.actions}"
+                      .selectable="${this.selectable}"
+                      .selectedPath="${this.selectedPath}"
                     ></hegs-tree-node>
                   `
                 )}
@@ -73,13 +95,16 @@ export class HegsTree extends LitElement {
       '[id=hegs-tree-node]'
     ) as NodeListOf<HegsTreeNode>;
     treeRoot?.forEach(rootElem => {
-      if (rootElem.checked) {
+      if (rootElem.data?.disabled) {
+        return;
+      }
+      if (rootElem.checked && !rootElem.hasDisabledDescendants()) {
         output.push(rootElem);
         console.log(`Adding component to deploy ${rootElem.data.name}`);
-      } else if (rootElem.indeterminate) {
+      } else if (rootElem.checked || rootElem.indeterminate) {
         const descendants = rootElem.getCheckedComponents(); // this will be a flat list
         descendants.forEach(descendant => {
-          if (descendant.checked) {
+          if (descendant.checked && !descendant.data?.disabled) {
             output.push(descendant);
             console.log(`Adding component to deploy ${descendant.data.name}`);
           }
@@ -108,16 +133,23 @@ export class HegsTree extends LitElement {
   /**
    * Called when the `select` event is fired from an internal node.
    *
-   * @param {object} e An event object.
+   * @param {CustomEvent} e An event object.
    */
   _selectNode(e: CustomEvent) {
     if (this.selected) {
-      // this.toggleClass("selected", false, this.selected);
+      this.selected.classList.remove('selected');
     }
 
-    // Only selects `<paper-tree-node>`.
-    if (e.detail && e.detail.tagName === 'PAPER-TREE-NODE') {
-      this.selected = e.detail;
+    const origin = e
+      .composedPath()
+      .find(
+        (el): el is HegsTreeNode =>
+          el instanceof HTMLElement && el.tagName === 'HEGS-TREE-NODE'
+      );
+
+    if (origin) {
+      this.selected = origin;
+      this.selected.classList.add('selected');
     } else {
       this.selected = undefined;
     }

@@ -11,7 +11,6 @@ import '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/grid/vaadin-grid-sorter';
 import '@vaadin/horizontal-layout';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import '@vaadin/text-field';
 import { PropertyValues, css, nothing } from 'lit';
@@ -332,10 +331,10 @@ export class PageDaemonsAudit extends ResponsiveMixin(PageElement) {
           style="width: 100px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const tf = e.target as HTMLInputElement;
-              this.userFilter = tf?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const tf = e.target as HTMLInputElement;
+            this.userFilter = tf?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;
@@ -352,10 +351,10 @@ export class PageDaemonsAudit extends ResponsiveMixin(PageElement) {
           style="width: 80px"
           theme="small"
           @input="${(e: InputEvent) => {
-              const tf = e.target as HTMLInputElement;
-              this.actionFilter = tf?.value ?? '';
-              this.refreshGrid();
-            }}"
+            const tf = e.target as HTMLInputElement;
+            this.actionFilter = tf?.value ?? '';
+            this.refreshGrid();
+          }}"
         ></vaadin-text-field>
       </vaadin-horizontal-layout>
     `;

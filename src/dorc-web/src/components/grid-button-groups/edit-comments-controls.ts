@@ -2,8 +2,8 @@ import { Button } from '@vaadin/button';
 import { GridItemModel } from '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/icons/vaadin-icons';
-import '@vaadin/vaadin-lumo-styles/icons.js';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import { css, LitElement } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
@@ -49,7 +49,7 @@ export class EditCommentsControls extends LitElement {
           focus-target
           @click="${this._editClick}"
         >
-          <vaadin-icon icon="lumo:edit"></vaadin-icon>
+          <vaadin-icon icon="dorc:edit"></vaadin-icon>
         </vaadin-button>
         <vaadin-button
           aria-label="Save"

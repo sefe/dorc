@@ -21,7 +21,10 @@ import '../components/environment-tabs/env-containers.ts';
 import '../components/environment-tabs/env-cloud.ts';
 import '../components/environment-tabs/env-apis.ts';
 import '../pages/page-analytics.ts';
+import '../pages/page-api-registrations-audit.ts';
+import '../pages/page-cloud-resources-audit.ts';
 import '../pages/page-config-values-list.ts';
+import '../pages/page-containers-audit.ts';
 import '../pages/page-daemons-audit.ts';
 import '../pages/page-daemons-list.ts';
 import '../pages/page-databases-audit.ts';
@@ -39,11 +42,13 @@ import '../pages/page-project-envs.ts';
 import '../pages/page-project-bundles.ts';
 import '../pages/page-project-components.ts';
 import '../pages/page-project-ref-data.ts';
+import '../pages/page-deployment-definitions.ts';
 import '../pages/page-projects-audit.ts';
 import '../pages/page-projects-list.ts';
 import '../pages/page-servers-audit.ts';
 import '../pages/page-scripts-list.ts';
 import '../pages/page-scripts-audit.ts';
+import '../pages/page-module-catalog.ts';
 import '../pages/page-servers-list.ts';
 import '../pages/page-sql-ports-list.ts';
 import '../pages/page-users-list.ts';
@@ -203,12 +208,68 @@ export const routes: AppRoute[] = [
         }
       },
       {
+        path: '/containers/audit',
+        name: 'containers-audit',
+        component: 'page-containers-audit',
+        metadata: {
+          title: 'Containers Audit',
+          description: 'Audit history across all containers'
+        }
+      },
+      {
+        path: '/cloud-resources/audit',
+        name: 'cloud-resources-audit',
+        component: 'page-cloud-resources-audit',
+        metadata: {
+          title: 'Cloud Resources Audit',
+          description: 'Audit history across all cloud resources'
+        }
+      },
+      {
+        path: '/api-registrations/audit',
+        name: 'api-registrations-audit',
+        component: 'page-api-registrations-audit',
+        metadata: {
+          title: 'API Registrations Audit',
+          description: 'Audit history across all API registrations'
+        }
+      },
+      {
+        path: '/deployment-definitions',
+        name: 'deployment-definitions',
+        component: 'page-deployment-definitions',
+        metadata: {
+          title: 'Deployment Definitions',
+          description:
+            'PowerShell and Terraform definitions with configuration and execution history'
+        }
+      },
+      {
         path: '/scripts',
         name: 'scripts',
         component: 'page-scripts-list',
         metadata: {
           title: 'Scripts',
           description: 'List of all scripts'
+        }
+      },
+      {
+        path: '/module-catalog',
+        name: 'module-catalog',
+        component: 'page-module-catalog',
+        metadata: {
+          title: 'Module Catalog',
+          description: 'Browse the curated Terraform modules available in DOrc'
+        }
+      },
+      {
+        // Pre-rename bookmarks; the router preserves the query string.
+        path: '/stock-modules',
+        name: 'stock-modules',
+        action: (): RouteRedirect => ({ redirect: '/module-catalog' }),
+        metadata: {
+          title: 'Module Catalog',
+          description: 'Browse the curated Terraform modules available in DOrc'
         }
       },
       {

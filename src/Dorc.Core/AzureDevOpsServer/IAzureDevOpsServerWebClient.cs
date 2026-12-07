@@ -14,5 +14,6 @@ namespace Dorc.Core.AzureDevOpsServer
             int requestSize = 10);
 
         Task<string?> GetFileFromRepoAsync(string collection, string adoProjects, params string[] candidateFileNames);
+        Task<string?> TryReadArtifactFileTextAsync(string artifactDownloadUrl, string fileName);
     }
 }

@@ -9,8 +9,10 @@
     [SourceDatabaseId]      INT NULL,
     [TerraformGitRepoUrl]   NVARCHAR (512)   NULL,
     [NotificationEmail]     NVARCHAR (512)   NULL,
+    [TerraformStateBackendsJson] NVARCHAR (MAX) NULL,
     [SourceControlType]     INT              NOT NULL DEFAULT 0,
     [LeanIXUrl]             NVARCHAR (512)   NULL,
-    CONSTRAINT [FK_Project_ToDatabase] FOREIGN KEY ([SourceDatabaseId]) REFERENCES [dbo].[DATABASE]([DB_ID])
+    [BusinessVertical]      NVARCHAR (2)     NULL,
+    [ApplicationCode]       NVARCHAR (3)     NULL,
+    CONSTRAINT [FK_Project_ToDatabase] FOREIGN KEY ([SourceDatabaseId]) REFERENCES [deploy].[Database]([Id])
 );
-
