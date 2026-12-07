@@ -1,8 +1,9 @@
-import '@polymer/paper-toggle-button';
 import '@vaadin/details';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/dialog';  
+import '@vaadin/dialog';
+import '../../icons/dorc-icons.js';
+import '@vaadin/icon';
 import type { DialogOpenedChangedEvent } from '@vaadin/dialog';
 import { css, PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -12,15 +13,15 @@ import '../attach-server';
 import '../attached-servers';
 import { Notification } from '@vaadin/notification';
 import { PageEnvBase } from './page-env-base';
-import { ServerApiModel } from '../../apis/dorc-api';
+import { RefDataServersApi, ServerApiModel } from '../../apis/dorc-api';
+import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
 import { dialogFooterRenderer, dialogRenderer } from '@vaadin/dialog/lit';
 
 @customElement('env-servers')
 export class EnvServers extends PageEnvBase {
+  @property({ type: Boolean }) envReadOnly = false;
 
-  @property({ type: Boolean }) private envReadOnly = false;
-
-  @property({ type: Array }) private servers: Array<ServerApiModel> | undefined;
+  @property({ type: Array }) servers: Array<ServerApiModel> | undefined;
 
   @state()
   private attachServerDialogOpened = false;
@@ -28,7 +29,10 @@ export class EnvServers extends PageEnvBase {
   static get styles() {
     return css`
       :host {
+        display: flex;
+        flex-direction: column;
         width: 100%;
+        height: 100%;
       }
       .span {
         font-family: var(--lumo-font-family);
@@ -39,19 +43,62 @@ export class EnvServers extends PageEnvBase {
         padding: 10px;
       }
       .inline {
-        display: inline-block;
-        vertical-align: middle;
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-s);
+        padding: var(--lumo-space-s) 0;
       }
       .buttons {
-        font-size: 10px;
+        font-size: var(--lumo-font-size-s);
         color: var(--dorc-link-color);
-        padding: 2px;
+        padding: var(--lumo-space-xs);
       }
       vaadin-details {
-        overflow: auto;
+        overflow: hidden;
         width: calc(100% - 4px);
-        height: calc(100vh - 175px);
+        flex: 1;
+        min-height: 0;
         --divider-color: var(--dorc-border-color);
+        display: flex;
+        flex-direction: column;
+      }
+      vaadin-details::part(content) {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        padding: 0;
+      }
+      .details-content {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+      }
+      .servers-wrapper {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .summary-bar {
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-s);
+        font-weight: 400;
+      }
+      .summary-bar vaadin-icon {
+        color: var(--dorc-link-color);
+      }
+      .count-badge {
+        background-color: var(--dorc-link-color);
+        color: var(--dorc-bg-primary);
+        border-radius: 1em;
+        font-size: var(--lumo-font-size-xs);
+        font-weight: 600;
+        padding: 0 var(--lumo-space-s);
+        line-height: 1.6;
       }
     `;
   }
@@ -60,29 +107,38 @@ export class EnvServers extends PageEnvBase {
     return html`
       <vaadin-details
         opened
-        summary="Application Server Details"
-        style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; margin: 0px;"
+        style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; padding-right: 4px; margin: 0px; box-sizing: border-box;"
       >
-        <div>
+        <vaadin-details-summary slot="summary">
+          <div class="summary-bar">
+            <vaadin-icon icon="dorc:server" theme="small"></vaadin-icon>
+            Application Server Details
+            <span class="count-badge">${this.servers?.length ?? 0}</span>
+          </div>
+        </vaadin-details-summary>
+        <div class="details-content">
           <div class="inline">
             <vaadin-button
               title="Attach Server"
               @click="${this.openAttachServerDialog}"
-              .disabled="${this.envReadOnly}">
-                Attach Server
-          </vaadin-button>
-          <vaadin-dialog
-            id='attach-server-dialog'
-            header-title='Attach Server'
-            .opened='${this.attachServerDialogOpened}'
-            draggable
-            @opened-changed='${(event: DialogOpenedChangedEvent) => {
-              this.attachServerDialogOpened = event.detail.value;
-            }}'
-            ${dialogRenderer(this.renderAttachServerDialog, [])}
-            ${dialogFooterRenderer(this.renderAttachServerFooter, [])}
-          ></vaadin-dialog>
+              .disabled="${this.envReadOnly}"
+            >
+              <vaadin-icon icon="dorc:link" slot="prefix"></vaadin-icon>
+              Attach Server
+            </vaadin-button>
+            <vaadin-dialog
+              id="attach-server-dialog"
+              header-title="Attach Server"
+              .opened="${this.attachServerDialogOpened}"
+              draggable
+              @opened-changed="${(event: DialogOpenedChangedEvent) => {
+                this.attachServerDialogOpened = event.detail.value;
+              }}"
+              ${dialogRenderer(this.renderAttachServerDialog, [this.environmentId])}
+              ${dialogFooterRenderer(this.renderAttachServerFooter, [])}
+            ></vaadin-dialog>
           </div>
+          <div class="servers-wrapper">
             <attached-servers
               id="attached-servers"
               .envId="${this.environmentId ?? 0}"
@@ -101,14 +157,13 @@ export class EnvServers extends PageEnvBase {
       .envId="${this.environmentId}"
       @server-attached="${this._serverAttached}"
     ></attach-server>
-    `;
+  `;
 
   private renderAttachServerFooter = () => html`
     <vaadin-button @click="${this.closeAttachServerDialog}"
       >Close</vaadin-button
     >
   `;
-
 
   constructor() {
     super();
@@ -130,9 +185,14 @@ export class EnvServers extends PageEnvBase {
   }
 
   private environmentStale() {
-    this.refreshEnvDetails(this.environment);
+    if (!this.environment) {
+      console.error(
+        'Cannot refresh server details before the environment loads.'
+      );
+      return;
+    }
+    this.loadServers();
   }
-
 
   _serverAttached(e: CustomEvent) {
     this.serverAttachSuccess(e.detail.message);
@@ -148,12 +208,24 @@ export class EnvServers extends PageEnvBase {
     });
   }
 
-  override notifyEnvironmentContentReady() {
-    this.servers =
-      this.envContent?.AppServers !== null
-        ? this.envContent?.AppServers
-        : undefined;
+  override notifyEnvironmentReady() {
     this.envReadOnly = !this.environment?.UserEditable;
+    this.loadServers();
+  }
+
+  private loadServers() {
+    // The base class assigns `environment` (which fires this hook) before it assigns
+    // `environmentId` on the cold-cache path, so derive the id from the environment.
+    const envId = this.environment?.EnvironmentId ?? this.environmentId;
+    if (!envId || envId <= 0) return;
+    new RefDataServersApi(dorcApiConfiguration)
+      .refDataServersByEnvIdEnvIdGet({ envId })
+      .subscribe({
+        next: (data: ServerApiModel[]) => {
+          this.servers = data;
+        },
+        error: (err: any) => console.error(err)
+      });
   }
 
   private openAttachServerDialog() {
@@ -163,5 +235,4 @@ export class EnvServers extends PageEnvBase {
   private closeAttachServerDialog() {
     this.attachServerDialogOpened = false;
   }
-
 }

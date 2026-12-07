@@ -56,13 +56,16 @@ namespace Dorc.PersistentData.Sources
                         if (pagedDataFilter == null)
                             continue;
 
-                        // For env specific monitor
+                        // For env specific monitor: equality predicate on Environment, SARGable
+                        // against IX_DeploymentRequest_Environment. The sole consumer
+                        // (env-monitor.ts) always pushes a fully-qualified environment name,
+                        // so equality is row-set-equivalent to the previous substring match for
+                        // production input while removing the LIKE '%...%' table-scan cost.
                         if (pagedDataFilter.Path == "EnvironmentNameExact")
                         {
-                            var containsExpression = reqStatusesQueryable.ContainsExpression("EnvironmentName",
-                                pagedDataFilter.FilterValue);
-                            if (containsExpression != null)
-                                reqStatusesQueryable = reqStatusesQueryable.Where(containsExpression);
+                            var environmentName = pagedDataFilter.FilterValue;
+                            if (!string.IsNullOrEmpty(environmentName))
+                                reqStatusesQueryable = reqStatusesQueryable.Where(req => req.EnvironmentName == environmentName);
                             continue;
                         }
 
@@ -72,14 +75,20 @@ namespace Dorc.PersistentData.Sources
                             if (string.IsNullOrEmpty(pagedDataFilter.FilterValue))
                                 continue;
 
-                            var containsExpression = reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path,
-                                pagedDataFilter.FilterValue);
-                            if (containsExpression != null)
+                            // Project + EnvironmentName use prefix (StartsWith) -- SARGable, seeks
+                            // IX_DeploymentRequest_Project / IX_DeploymentRequest_Environment.
+                            // BuildNumber retains substring (Contains); when combined with a
+                            // SARGable Project/Environment predicate the residual scan is bounded
+                            // (HLPS SC2). BuildNumber-only filtering is explicitly out of perf scope.
+                            var predicate = pagedDataFilter.Path == "BuildNumber"
+                                ? reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path, pagedDataFilter.FilterValue)
+                                : reqStatusesQueryable.StartsWithExpression(pagedDataFilter.Path, pagedDataFilter.FilterValue);
+                            if (predicate != null)
                             {
                                 if (hasDistinctDetailValues)
-                                    reqStatusesQueryable = reqStatusesQueryable.Where(containsExpression);
+                                    reqStatusesQueryable = reqStatusesQueryable.Where(predicate);
                                 else
-                                    filterLambdas.Add(containsExpression);
+                                    filterLambdas.Add(predicate);
                             }
                             continue;
                         }
@@ -172,17 +181,19 @@ namespace Dorc.PersistentData.Sources
         public static IQueryable<DeploymentRequestApiModel> GetDeploymentRequestApiModels(IDeploymentContext context, string userName, List<string> userSids)
         {
             var reqStatusesQueryable = from req in context.DeploymentRequests
-                                       join environment in context.Environments on req.Environment equals
-                                           environment.Name
+                                       join envJoin in context.Environments on req.Environment equals
+                                           envJoin.Name into envGroup
+                                       from environment in envGroup.DefaultIfEmpty()
                                        let permissions =
                                            (from env in context.Environments
                                             join ac in context.AccessControls on env.ObjectId equals ac.ObjectId
-                                            where env.Name == environment.Name && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid))
-                                            select ac.Allow).ToList()
+                                            where environment != null && env.Name == environment.Name && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid))
+                                            select new { ac.Allow, ac.Deny }).ToList()
+                                       let hasDeny = permissions.Any(p => p.Deny != 0)
                                        let isPermissioned =
-                                           permissions.Any(p => (p & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0)
+                                           !hasDeny && permissions.Any(p => (p.Allow & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0)
                                        let isOwner =
-                                           permissions.Any(p => (p & (int)(AccessLevel.Owner)) != 0)
+                                           !hasDeny && permissions.Any(p => (p.Allow & (int)(AccessLevel.Owner)) != 0)
                                        select new DeploymentRequestApiModel
                                        {
                                            Id = req.Id,

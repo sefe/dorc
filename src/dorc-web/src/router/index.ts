@@ -1,16 +1,28 @@
 import './style-registrations';
+import '../icons/dorc-icons.js';
 import { routes } from './routes.ts';
 import { router } from './router.ts';
 import { appConfig } from '../app-config';
 import { ApiConfigApi, ApiConfigModel } from '../apis/dorc-api';
-import { OAUTH_SCHEME, oauthServiceContainer, OAuthServiceSettings } from '../services/Account/OAuthService';
+import {
+  OAUTH_SCHEME,
+  oauthServiceContainer,
+  OAuthServiceSettings
+} from '../services/Account/OAuthService';
 import { oauthSettings } from '../OAuthSettings.ts';
+import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 
-new ApiConfigApi().apiConfigGet().subscribe({
+const routeConfig = routes;
+
+new ApiConfigApi(dorcApiConfiguration).apiConfigGet().subscribe({
   next: (apiConfig: ApiConfigModel) => {
     appConfig.authenticationScheme = apiConfig.AuthenticationScheme ?? 'NotSet';
-    appConfig.pauseDeploymentEnabled = Boolean((apiConfig as Record<string, unknown>)['PauseDeploymentEnabled']);
-    appConfig.isProduction = Boolean((apiConfig as Record<string, unknown>)['IsProduction']);
+    appConfig.pauseDeploymentEnabled = Boolean(
+      (apiConfig as Record<string, unknown>)['PauseDeploymentEnabled']
+    );
+    appConfig.isProduction = Boolean(
+      (apiConfig as Record<string, unknown>)['IsProduction']
+    );
     if (appConfig.authenticationScheme == OAUTH_SCHEME) {
       const settings: OAuthServiceSettings = {
         ...oauthSettings,
@@ -20,18 +32,26 @@ new ApiConfigApi().apiConfigGet().subscribe({
       };
       oauthServiceContainer.setSettings(settings);
       oauthServiceContainer.service.getUser().subscribe({
-        next: (user) => {
+        next: user => {
           if (!user || !user.access_token) {
             oauthServiceContainer.service.signIn();
+          } else if (user.expired) {
+            void oauthServiceContainer.service
+              .recoverExpiredSession()
+              .then(renewedUser => {
+                if (renewedUser) {
+                  void router.setRoutes(routeConfig);
+                }
+              });
           } else {
-            router.setRoutes(routes);
+            void router.setRoutes(routeConfig);
           }
         },
-        error: (err) => console.error('Error getting user:', err)
+        error: err => console.error('Error getting user:', err)
       });
     } else {
-      router.setRoutes(routes);
+      void router.setRoutes(routeConfig);
     }
   },
   error: (err: string) => console.error(err)
-}); 
+});

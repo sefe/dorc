@@ -1,6 +1,8 @@
-﻿using Dorc.Api.Interfaces;
+using Dorc.Api.Interfaces;
+using Dorc.Api.Properties;
 using Dorc.Core;
 using Dorc.Core.Account;
+using Dorc.Core.BuildServer;
 using Dorc.Core.Configuration;
 using Dorc.Core.Interfaces;
 using Lamar;
@@ -18,22 +20,22 @@ namespace Dorc.Api.Services
             var configSettings = new ConfigurationSettings(configuration);
             var domain = configSettings.GetConfigurationDomainNameIntra();
 
-            For<IPropertiesService>().Use<PropertiesService>();
-            For<IPropertyValuesService>().Use<PropertyValuesService>();
+            For<IPropertyDefinitionEditor>().Use<PropertyDefinitionEditor>();
+            For<IScopedPropertyValueEditor>().Use<ScopedPropertyValueEditor>();
                 
             For<IRequestService>().Use<RequestService>();
 
             For<IDeployableBuildFactory>().Use<DeployableBuildFactory>();
-            For<DirectorySearcher>().Use(serviceContext =>
+            For<GitHubDeployableBuild>().Use<GitHubDeployableBuild>().Transient();
+            For<Func<GitHubDeployableBuild>>().Use(ctx => () => ctx.GetInstance<GitHubDeployableBuild>());
+            For<IDirectorySearchService>().Use(serviceContext =>
             {
                 var directoryEntry = new DirectoryEntry();
                 var directorySearcher = new DirectorySearcher(directoryEntry);
-                return directorySearcher;
+                return new ActiveDirectorySearchService(directorySearcher);
             }).Scoped();
             
-            For<IDirectorySearcherFactory>().Use<DirectorySearcherFactory>().Singleton()
-                .Ctor<string>().Is(configSettings.GetConfigurationDomainNameIntra())
-                .Ctor<TimeSpan?>().Is(configSettings.GetADUserCacheTimeSpan());
+            For<IDirectorySearcherFactory>().Use<DirectorySearcherFactory>().Singleton();
             For<IActiveDirectorySearcher>().Use(context =>
             {
                 var factory = context.GetRequiredService<IDirectorySearcherFactory>();
@@ -43,7 +45,9 @@ namespace Dorc.Api.Services
             For<IUserGroupsReaderFactory>().Use<UserGroupReaderFactory>().Singleton();
 
             For<IFileSystemHelper>().Use<FileSystemHelper>();
-            For<IRequestsManager>().Use<RequestsManager>();
+            For<IGitHubHostValidator>().Use<GitHubHostValidator>().Singleton();
+            For<IBuildServerClientFactory>().Use<BuildServerClientFactory>();
+            For<IDeployableArtefactResolver>().Use<DeployableArtefactResolver>();
             For<ISqlUserPasswordReset>().Use<SqlUserPasswordReset>();
             For<IApiServices>().Use<ApiServices>();
             For<IManageUsers>().Use<ManageUsers>();

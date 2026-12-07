@@ -1,9 +1,11 @@
+import { columnBodyRenderer } from '@vaadin/grid/lit';
+import { confirmPrompt } from '../components/confirm-prompt';
 import '@vaadin/grid';
-import type { GridItemModel } from '@vaadin/grid';
+import '../components/dorc-spinner';
 import '@vaadin/text-field';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
-import { css, PropertyValues, render } from 'lit';
+import '../icons/dorc-icons.js';
+import { css, PropertyValues } from 'lit';
 import { customElement, property, query } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import '../components/add-edit-project';
@@ -14,18 +16,18 @@ import type { ProjectApiModel } from '../apis/dorc-api';
 import { AccessControlType } from '../apis/dorc-api';
 import { RefDataProjectsApi } from '../apis/dorc-api/apis';
 import { PageElement } from '../helpers/page-element';
+import { ResponsiveMixin } from '../helpers/responsive-mixin';
 import './page-project-envs';
 import '../components/add-edit-access-control';
 import { AddEditAccessControl } from '../components/add-edit-access-control';
-import '../components/confirm-dialog';
-import { ConfirmDialog } from '../components/confirm-dialog';
 import GlobalCache from '../global-cache';
 import { ErrorNotification } from '../components/notifications/error-notification';
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
 import { SuccessNotification } from '../components/notifications/success-notification';
+import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 
 @customElement('page-projects-list')
-export class PageProjectsList extends PageElement {
+export class PageProjectsList extends ResponsiveMixin(PageElement) {
   @property({ type: Array }) projects: ProjectApiModel[] = [];
 
   @property({ type: Object }) selectedProject: ProjectApiModel = {};
@@ -43,9 +45,6 @@ export class PageProjectsList extends PageElement {
   @property({ type: String }) size = '';
 
   @query('#add-edit-project') addEditProject!: AddEditProject;
-
-
-  @query('#confirm-delete-dialog') confirmDeleteDialog!: ConfirmDialog;
 
   @property({ type: String }) secureName = '';
 
@@ -101,12 +100,12 @@ export class PageProjectsList extends PageElement {
     );
     this.addEventListener(
       'delete-project',
-      this.deleteProject as EventListener
+      this.deleteProject as unknown as EventListener
     );
   }
 
   private getProjects() {
-    const api = new RefDataProjectsApi();
+    const api = new RefDataProjectsApi(dorcApiConfiguration);
     api.refDataProjectsGet().subscribe(
       (data: ProjectApiModel[]) => {
         this.setProjects(data);
@@ -119,47 +118,16 @@ export class PageProjectsList extends PageElement {
 
   static get styles() {
     return css`
-      vaadin-grid#grid {
+      :host {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
         overflow: hidden;
-        height: calc(100vh - 115px);
         --divider-color: var(--dorc-border-color);
       }
-      .overlay {
-        width: 100%;
-        height: 100%;
-        position: fixed;
-      }
-      .overlay__inner {
-        width: 100%;
-        height: 100%;
-        position: absolute;
-      }
-      .overlay__content {
-        left: 20%;
-        position: absolute;
-        top: 20%;
-        transform: translate(-50%, -50%);
-      }
-      .spinner {
-        width: 75px;
-        height: 75px;
-        display: inline-block;
-        border-width: 2px;
-        border-color: var(--dorc-border-color);
-        border-top-color: var(--dorc-link-color);
-        animation: spin 1s infinite linear;
-        border-radius: 100%;
-        border-style: solid;
-      }
-      @keyframes spin {
-        100% {
-          transform: rotate(360deg);
-        }
-      }
-      paper-dialog.size-position {
-        top: 16px;
-        overflow: auto;
-        padding: 10px;
+      vaadin-grid#grid {
+        flex: 1;
+        min-height: 0;
       }
     `;
   }
@@ -173,7 +141,7 @@ export class PageProjectsList extends PageElement {
           clear-button-visible
           helper-text="Use | for multiple search terms"
         >
-          <vaadin-icon slot="prefix" icon="vaadin:search"></vaadin-icon>
+          <vaadin-icon slot="prefix" icon="dorc:search"></vaadin-icon>
         </vaadin-text-field>
         <vaadin-button
           title="Add Project"
@@ -181,7 +149,8 @@ export class PageProjectsList extends PageElement {
           @click="${this.addProject}"
         >
           <vaadin-icon
-            icon="vaadin:archive"
+            slot="prefix"
+            icon="dorc:plus"
             style="color: var(--dorc-link-color)"
           ></vaadin-icon
           >Add Project...
@@ -199,55 +168,68 @@ export class PageProjectsList extends PageElement {
         .secureName="${this.secureName}"
       ></add-edit-access-control>
 
-      ${this.loading
-        ? html`
-            <div class="overlay" style="z-index: 2">
-              <div class="overlay__inner">
-                <div class="overlay__content">
-                  <span class="spinner"></span>
-                </div>
-              </div>
-            </div>
-          `
-        : html`
-            <vaadin-grid
-              id="grid"
-              .items=${this.filteredProjects}
-              column-reordering-allowed
-              multi-sort
-              theme="compact row-stripes no-row-borders no-border"
-            >
-              <vaadin-grid-sort-column
-                path="ProjectName"
-                header="Name"
-                resizable
-              ></vaadin-grid-sort-column>
-              <vaadin-grid-sort-column
-                path="ProjectDescription"
-                header="Project Description"
-                resizable
-              ></vaadin-grid-sort-column>
-              <vaadin-grid-sort-column
-                path="ArtefactsUrl"
-                header="Azure DevOps Url"
-                resizable
-              ></vaadin-grid-sort-column>
-              <vaadin-grid-sort-column
-                path="ArtefactsSubPaths"
-                header="Azure DevOps Project(s)"
-                resizable
-              ></vaadin-grid-sort-column>
-              <vaadin-grid-sort-column
-                path="ArtefactsBuildRegex"
-                header="Build Definition Regex"
-                resizable
-              ></vaadin-grid-sort-column>
-              <vaadin-grid-column
-                .attachedPPLControl="${this}"
-                .renderer="${this._projectEnvsButtonsRenderer}"
-              ></vaadin-grid-column>
-            </vaadin-grid>
-          `} `;
+      ${
+        this.loading
+          ? html` <dorc-spinner></dorc-spinner> `
+          : html`
+              <vaadin-grid
+                id="grid"
+                .items=${this.filteredProjects}
+                column-reordering-allowed
+                multi-sort
+                theme="compact row-stripes no-row-borders no-border"
+              >
+                <vaadin-grid-column
+                  width="50px"
+                  flex-grow="0"
+                  header=""
+                  ${columnBodyRenderer(this._sourceControlTypeRenderer, [])}
+                ></vaadin-grid-column>
+                <vaadin-grid-sort-column
+                  path="ProjectName"
+                  header="Name"
+                  resizable
+                  ${columnBodyRenderer(this._projectNameRenderer, [])}
+                ></vaadin-grid-sort-column>
+                <vaadin-grid-sort-column
+                  path="ProjectDescription"
+                  header="Project Description"
+                  resizable
+                  ?hidden="${this._narrowScreen}"
+                ></vaadin-grid-sort-column>
+                <vaadin-grid-sort-column
+                  path="ArtefactsUrl"
+                  header="Artefacts URL"
+                  resizable
+                  ?hidden="${this._narrowScreen}"
+                ></vaadin-grid-sort-column>
+                <vaadin-grid-sort-column
+                  path="ArtefactsSubPaths"
+                  header="Artefacts Sub-Paths"
+                  resizable
+                  ?hidden="${this._narrowScreen}"
+                ></vaadin-grid-sort-column>
+                <vaadin-grid-sort-column
+                  path="ArtefactsBuildRegex"
+                  header="Build Definition Regex"
+                  resizable
+                  ?hidden="${this._narrowScreen}"
+                ></vaadin-grid-sort-column>
+                <vaadin-grid-sort-column
+                  path="LeanIXUrl"
+                  header="LeanIX URL"
+                  resizable
+                  ?hidden="${this._narrowScreen}"
+                ></vaadin-grid-sort-column>
+                <vaadin-grid-column
+                  width="180px"
+                  ${columnBodyRenderer(this._projectEnvsButtonsRenderer, [
+                    this.isAdmin
+                  ])}
+                ></vaadin-grid-column>
+              </vaadin-grid>
+            `
+      } `;
   }
 
   openAccessControl(e: CustomEvent) {
@@ -257,27 +239,60 @@ export class PageProjectsList extends PageElement {
       'add-edit-access-control'
     ) as AddEditAccessControl;
 
-    addEditAccessControl.open(this.secureName, AccessControlType.NUMBER_0);
+    addEditAccessControl.open(this.secureName, AccessControlType.Project);
   }
 
-
-  _projectEnvsButtonsRenderer(
-    root: HTMLElement,
-    _column: HTMLElement,
-    { item }: GridItemModel<ProjectApiModel>
-  ) {
+  _projectEnvsButtonsRenderer(item: ProjectApiModel) {
     const project = item as ProjectApiModel;
-    // The below line has a horrible hack
-    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-    // @ts-ignore
-    const altThis = _column.attachedPPLControl as PageProjectsList;
-    render(
-      html` <project-controls
-        .project="${project}"
-        .deleteHidden="${!altThis.isAdmin}"
-      ></project-controls>`,
-      root
-    );
+    return html` <project-controls
+      .project="${project}"
+      .deleteHidden="${!this.isAdmin}"
+    ></project-controls>`;
+  }
+
+  _sourceControlTypeRenderer(item: ProjectApiModel) {
+    const project = item as ProjectApiModel;
+    const size = '20';
+    const color = 'var(--dorc-link-color)';
+
+    // API returns enum as string ("AzureDevOps", "GitHub", "FileShare")
+    const sct = String(project.SourceControlType ?? '');
+    const isFileUrl =
+      project.ArtefactsUrl?.toLowerCase().startsWith('file') ?? false;
+    const isGitHub = sct === 'GitHub';
+    const isFileShare = sct === 'FileShare' || isFileUrl;
+
+    if (isGitHub) {
+      // GitHub Invertocat logo
+      return html`<vaadin-icon
+        icon="dorc:brand-github"
+        title="GitHub"
+        aria-label="GitHub"
+        style="color: currentColor; width: ${size}px; height: ${size}px; vertical-align: middle;"
+      ></vaadin-icon>`;
+    } else if (isFileShare) {
+      // Folder icon for file shares
+      return html`<vaadin-icon
+        icon="dorc:folder-open"
+        title="File Share"
+        style="color: ${color}; width: ${size}px; height: ${size}px; vertical-align: middle;"
+      ></vaadin-icon>`;
+    } else {
+      // Azure DevOps logo
+      return html`<vaadin-icon
+        icon="dorc:brand-azure-devops"
+        title="Azure DevOps"
+        aria-label="Azure DevOps"
+        style="color: ${color}; width: ${size}px; height: ${size}px; vertical-align: middle;"
+      ></vaadin-icon>`;
+    }
+  }
+
+  _projectNameRenderer(item: ProjectApiModel) {
+    const project = item as ProjectApiModel;
+    return html`<span title="${project.ProjectDescription || ''}"
+      >${project.ProjectName}</span
+    >`;
   }
 
   sortProjects(a: ProjectApiModel, b: ProjectApiModel): number {
@@ -304,14 +319,16 @@ export class PageProjectsList extends PageElement {
         ProjectName,
         ProjectDescription,
         ArtefactsBuildRegex,
-        ArtefactsSubPaths
+        ArtefactsSubPaths,
+        LeanIXUrl
       }) =>
         filters.some(
           filter =>
             filter.test(ProjectName || '') ||
             filter.test(ProjectDescription || '') ||
             filter.test(ArtefactsBuildRegex || '') ||
-            filter.test(ArtefactsSubPaths || '')
+            filter.test(ArtefactsSubPaths || '') ||
+            filter.test(LeanIXUrl || '')
         )
     );
   }
@@ -323,7 +340,8 @@ export class PageProjectsList extends PageElement {
       ProjectName: '',
       ArtefactsBuildRegex: '',
       ArtefactsSubPaths: '',
-      ArtefactsUrl: ''
+      ArtefactsUrl: '',
+      LeanIXUrl: ''
     };
   }
 
@@ -378,14 +396,14 @@ export class PageProjectsList extends PageElement {
     n.open();
   }
 
-  private deleteProject(e: CustomEvent) {
-    const project = e.detail.Project as ProjectApiModel;
+  private async deleteProject(e: CustomEvent) {
+    const project = structuredClone(e.detail.Project as ProjectApiModel);
     this.selectedProject = project;
 
     if (
-      !confirm(
+      !(await confirmPrompt(
         `Are you sure you want to delete project "${project.ProjectName}"? This action cannot be undone.`
-      )
+      ))
     ) {
       this.selectedProject = this.getEmptyProj();
       return;
@@ -396,36 +414,38 @@ export class PageProjectsList extends PageElement {
       this.selectedProject = this.getEmptyProj();
       return;
     }
-    this.performDelete(id);
+    this.performDelete(id, project.Revision ?? undefined);
   }
 
-  private performDelete(projectId: number) {
-    const api = new RefDataProjectsApi();
-    api.refDataProjectsProjectIdDelete({ projectId }).subscribe(
-      (response: any) => {
-        const backendMessage = retrieveErrorMessage(response);
-        if (backendMessage) {
-          this.showSuccess(backendMessage);
-          this.getProjects();
-        } else {
-          console.error('Delete succeeded (no backend message)', response);
+  private performDelete(projectId: number, expectedRevision?: string) {
+    const api = new RefDataProjectsApi(dorcApiConfiguration);
+    api
+      .refDataProjectsProjectIdDelete({ projectId, expectedRevision })
+      .subscribe(
+        (response: any) => {
+          const backendMessage = retrieveErrorMessage(response);
+          if (backendMessage) {
+            this.showSuccess(backendMessage);
+            this.getProjects();
+          } else {
+            console.error('Delete succeeded (no backend message)', response);
+          }
+        },
+        (err: any) => {
+          console.error(err);
+          const backendMessage = retrieveErrorMessage(err);
+          if (backendMessage) {
+            this.showError(backendMessage);
+          } else {
+            console.error('Delete failed (no backend message)', err);
+          }
+        },
+        () => {
+          console.log(
+            `Delete operation completed for ${this.selectedProject.ProjectName}`
+          );
         }
-      },
-      (err: any) => {
-        console.error(err);
-        const backendMessage = retrieveErrorMessage(err);
-        if (backendMessage) {
-          this.showError(backendMessage);
-        } else {
-          console.error('Delete failed (no backend message)', err);
-        }
-      },
-      () => {
-        console.log(
-          `Delete operation completed for ${this.selectedProject.ProjectName}`
-        );
-      }
-    );
+      );
     this.selectedProject = this.getEmptyProj();
   }
 }
