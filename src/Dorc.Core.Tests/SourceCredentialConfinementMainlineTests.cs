@@ -252,7 +252,7 @@ namespace Dorc.Core.Tests
             var clientFactory = Substitute.For<IBuildServerClientFactory>();
             clientFactory.Create(SourceControlType.AzureDevOps).Returns(stubBuildClient);
 
-            var deployLibrary = new DeployLibrary(
+            var deployLibrary = new DeploymentRequestSubmitter(
                 projectsPds,
                 componentsPds,
                 Substitute.For<IManageProjectsPersistentSource>(),
@@ -609,7 +609,7 @@ namespace Dorc.Core.Tests
             envsPds.GetEnvironment("Dev", Arg.Any<ClaimsPrincipal>()).Returns(new EnvironmentApiModel { EnvironmentName = "Dev" });
             var requestsPds = Substitute.For<IRequestsPersistentSource>();
 
-            var sut = new DeployLibrary(
+            var sut = new DeploymentRequestSubmitter(
                 projectsPds,
                 componentsPds,
                 Substitute.For<IManageProjectsPersistentSource>(),

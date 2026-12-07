@@ -14,11 +14,28 @@ namespace Dorc.Core.BuildServer
     {
         private readonly ILoggerFactory _loggerFactory;
         private readonly ISourceHostAllowList _sourceHosts;
+        private readonly Func<string, IAzureDevOpsServerWebClient>? _clientFactory;
 
         public AzureDevOpsBuildServerClient(ILoggerFactory loggerFactory, ISourceHostAllowList sourceHosts)
+            : this(loggerFactory, sourceHosts, null)
+        {
+        }
+
+        internal AzureDevOpsBuildServerClient(
+            ILoggerFactory loggerFactory,
+            Func<string, IAzureDevOpsServerWebClient>? clientFactory)
+            : this(loggerFactory, null!, clientFactory)
+        {
+        }
+
+        internal AzureDevOpsBuildServerClient(
+            ILoggerFactory loggerFactory,
+            ISourceHostAllowList sourceHosts,
+            Func<string, IAzureDevOpsServerWebClient>? clientFactory)
         {
             _loggerFactory = loggerFactory;
             _sourceHosts = sourceHosts;
+            _clientFactory = clientFactory;
         }
 
         public IEnumerable<DeployableArtefact> GetDefinitions(string serverUrl, string projectPaths, string buildRegex)
@@ -87,7 +104,8 @@ namespace Dorc.Core.BuildServer
                 var artifacts = client.GetBuildArtifacts(serverUrl, tfsProject, (int)buildValue.Id);
                 if (artifacts.Count > 1)
                 {
-                    var drop = artifacts.FirstOrDefault(v => v.Name.Equals("drop"));
+                    var drop = artifacts.FirstOrDefault(v =>
+                        string.Equals(v.Name, "drop", StringComparison.OrdinalIgnoreCase));
                     if (drop != null) return drop.Resource.DownloadUrl;
                 }
                 else if (artifacts.Count == 1)
@@ -194,10 +212,12 @@ namespace Dorc.Core.BuildServer
             return (parts[0].Trim(), parts[1].Trim());
         }
 
-        private AzureDevOpsServerWebClient CreateClient(string serverUrl)
+        private IAzureDevOpsServerWebClient CreateClient(string serverUrl)
         {
-            return new AzureDevOpsServerWebClient(serverUrl,
-                _loggerFactory.CreateLogger<AzureDevOpsServerWebClient>(), _sourceHosts);
+            return _clientFactory != null
+                ? _clientFactory(serverUrl)
+                : new AzureDevOpsServerWebClient(serverUrl,
+                    _loggerFactory.CreateLogger<AzureDevOpsServerWebClient>(), _sourceHosts);
         }
     }
 }
