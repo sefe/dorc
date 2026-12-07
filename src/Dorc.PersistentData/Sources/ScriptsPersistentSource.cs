@@ -2,6 +2,7 @@
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
+using Dorc.PersistentData.Security;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
@@ -118,7 +119,7 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = _contextFactory.GetContext())
             {
-                var script = context.Scripts.FirstOrDefault(s => s.Id == id);
+                var script = context.Scripts.Include(s => s.Components).ThenInclude(c => c.Projects).FirstOrDefault(s => s.Id == id);
 
                 return MapToScriptApiModel(script);
             }
@@ -126,6 +127,13 @@ namespace Dorc.PersistentData.Sources
 
         public bool UpdateScript(ScriptApiModel script, IPrincipal user)
         {
+            var confinement = ScriptPathConfinement.Check(script.Path);
+            if (!confinement.Allowed)
+            {
+                throw new ArgumentOutOfRangeException(nameof(script),
+                    "Script '" + script.Name + "' has a path that cannot be accepted, because " + confinement.Reason);
+            }
+
             using (var context = _contextFactory.GetContext())
             {
                 var foundScript = context.Scripts.Include(s => s.Components).ThenInclude(c => c.Projects).FirstOrDefault(s => s.Id == script.Id);
@@ -169,23 +177,17 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
-        private static ScriptApiModel MapToScriptApiModel(Script script)
+        internal static ScriptApiModel MapToScriptApiModel(Script script)
         {
             if (script == null) return null;
 
-            var isEnabled = false;
-
-            if (script.Components != null)
-            {
-                foreach (var component in script.Components)
-                {
-                    isEnabled = component.IsEnabled == true;
-                }
-            }
+            var isEnabled = script.Components?.Any(c => c.IsEnabled == true) == true;
 
             return new ScriptApiModel
             {
                 Id = script.Id,
+                Revision = DeploymentDefinitions.ScriptRevision(script),
+                AffectedProjectIds = script.Components.SelectMany(c => c.Projects).Select(p => p.Id).Distinct().Order().ToArray(),
                 Name = script.Name,
                 Path = script.Path,
                 NonProdOnly = script.NonProdOnly,

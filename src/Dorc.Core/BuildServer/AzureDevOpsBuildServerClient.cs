@@ -12,10 +12,19 @@ namespace Dorc.Core.BuildServer
     public class AzureDevOpsBuildServerClient : IBuildServerClient
     {
         private readonly ILoggerFactory _loggerFactory;
+        private readonly Func<string, IAzureDevOpsServerWebClient>? _clientFactory;
 
         public AzureDevOpsBuildServerClient(ILoggerFactory loggerFactory)
+            : this(loggerFactory, null)
+        {
+        }
+
+        internal AzureDevOpsBuildServerClient(
+            ILoggerFactory loggerFactory,
+            Func<string, IAzureDevOpsServerWebClient>? clientFactory)
         {
             _loggerFactory = loggerFactory;
+            _clientFactory = clientFactory;
         }
 
         public IEnumerable<DeployableArtefact> GetDefinitions(string serverUrl, string projectPaths, string buildRegex)
@@ -73,17 +82,19 @@ namespace Dorc.Core.BuildServer
             var buildsFromDefinitionsAsync = await client.GetBuildsFromDefinitionsAsync(serverUrl,
                 new List<BuildDefinitionReference> { buildDefinitionReference }, cancellationToken: cancellationToken).ConfigureAwait(false);
 
-            var buildValue = buildsFromDefinitionsAsync.FirstOrDefault(build => build.Url.Equals(buildUrl));
+            var buildValue = buildsFromDefinitionsAsync.FirstOrDefault(build =>
+                build.Url.Equals(buildUrl) || build.Uri.ToString().Equals(buildUrl));
             if (buildValue == null)
                 throw new ApplicationException("Failed to locate the Build requested in Azure DevOps Server!");
 
             var tfsProjects = projectPaths.Split(';');
             foreach (var tfsProject in tfsProjects)
             {
-                var artifacts = client.GetBuildArtifacts(serverUrl, tfsProject, buildUrl);
+                var artifacts = client.GetBuildArtifacts(serverUrl, tfsProject, (int)buildValue.Id);
                 if (artifacts.Count > 1)
                 {
-                    var drop = artifacts.FirstOrDefault(v => v.Name.Equals("drop"));
+                    var drop = artifacts.FirstOrDefault(v =>
+                        string.Equals(v.Name, "drop", StringComparison.OrdinalIgnoreCase));
                     if (drop != null) return drop.Resource.DownloadUrl;
                 }
                 else if (artifacts.Count == 1)
@@ -175,6 +186,12 @@ namespace Dorc.Core.BuildServer
             return null;
         }
 
+        public Task<string?> TryReadArtifactFileTextAsync(string artifactDownloadUrl, string fileName)
+        {
+            var client = CreateClient(artifactDownloadUrl);
+            return client.TryReadArtifactFileTextAsync(artifactDownloadUrl, fileName);
+        }
+
         private static (string projectName, string buildDefName) ParseDefinitionName(string definitionName)
         {
             var parts = definitionName.Split(';');
@@ -184,10 +201,12 @@ namespace Dorc.Core.BuildServer
             return (parts[0].Trim(), parts[1].Trim());
         }
 
-        private AzureDevOpsServerWebClient CreateClient(string serverUrl)
+        private IAzureDevOpsServerWebClient CreateClient(string serverUrl)
         {
-            return new AzureDevOpsServerWebClient(serverUrl,
-                _loggerFactory.CreateLogger<AzureDevOpsServerWebClient>());
+            return _clientFactory != null
+                ? _clientFactory(serverUrl)
+                : new AzureDevOpsServerWebClient(serverUrl,
+                    _loggerFactory.CreateLogger<AzureDevOpsServerWebClient>());
         }
     }
 }
