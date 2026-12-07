@@ -1,4 +1,5 @@
-﻿using Dorc.Api.Interfaces;
+using Dorc.Api.Interfaces;
+using Dorc.Api.Properties;
 using Dorc.Api.Services;
 using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
@@ -9,6 +10,7 @@ using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Swashbuckle.AspNetCore.Annotations;
+using System.Text;
 
 namespace Dorc.Api.Controllers
 {
@@ -18,7 +20,7 @@ namespace Dorc.Api.Controllers
     [Route("api/[controller]")]
     public class PropertyValuesController : ControllerBase
     {
-        private readonly IPropertyValuesService _propertyValuesService;
+        private readonly IScopedPropertyValueEditor _scopedPropertyValueEditor;
         private readonly IPropertyValuesPersistentSource _propertyValuesPersistentSource;
         private readonly IVariableResolver _variableResolver;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
@@ -27,7 +29,7 @@ namespace Dorc.Api.Controllers
         private readonly IActiveDirectorySearcher _directorySearcher;
         private readonly ILogger<PropertyValuesController> _logger;
 
-        public PropertyValuesController(IPropertyValuesService propertyValuesService,
+        public PropertyValuesController(IScopedPropertyValueEditor scopedPropertyValueEditor,
             IPropertyValuesPersistentSource propertyValuesPersistentSource,
             [FromKeyedServices("VariableResolver")] IVariableResolver variableResolver,
             IEnvironmentsPersistentSource environmentsPersistentSource,
@@ -40,7 +42,7 @@ namespace Dorc.Api.Controllers
             _environmentsPersistentSource = environmentsPersistentSource;
             _variableResolver = variableResolver;
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
-            _propertyValuesService = propertyValuesService;
+            _scopedPropertyValueEditor = scopedPropertyValueEditor;
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _directorySearcher = directorySearcherFactory.GetEntraSearcher();
             _logger = logger;
@@ -62,7 +64,17 @@ namespace Dorc.Api.Controllers
             if (environment is not null)
             {
                 EnrichEnvironmentOwnerEmails(environment);
-                _variableScopeOptionsResolver.SetPropertyValues(_variableResolver, environment);
+                try
+                {
+                    _variableScopeOptionsResolver.SetPropertyValues(_variableResolver, environment);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    _logger.LogWarning(ex,
+                        "Unable to resolve scope options for environment ID {EnvironmentId}.",
+                        environment.EnvironmentId);
+                    return BadRequest(ex.Message);
+                }
             }
 
             var props = _variableResolver.LocalProperties();
@@ -155,7 +167,7 @@ namespace Dorc.Api.Controllers
                     canReadSecrets = _securityPrivilegesChecker.CanReadSecrets(User, environmentName);
                 }
 
-                var propertyValues = _propertyValuesService.GetPropertyValues(propertyName, environmentName,
+                var propertyValues = _scopedPropertyValueEditor.GetPropertyValues(propertyName, environmentName,
                     User)
                     .OrderBy(pv => !string.IsNullOrEmpty(pv.PropertyValueFilter))
                     .ThenBy(pv => pv.PropertyValueFilter)
@@ -179,15 +191,70 @@ namespace Dorc.Api.Controllers
 
             catch (NonEnoughRightsException e)
             {
-                return StatusCode(StatusCodes.Status403Forbidden, e);
+                return StatusCode(StatusCodes.Status403Forbidden, e.Message);
             }
 
             catch (Exception e)
             {
-                return StatusCode(StatusCodes.Status500InternalServerError, e);
+                return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
             }
         }
 
+
+        /// <summary>
+        /// Download non-secure property values for an environment as CSV
+        /// </summary>
+        /// <param name="environmentName"></param>
+        /// <returns></returns>
+        [HttpGet("non-secure-export")]
+        public IActionResult DownloadNonSecurePropertyValues(string environmentName)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName))
+            {
+                return BadRequest("environmentName is required");
+            }
+
+            try
+            {
+                var propertyValues = _scopedPropertyValueEditor
+                    .GetPropertyValues(null, environmentName, User)
+                    .Where(pv => !(pv.Property?.Secure ?? false))
+                    .ToList();
+
+                if (!propertyValues.Any())
+                {
+                    return NoContent();
+                }
+
+                var builder = new StringBuilder();
+                builder.AppendLine("PropertyName,Value,Is Secure");
+
+                foreach (var propertyValue in propertyValues)
+                {
+                    builder.AppendLine(
+                        $"{EscapeCsv(propertyValue.Property?.Name ?? string.Empty)},{EscapeCsv(propertyValue.Value ?? string.Empty)},FALSE");
+                }
+
+                var bytes = Encoding.UTF8.GetBytes(builder.ToString());
+                return File(bytes, "text/csv", $"{environmentName}-non-secure-variables.csv");
+            }
+            catch (NonEnoughRightsException e)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, e.Message);
+            }
+            catch (Exception e)
+            {
+                return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
+            }
+        }
+
+        private static string EscapeCsv(string value)
+        {
+            var escaped = value.Replace("\"", "\"\"");
+            return escaped.IndexOfAny(new[] { ',', '"', '\r', '\n' }) >= 0
+                ? $"\"{escaped}\""
+                : escaped;
+        }
 
         /// <summary>
         /// Edit property values
@@ -198,7 +265,7 @@ namespace Dorc.Api.Controllers
         [HttpPut]
         public IActionResult PutPropertyValue(IEnumerable<PropertyValueDto> propertyValuesToUpdate)
         {
-            return Ok(_propertyValuesService.PutPropertyValues(propertyValuesToUpdate, User));
+            return Ok(_scopedPropertyValueEditor.PutPropertyValues(propertyValuesToUpdate, User));
         }
 
         /// <summary>
@@ -210,7 +277,7 @@ namespace Dorc.Api.Controllers
         [HttpPost]
         public IActionResult PostPropertyValue(IEnumerable<PropertyValueDto> propertyValuesToCreate)
         {
-            return Ok(_propertyValuesService.PostPropertyValues(propertyValuesToCreate, User));
+            return Ok(_scopedPropertyValueEditor.PostPropertyValues(propertyValuesToCreate, User));
         }
 
         /// <summary>
@@ -222,7 +289,7 @@ namespace Dorc.Api.Controllers
         [HttpDelete]
         public IActionResult DeletePropertyValue(IEnumerable<PropertyValueDto> propertyValuesToDelete)
         {
-            return Ok(_propertyValuesService.DeletePropertyValues(propertyValuesToDelete, User));
+            return Ok(_scopedPropertyValueEditor.DeletePropertyValues(propertyValuesToDelete, User));
         }
     }
 }

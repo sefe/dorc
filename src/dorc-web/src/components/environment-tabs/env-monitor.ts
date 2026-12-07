@@ -12,7 +12,8 @@ import '@vaadin/grid/vaadin-grid-column';
 import '@vaadin/grid/vaadin-grid-filter';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/grid/vaadin-grid-sorter';
-import '@vaadin/icons/vaadin-icons';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import '@vaadin/text-field';
 import { css, PropertyValueMap } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
@@ -26,8 +27,6 @@ import {
   PagedDataSorting,
   RequestStatusesApi
 } from '../../apis/dorc-api';
-import '../../icons/iron-icons.js';
-import '../../icons/custom-icons.js';
 import { ErrorNotification } from '../../components/notifications/error-notification';
 import { getShortLogonName } from '../../helpers/user-extensions.js';
 import '../../components/connection-status-indicator';
@@ -48,6 +47,10 @@ import {
 } from '../../helpers/silent-grid-refresh';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import {
+  stopMonitorHub,
+  waitForMonitorHubStop
+} from '../../helpers/monitor-hub-connection';
 
 const username = 'Username';
 const status = 'Status';
@@ -193,6 +196,16 @@ export class EnvMonitor
       });
   };
 
+  private stopHubConnection(): Promise<void> {
+    if (!this.hubConnection) {
+      return Promise.resolve();
+    }
+    return stopMonitorHub(
+      this.hubConnection,
+      state => (this.hubConnectionState = state)
+    );
+  }
+
   constructor() {
     super();
 
@@ -213,6 +226,8 @@ export class EnvMonitor
 
         vaadin-grid {
           overflow: hidden;
+          flex: 1;
+          min-height: 0;
           height: 100%;
           --divider-color: rgb(223, 232, 239);
         }
@@ -230,6 +245,111 @@ export class EnvMonitor
 
         vaadin-grid::part(row) {
           cursor: pointer;
+        }
+
+        .id-badge {
+          font-size: var(--lumo-font-size-s);
+          color: var(--dorc-link-color, #58a6ff);
+          background: color-mix(
+            in srgb,
+            var(--dorc-link-color, #58a6ff) 10%,
+            transparent
+          );
+          border: 1px solid
+            color-mix(in srgb, var(--dorc-link-color, #58a6ff) 28%, transparent);
+          border-radius: 5px;
+          height: 24px;
+          padding: 0 8px;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+        }
+
+        .id-badge vaadin-icon {
+          width: 11px;
+          height: 11px;
+          color: currentColor;
+          flex-shrink: 0;
+        }
+
+        .details-primary {
+          color: var(--lumo-body-text-color);
+        }
+
+        .details-secondary {
+          font-size: var(--lumo-font-size-s);
+          color: var(--lumo-secondary-text-color);
+        }
+
+        .timings-stack {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          line-height: var(--lumo-line-height-s);
+          font-size: var(--lumo-font-size-s);
+          color: var(--lumo-secondary-text-color);
+        }
+
+        .timings-row {
+          display: flex;
+          align-items: baseline;
+          gap: 6px;
+        }
+
+        .timings-label {
+          color: var(--dorc-text-secondary);
+          min-width: 52px;
+        }
+
+        .cell-secondary {
+          font-size: var(--lumo-font-size-s);
+          color: var(--lumo-secondary-text-color);
+        }
+
+        .status-cell {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: var(--lumo-space-s);
+          width: 100%;
+          min-width: 245px;
+        }
+
+        .status-text {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          min-width: 85px;
+          flex-shrink: 0;
+        }
+
+        .status-text::before {
+          content: '';
+          width: 6px;
+          height: 6px;
+          border-radius: 50%;
+          background: currentColor;
+          flex-shrink: 0;
+        }
+
+        .status-text.status-ok {
+          color: var(--dorc-success-text, #3fb950);
+        }
+
+        .status-text.status-active {
+          color: var(--dorc-link-color, #58a6ff);
+        }
+
+        .status-text.status-warn {
+          color: var(--dorc-warning-text, #d29922);
+        }
+
+        .status-text.status-err {
+          color: var(--dorc-error-color, #f85149);
+        }
+
+        .status-text.status-muted {
+          color: var(--dorc-text-secondary, #8b949e);
         }
 
         .cover {
@@ -256,6 +376,14 @@ export class EnvMonitor
         ?hidden="${!this.isLoading && !this.isSearching}"
       ></dorc-spinner>
 
+      <connection-status-indicator
+        .state="${this.hubConnectionState}"
+        .autoRefresh="${this.autoRefresh}"
+        @toggle-auto-refresh="${() => {
+          void this.toggleAutoRefresh();
+        }}"
+      ></connection-status-indicator>
+
       <vaadin-grid
         id="grid"
         column-reordering-allowed
@@ -270,10 +398,7 @@ export class EnvMonitor
           path="Id"
           resizable
           auto-width
-          ${columnHeaderRenderer(this.idHeaderRenderer, [
-            this.hubConnectionState,
-            this.autoRefresh
-          ])}
+          ${columnHeaderRenderer(this.idHeaderRenderer, [])}
           ${columnBodyRenderer(this.idRenderer, [])}
         ></vaadin-grid-column>
         <vaadin-grid-column
@@ -304,14 +429,9 @@ export class EnvMonitor
           path="Status"
           header="Status"
           ${columnHeaderRenderer(this.statusHeaderRenderer, [])}
+          ${columnBodyRenderer(this.statusRenderer, [])}
           resizable
           auto-width
-        >
-        </vaadin-grid-column>
-        <vaadin-grid-column
-          ${columnBodyRenderer(this._requestControlsRenderer, [])}
-          resizable
-          width="100px"
         >
         </vaadin-grid-column>
         <vaadin-grid-column
@@ -328,7 +448,7 @@ export class EnvMonitor
         class="cover"
         style="z-index: 2; height: 400px"
         ?hidden="${!this.noResults}"
-        src="/hegsie_white_background_cartoon_geek_code_simple_icon_searching_12343b57-9c4e-45c6-b2f3-7765e8596718.png"
+        src="/modern-dorc-searching.webp"
         alt="No Results Found"
       />
     `;
@@ -379,14 +499,16 @@ export class EnvMonitor
     super.disconnectedCallback();
     this.removeEventListener('keydown', this._onHostKeyDown);
     if (this.hubConnection) {
-      this.hubConnection.stop().catch(err => {
-        console.error('Error stopping SignalR connection:', err);
-      });
+      void this.stopHubConnection();
     }
   }
 
   private async initializeSignalR() {
     this.hubConnection = DeploymentHub.getConnection();
+    await waitForMonitorHubStop(this.hubConnection);
+    if (!this.isConnected) {
+      return;
+    }
 
     getReceiverRegister('IDeploymentsEventsClient').register(
       this.hubConnection,
@@ -411,7 +533,7 @@ export class EnvMonitor
         })
         .catch(err => {
           console.error('Error starting SignalR connection:', err);
-          this.hubConnectionState = err.toString();
+          this.hubConnectionState = retrieveErrorMessage(err);
         });
     }
   }
@@ -425,21 +547,30 @@ export class EnvMonitor
     this.autoRefresh = !this.autoRefresh;
     if (!this.hubConnection) return;
     if (this.autoRefresh) {
+      await waitForMonitorHubStop(this.hubConnection);
+      if (!this.autoRefresh) {
+        return;
+      }
       if (this.hubConnection.state === HubConnectionState.Disconnected) {
         try {
           await this.hubConnection.start();
         } catch (err) {
+          if (!this.autoRefresh) {
+            return;
+          }
           console.error('Error starting SignalR connection:', err);
-          this.hubConnectionState = String(err);
+          this.hubConnectionState = retrieveErrorMessage(err);
           return;
         }
+      }
+      if (!this.autoRefresh) {
+        await this.stopHubConnection();
+        return;
       }
       this.hubConnectionState = this.hubConnection.state;
       this.refreshGrid();
     } else {
-      this.hubConnection.stop().catch(err => {
-        console.error('Error stopping SignalR connection:', err);
-      });
+      void this.stopHubConnection();
       this.hubConnectionState = this.hubConnection.state;
     }
   }
@@ -515,6 +646,9 @@ export class EnvMonitor
 
   private monitorRequestsLoaded() {
     this.isLoading = false;
+    requestAnimationFrame(() => {
+      this.grid?.recalculateColumnWidths();
+    });
   }
 
   updateGrid() {
@@ -547,12 +681,7 @@ export class EnvMonitor
     return html`
       <vaadin-vertical-layout>
         ${elements?.map(
-          element =>
-            html`<div
-              style="font-size: var(--lumo-font-size-s); color: var(--lumo-secondary-text-color);"
-            >
-              ${element}
-            </div>`
+          element => html`<div class="cell-secondary">${element}</div>`
         )}
       </vaadin-vertical-layout>
     `;
@@ -560,11 +689,7 @@ export class EnvMonitor
 
   private usernameRenderer(item: DeploymentRequestApiModel) {
     const request = item as DeploymentRequestApiModel;
-    return html` <div
-      style="font-size: var(--lumo-font-size-s); color: var(--lumo-secondary-text-color);"
-    >
-      ${request.UserName}
-    </div>`;
+    return html`<div class="cell-secondary">${request.UserName}</div>`;
   }
 
   private detailsRenderer = (item: DeploymentRequestApiModel) => {
@@ -572,12 +697,10 @@ export class EnvMonitor
     return html`
       <vaadin-horizontal-layout style="align-items: center;" theme="spacing">
         <vaadin-vertical-layout>
-          <div>${request.Project} - ${request.EnvironmentName}</div>
-          <div
-            style="font-size: var(--lumo-font-size-s); color: var(--lumo-secondary-text-color);"
-          >
-            ${request.BuildNumber}
+          <div class="details-primary">
+            ${request.Project} - ${request.EnvironmentName}
           </div>
+          <div class="details-secondary">${request.BuildNumber}</div>
         </vaadin-vertical-layout>
       </vaadin-horizontal-layout>
     `;
@@ -612,31 +735,37 @@ export class EnvMonitor
       );
     }
 
+    const started = `${sDate} ${sTime}`.trim();
+    const finished = `${cDate} ${cTime}`.trim();
+
     return html`
-      <vaadin-horizontal-layout style="align-items: center;" theme="spacing">
-        <vaadin-vertical-layout style="line-height: var(--lumo-line-height-s);">
-          <div
-            style="font-size: var(--lumo-font-size-s); color: var(--lumo-secondary-text-color);"
-          >
-            ${`${sDate} ${sTime}`}
-          </div>
-          <div
-            style="font-size: var(--lumo-font-size-s); color: var(--lumo-secondary-text-color);"
-          >
-            ${`${cDate} ${cTime}`}
-          </div>
-        </vaadin-vertical-layout>
-      </vaadin-horizontal-layout>
+      <div class="timings-stack">
+        ${
+          started
+            ? html`<div class="timings-row">
+                <span class="timings-label">Started</span>
+                <span>${started}</span>
+              </div>`
+            : html`<div class="timings-row"></div>`
+        }
+        ${
+          finished
+            ? html`<div class="timings-row">
+                <span class="timings-label">Finished</span>
+                <span>${finished}</span>
+              </div>`
+            : html`<div class="timings-row"></div>`
+        }
+      </div>
     `;
   };
 
   private idRenderer = (item: DeploymentRequestApiModel) => {
     const request = item;
     return html`
-      <span
-        style="font-size: var(--lumo-font-size-s); color: var(--lumo-secondary-text-color);"
-      >
-        ${request.Id}
+      <span class="id-badge">
+        <span>${request.Id}</span>
+        <vaadin-icon icon="dorc:external-link" aria-hidden="true"></vaadin-icon>
       </span>
     `;
   };
@@ -687,8 +816,40 @@ export class EnvMonitor
     grid.activeItem = item;
   };
 
+  private statusToneClass(status: string | null | undefined): string {
+    switch (status) {
+      case 'Completed':
+      case 'Complete':
+        return 'status-ok';
+      case 'Running':
+      case 'Requesting':
+      case 'Restarting':
+        return 'status-active';
+      case 'Pending':
+      case 'Paused':
+        return 'status-warn';
+      case 'Failed':
+      case 'Errored':
+        return 'status-err';
+      default:
+        return 'status-muted';
+    }
+  }
+
+  private statusRenderer = (item: DeploymentRequestApiModel) => {
+    return html`
+      <div class="status-cell">
+        <span class="status-text ${this.statusToneClass(item.Status)}"
+          >${item.Status}</span
+        >
+        ${this._requestControlsRenderer(item)}
+      </div>
+    `;
+  };
+
   _requestControlsRenderer(item: DeploymentRequestApiModel) {
     return html` <request-controls
+      @click="${(e: Event) => e.stopPropagation()}"
       .requestId=${item.Id ?? 0}
       .cancelable=${
         !!item.UserEditable &&
@@ -706,44 +867,6 @@ export class EnvMonitor
       style="align-items:center; gap:2px;"
       theme="spacing-xs"
     >
-      <connection-status-indicator
-        mode="toggle"
-        .state="${this.hubConnectionState}"
-        .autoRefresh="${this.autoRefresh}"
-        @toggle-auto-refresh="${() => {
-          void this.toggleAutoRefresh();
-        }}"
-      ></connection-status-indicator>
-
-      ${
-        !this.autoRefresh
-          ? html`
-              <vaadin-button
-                theme="icon small"
-                style="padding:0;margin:0"
-                aria-label="Manual refresh"
-                @click="${() => {
-                  const event = new CustomEvent('refresh-requests', {
-                    detail: {},
-                    bubbles: true,
-                    composed: true
-                  });
-                  this.dispatchEvent(event);
-                }}"
-              >
-                <vaadin-tooltip
-                  slot="tooltip"
-                  text="Manual refresh"
-                ></vaadin-tooltip>
-                <vaadin-icon
-                  icon="icons:refresh"
-                  style="color: cornflowerblue"
-                ></vaadin-icon>
-              </vaadin-button>
-            `
-          : null
-      }
-
       <vaadin-grid-sorter
         path="Id"
         direction="desc"
@@ -754,7 +877,7 @@ export class EnvMonitor
         placeholder="Id"
         clear-button-visible
         focus-target
-        style="width: 100px"
+        style="width: 75px"
         theme="small"
         @input="${(e: InputEvent) => {
           const textField = e.target as any;

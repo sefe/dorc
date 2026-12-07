@@ -64,10 +64,17 @@ namespace Dorc.Api.Controllers
                 }
             }
 
-            if (_rolePrivilegesChecker.IsAdmin(User))
+            var isAdmin = _rolePrivilegesChecker.IsAdmin(User);
+            var isPowerUser = _rolePrivilegesChecker.IsPowerUser(User);
+            if (isAdmin || isPowerUser)
             {
                 foreach (var item in getScopedPropertyValuesResponseDto.Items)
-                    item.UserEditable = true;
+                {
+                    if (isAdmin || string.IsNullOrEmpty(item.PropertyValueScope))
+                    {
+                        item.UserEditable = true;
+                    }
+                }
             }
 
             return Ok(getScopedPropertyValuesResponseDto);

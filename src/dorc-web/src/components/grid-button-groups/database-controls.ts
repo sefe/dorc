@@ -1,13 +1,11 @@
 import { confirmPrompt } from '../confirm-prompt';
 import { css, LitElement } from 'lit';
 import '@vaadin/button';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import { customElement, property } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import { styleMap } from 'lit/directives/style-map.js';
-import '../../icons/iron-icons.js';
-import '@vaadin/vaadin-lumo-styles/icons.js';
+import '../../icons/dorc-icons.js';
 import {
   ApiBoolResult,
   DatabaseApiModel,
@@ -65,7 +63,23 @@ export class DatabaseControls extends LitElement {
           text="Edit Database Details"
         ></vaadin-tooltip>
         <vaadin-icon
-          icon="lumo:edit"
+          icon="dorc:edit"
+          style=${styleMap(editStyles)}
+        ></vaadin-icon>
+      </vaadin-button>
+
+      <vaadin-button
+        aria-label="Edit Database Tags"
+        theme="icon"
+        @click="${this.manageDatabaseTags}"
+        ?disabled="${this.readonly}"
+      >
+        <vaadin-tooltip
+          slot="tooltip"
+          text="Edit Database Tags"
+        ></vaadin-tooltip>
+        <vaadin-icon
+          icon="dorc:tags"
           style=${styleMap(editStyles)}
         ></vaadin-icon>
       </vaadin-button>
@@ -78,7 +92,7 @@ export class DatabaseControls extends LitElement {
       >
         <vaadin-tooltip slot="tooltip" text="Delete database"></vaadin-tooltip>
         <vaadin-icon
-          icon="icons:delete"
+          icon="dorc:trash"
           style=${styleMap(unlinkStyles)}
         ></vaadin-icon>
       </vaadin-button>
@@ -144,5 +158,17 @@ export class DatabaseControls extends LitElement {
       }
     });
     this.dispatchEvent(event);
+  }
+
+  private manageDatabaseTags() {
+    this.dispatchEvent(
+      new CustomEvent('manage-database-tags', {
+        bubbles: true,
+        composed: true,
+        detail: {
+          database: this.databaseDetails
+        }
+      })
+    );
   }
 }
