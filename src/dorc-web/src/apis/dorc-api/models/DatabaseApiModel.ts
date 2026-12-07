@@ -11,6 +11,10 @@
  * Do not edit the class manually.
  */
 
+import type {
+    DatabaseType,
+} from './';
+
 /**
  * @export
  * @interface DatabaseApiModel
@@ -32,15 +36,20 @@ export interface DatabaseApiModel {
      */
     Name?: string | null;
     /**
-     * @type {string}
+     * @type {Array<string>}
      * @memberof DatabaseApiModel
      */
-    Type?: string | null;
+    Tags?: Array<string> | null;
     /**
      * @type {string}
      * @memberof DatabaseApiModel
      */
     ServerName?: string | null;
+    /**
+     * @type {DatabaseType}
+     * @memberof DatabaseApiModel
+     */
+    DatabaseType?: DatabaseType;
     /**
      * @type {string}
      * @memberof DatabaseApiModel
@@ -72,3 +81,5 @@ export interface DatabaseApiModel {
      */
     UnreachableSince?: string | null;
 }
+
+

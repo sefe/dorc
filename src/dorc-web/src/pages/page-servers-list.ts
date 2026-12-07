@@ -4,7 +4,7 @@ import '../components/dorc-spinner';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-column';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/icons/vaadin-icons';
+import '../icons/dorc-icons.js';
 import '@vaadin/grid/vaadin-grid-filter';
 import '@vaadin/icon';
 import '@vaadin/text-field';
@@ -51,7 +51,7 @@ import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 const environmentNames = 'EnvironmentNames';
 const name = 'Name';
 const osName = 'OsName';
-const applicationTags = 'ApplicationTags';
+const tags = 'Tags';
 
 @customElement('page-servers-list')
 export class PageServersList extends ResponsiveMixin(PageElement) {
@@ -75,7 +75,7 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
   environmentNamesFilter: string = '';
   nameFilter: string = '';
   osNameFilter: string = '';
-  applicationTagsFilter: string = '';
+  tagsFilter: string = '';
 
   static get styles() {
     return css`
@@ -221,7 +221,7 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
           ?hidden='${this._narrowScreen}'
         ></vaadin-grid-column>
         <vaadin-grid-column
-          ${columnBodyRenderer(this.applicationTagsRenderer, [])}
+          ${columnBodyRenderer(this.tagsRenderer, [])}
           resizable
           ${columnHeaderRenderer(this.appTagsHeaderRenderer, [])}
           ?hidden='${this._narrowScreen}'
@@ -254,7 +254,7 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
         class='cover'
         style='z-index: 2; height: 400px'
         ?hidden='${!this.noResults}'
-        src='/hegsie_white_background_cartoon_geek_code_simple_icon_searching_12343b57-9c4e-45c6-b2f3-7765e8596718.png'
+        src='/modern-dorc-searching.webp'
         alt='No Results Found'
       />
     `;
@@ -285,13 +285,10 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
         params.filters.push({ path: 'OsName', value: this.osNameFilter });
       }
 
-      if (
-        this.applicationTagsFilter !== '' &&
-        this.applicationTagsFilter !== undefined
-      ) {
+      if (this.tagsFilter !== '' && this.tagsFilter !== undefined) {
         params.filters.push({
-          path: 'ApplicationTags',
-          value: this.applicationTagsFilter
+          path: 'Tags',
+          value: this.tagsFilter
         });
       }
 
@@ -361,8 +358,8 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
         case osName:
           this.osNameFilter = value;
           break;
-        case applicationTags:
-          this.applicationTagsFilter = value;
+        case tags:
+          this.tagsFilter = value;
           break;
         case environmentNames:
           this.environmentNamesFilter = value;
@@ -467,7 +464,8 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
         }}"
       >
         <vaadin-icon
-          icon="vaadin:server"
+          slot="prefix"
+          icon="dorc:plus"
           style="color: var(--dorc-link-color)"
         ></vaadin-icon>
         Add Server...
@@ -557,12 +555,12 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
 
   appTagsHeaderRenderer() {
     return html`<vaadin-grid-sorter
-        path="ApplicationTags"
+        path="Tags"
         style="align-items: normal"
       ></vaadin-grid-sorter>
       <vaadin-text-field
         id="tags-search"
-        placeholder="Application Tags"
+        placeholder="Tags"
         clear-button-visible
         focus-target
         style="width: 200px"
@@ -572,7 +570,7 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
           this.dispatchEvent(
             new CustomEvent('searching-servers-started', {
               detail: {
-                field: applicationTags,
+                field: tags,
                 value: textField?.value
               },
               bubbles: true,
@@ -661,9 +659,8 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
     </server-controls>`;
   }
 
-  private applicationTagsRenderer = (item: ServerApiModel) => {
-    const server = item;
-    const appTags = splitTags(server.ApplicationTags);
+  private tagsRenderer = (server: ServerApiModel) => {
+    const appTags = splitTags(server.Tags);
 
     return html`
       ${map(
@@ -702,26 +699,26 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
     let title: string;
 
     if (lastChecked === null) {
-      statusHtml = html`<span style="color: gray;">Not checked</span>`;
+      statusHtml = html`<span style="color: var(--lumo-secondary-text-color);">Not checked</span>`;
       title = 'Connectivity has not been checked yet';
     } else if (isReachable === true) {
       statusHtml = html`<vaadin-icon
-          icon="vaadin:check-circle"
-          style="color: green;"
+          icon="dorc:check"
+          style="color: var(--lumo-success-color);"
         ></vaadin-icon>
         <span>Online</span>`;
       title = `Last checked: ${lastChecked.toLocaleString()}`;
     } else if (unreachableSince !== null && unreachableSince < oneWeekAgo) {
       statusHtml = html`<vaadin-icon
-          icon="vaadin:warning"
-          style="color: orange;"
+          icon="dorc:warning"
+          style="color: var(--lumo-error-color);"
         ></vaadin-icon>
         <span>Unreachable (7+ days)</span>`;
       title = `Unreachable since: ${unreachableSince.toLocaleString()}`;
     } else {
       statusHtml = html`<vaadin-icon
-          icon="vaadin:exclamation-circle"
-          style="color: #d4a017;"
+          icon="dorc:alert-circle"
+          style="color: var(--lumo-warning-text-color, var(--lumo-warning-color));"
         ></vaadin-icon>
         <span>Unreachable</span>`;
       title = `Unreachable since: ${unreachableSince ? unreachableSince.toLocaleString() : lastChecked.toLocaleString()}`;
@@ -848,7 +845,7 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
 
   private getEmptyServer(): ServerApiModel {
     return {
-      ApplicationTags: '',
+      Tags: [],
       Name: '',
       OsName: '',
       EnvironmentNames: [],
