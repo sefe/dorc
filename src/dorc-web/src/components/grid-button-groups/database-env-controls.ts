@@ -1,7 +1,6 @@
 import { confirmPrompt } from '../confirm-prompt';
 import { css, LitElement, nothing } from 'lit';
 import '@vaadin/button';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import { customElement, property } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
@@ -10,6 +9,7 @@ import {
   DatabaseApiModel,
   RefDataEnvironmentsDetailsApi
 } from '../../apis/dorc-api';
+import '../../icons/dorc-icons.js';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
 import type { DatabaseAccessView } from '../database-access-panel';
@@ -63,7 +63,7 @@ export class DatabaseEnvControls extends LitElement {
       >
         <vaadin-tooltip slot="tooltip" text="Detach database"></vaadin-tooltip>
         <vaadin-icon
-          icon="vaadin:unlink"
+          icon="dorc:unlink"
           style=${styleMap(unlinkStyles)}
         ></vaadin-icon>
       </vaadin-button>
@@ -78,7 +78,7 @@ export class DatabaseEnvControls extends LitElement {
           text="Edit Database Tags"
         ></vaadin-tooltip>
         <vaadin-icon
-          icon="vaadin:tags"
+          icon="dorc:tags"
           style=${styleMap(editStyles)}
         ></vaadin-icon>
       </vaadin-button>
@@ -88,13 +88,13 @@ export class DatabaseEnvControls extends LitElement {
               ${this.renderDatabaseAccessButton(
                 'permissions',
                 'Assign database permissions',
-                'vaadin:key',
+                'dorc:permissions-manage',
                 databaseAccessStyles
               )}
               ${this.renderDatabaseAccessButton(
                 'audit',
                 'Database access audit',
-                'vaadin:clipboard-text',
+                'dorc:audit-history',
                 databaseAccessStyles
               )}
             `

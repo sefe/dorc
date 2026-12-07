@@ -181,7 +181,7 @@ namespace Dorc.Core
             using (var dirSearcher = new DirectorySearcher(_activeDirectoryRoot)
             {
                 SearchScope = SearchScope.Subtree,
-                Filter = $"(objectSid={EncodeLdapBytes(sidBytes)})"
+                Filter = $"(objectSid={FormatSidForLdapFilter(sidBytes)})"
             })
             {
                 dirSearcher.PropertiesToLoad.Add("mail");        // smtp mail address
@@ -211,8 +211,8 @@ namespace Dorc.Core
             throw new ArgumentException($"Failed to locate an entity with SID: {sid}");
         }
 
-        internal static string EncodeLdapBytes(byte[] bytes) =>
-            string.Concat(bytes.Select(value => $"\\{value:X2}"));
+        internal static string FormatSidForLdapFilter(byte[] sidBytes) =>
+            string.Concat(sidBytes.Select(b => $"\\{b:X2}"));
 
         // Allowed characters for a directory search term. NOTE: the hyphen is intentionally last
         // so it is a literal, not a range. A previous version used "'-_" which is a character

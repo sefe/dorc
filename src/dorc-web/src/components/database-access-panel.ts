@@ -9,7 +9,7 @@ import '@vaadin/combo-box';
 import '@vaadin/text-field';
 import '@vaadin/radio-group';
 import '@vaadin/icon';
-import '@vaadin/icons';
+import '../icons/dorc-icons.js';
 import '@vaadin/tooltip';
 import type { ComboBoxValueChangedEvent } from '@vaadin/combo-box';
 import type { TextFieldValueChangedEvent } from '@vaadin/text-field';
@@ -1030,7 +1030,7 @@ export class DatabaseAccessPanel extends LitElement {
                               )!.Present = false;
                             })}
                           ><vaadin-icon
-                            icon="vaadin:close-small"
+                            icon="dorc:close"
                           ></vaadin-icon></vaadin-button
                       ></span>`
                   )}
