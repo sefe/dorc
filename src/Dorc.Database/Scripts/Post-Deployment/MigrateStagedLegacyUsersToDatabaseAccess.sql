@@ -21,12 +21,12 @@ BEGIN
     IF OBJECT_ID('tempdb..#StagedUsers') IS NOT NULL DROP TABLE #StagedUsers;
     CREATE TABLE #StagedUsers (
         [User_ID] INT NOT NULL PRIMARY KEY,
-        [Login_ID] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [Display_Name] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [Team] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [Login_Type] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
-        [LAN_ID] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [LAN_ID_Type] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL
+        [Login_ID] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [Display_Name] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [Team] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [Login_Type] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [LAN_ID] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [LAN_ID_Type] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL
     );
 
     IF OBJECT_ID('dbo.USERS_MIGRATION_STAGING', 'U') IS NOT NULL
@@ -35,13 +35,61 @@ BEGIN
         SELECT [User_ID], [Login_ID], [Display_Name], [Team], [Login_Type], [LAN_ID], [LAN_ID_Type]
         FROM [dbo].[USERS_MIGRATION_STAGING];
         SET @stagedUserCount = @@ROWCOUNT;
+
+        -- Strip leading/trailing spaces, tabs, CR, and LF (LTRIM/RTRIM only removes spaces on SQL Server 2016)
+        UPDATE #StagedUsers
+        SET [Login_ID] = CASE
+                WHEN [Login_ID] IS NULL THEN NULL
+                WHEN PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Login_ID] COLLATE Latin1_General_100_BIN2) = 0 THEN NULL
+                ELSE SUBSTRING([Login_ID],
+                    PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Login_ID] COLLATE Latin1_General_100_BIN2),
+                    (DATALENGTH([Login_ID]) / 2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Login_ID] COLLATE Latin1_General_100_BIN2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', REVERSE([Login_ID]) COLLATE Latin1_General_100_BIN2) + 2)
+            END,
+            [Display_Name] = CASE
+                WHEN [Display_Name] IS NULL THEN NULL
+                WHEN PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Display_Name] COLLATE Latin1_General_100_BIN2) = 0 THEN NULL
+                ELSE SUBSTRING([Display_Name],
+                    PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Display_Name] COLLATE Latin1_General_100_BIN2),
+                    (DATALENGTH([Display_Name]) / 2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Display_Name] COLLATE Latin1_General_100_BIN2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', REVERSE([Display_Name]) COLLATE Latin1_General_100_BIN2) + 2)
+            END,
+            [Login_Type] = CASE
+                WHEN [Login_Type] IS NULL THEN NULL
+                WHEN PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Login_Type] COLLATE Latin1_General_100_BIN2) = 0 THEN NULL
+                ELSE SUBSTRING([Login_Type],
+                    PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Login_Type] COLLATE Latin1_General_100_BIN2),
+                    (DATALENGTH([Login_Type]) / 2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Login_Type] COLLATE Latin1_General_100_BIN2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', REVERSE([Login_Type]) COLLATE Latin1_General_100_BIN2) + 2)
+            END,
+            [LAN_ID] = CASE
+                WHEN [LAN_ID] IS NULL THEN NULL
+                WHEN PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [LAN_ID] COLLATE Latin1_General_100_BIN2) = 0 THEN NULL
+                ELSE SUBSTRING([LAN_ID],
+                    PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [LAN_ID] COLLATE Latin1_General_100_BIN2),
+                    (DATALENGTH([LAN_ID]) / 2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [LAN_ID] COLLATE Latin1_General_100_BIN2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', REVERSE([LAN_ID]) COLLATE Latin1_General_100_BIN2) + 2)
+            END,
+            [LAN_ID_Type] = CASE
+                WHEN [LAN_ID_Type] IS NULL THEN NULL
+                WHEN PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [LAN_ID_Type] COLLATE Latin1_General_100_BIN2) = 0 THEN NULL
+                ELSE SUBSTRING([LAN_ID_Type],
+                    PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [LAN_ID_Type] COLLATE Latin1_General_100_BIN2),
+                    (DATALENGTH([LAN_ID_Type]) / 2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [LAN_ID_Type] COLLATE Latin1_General_100_BIN2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', REVERSE([LAN_ID_Type]) COLLATE Latin1_General_100_BIN2) + 2)
+            END;
     END
 
     IF OBJECT_ID('tempdb..#StagedPermissions') IS NOT NULL DROP TABLE #StagedPermissions;
     CREATE TABLE #StagedPermissions (
         [Permission_ID] INT NOT NULL PRIMARY KEY,
-        [Permission_Name] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [Display_Name] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL
+        [Permission_Name] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [Display_Name] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL
     );
 
     IF OBJECT_ID('dbo.PERMISSION_MIGRATION_STAGING', 'U') IS NOT NULL
@@ -50,6 +98,26 @@ BEGIN
         SELECT [Permission_ID], [Permission_Name], [Display_Name]
         FROM [dbo].[PERMISSION_MIGRATION_STAGING];
         SET @stagedPermissionCount = @@ROWCOUNT;
+
+        UPDATE #StagedPermissions
+        SET [Permission_Name] = CASE
+                WHEN [Permission_Name] IS NULL THEN NULL
+                WHEN PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Permission_Name] COLLATE Latin1_General_100_BIN2) = 0 THEN NULL
+                ELSE SUBSTRING([Permission_Name],
+                    PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Permission_Name] COLLATE Latin1_General_100_BIN2),
+                    (DATALENGTH([Permission_Name]) / 2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Permission_Name] COLLATE Latin1_General_100_BIN2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', REVERSE([Permission_Name]) COLLATE Latin1_General_100_BIN2) + 2)
+            END,
+            [Display_Name] = CASE
+                WHEN [Display_Name] IS NULL THEN NULL
+                WHEN PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Display_Name] COLLATE Latin1_General_100_BIN2) = 0 THEN NULL
+                ELSE SUBSTRING([Display_Name],
+                    PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Display_Name] COLLATE Latin1_General_100_BIN2),
+                    (DATALENGTH([Display_Name]) / 2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', [Display_Name] COLLATE Latin1_General_100_BIN2)
+                        - PATINDEX(N'%[^ ' + CHAR(9) + CHAR(10) + CHAR(13) + N']%', REVERSE([Display_Name]) COLLATE Latin1_General_100_BIN2) + 2)
+            END;
     END
 
     IF OBJECT_ID('tempdb..#EvaluatedAssignments') IS NOT NULL DROP TABLE #EvaluatedAssignments;
@@ -62,19 +130,19 @@ BEGIN
         [DatabaseType] NVARCHAR(32) COLLATE DATABASE_DEFAULT NULL,
         [EnvironmentNames] NVARCHAR(1024) COLLATE DATABASE_DEFAULT NULL,
         [LegacyUserId] INT NULL,
-        [LegacyLoginName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [LegacyDisplayName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [LegacyLoginType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
-        [LegacyLanId] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [LegacyLanIdType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyLoginName] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyDisplayName] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyLoginType] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyLanId] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyLanIdType] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
         [LegacyPermissionId] INT NULL,
-        [LegacyPermissionName] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [EffectiveLogin] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [NormalizedLoginType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
-        [NormalizedLanIdType] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
+        [LegacyPermissionName] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [EffectiveLogin] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [NormalizedLoginType] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
+        [NormalizedLanIdType] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
         [PrincipalKind] NVARCHAR(32) COLLATE DATABASE_DEFAULT NULL,
         [ResolvedDirectoryId] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
-        [EffectiveRole] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL,
+        [EffectiveRole] NVARCHAR(512) COLLATE DATABASE_DEFAULT NULL,
         [IssueCode] NVARCHAR(64) COLLATE DATABASE_DEFAULT NULL,
         [Detail] NVARCHAR(1024) COLLATE DATABASE_DEFAULT NULL
     );
@@ -147,7 +215,7 @@ BEGIN
         WHERE [IssueCode] IS NULL
           AND [DatabaseType] <> N'SqlServer';
 
-        -- 3. Invalid or protected roles (excluding db_owner which has its own review code)
+        -- 3. Invalid or protected roles
         UPDATE #EvaluatedAssignments
         SET [IssueCode] = N'ProtectedRoleBlocked',
             [Detail] = N'Roles public, db_securityadmin, db_accessadmin, unrecognized db_* fixed roles, and invalid SQL identifiers cannot be managed automatically.'
@@ -155,7 +223,7 @@ BEGIN
           AND (
               [EffectiveRole] IS NULL
               OR LEN([EffectiveRole]) > 128
-              OR PATINDEX(N'%[' + CHAR(1) + N'-' + CHAR(31) + CHAR(127) + N']%', [EffectiveRole]) > 0
+              OR PATINDEX(N'%[' + CHAR(1) + N'-' + CHAR(31) + CHAR(127) + N']%', [EffectiveRole] COLLATE Latin1_General_100_BIN2) > 0
               OR CHARINDEX(NCHAR(0), [EffectiveRole] COLLATE Latin1_General_100_BIN2) > 0
               OR LOWER([EffectiveRole]) IN (N'public', N'db_securityadmin', N'db_accessadmin')
               OR (LOWER([EffectiveRole]) LIKE N'db[_]%'
@@ -179,7 +247,7 @@ BEGIN
           AND (
               [EffectiveLogin] IS NULL
               OR LEN([EffectiveLogin]) > 128
-              OR PATINDEX(N'%[' + CHAR(1) + N'-' + CHAR(31) + CHAR(127) + N']%', [EffectiveLogin]) > 0
+              OR PATINDEX(N'%[' + CHAR(1) + N'-' + CHAR(31) + CHAR(127) + N']%', [EffectiveLogin] COLLATE Latin1_General_100_BIN2) > 0
               OR CHARINDEX(NCHAR(0), [EffectiveLogin] COLLATE Latin1_General_100_BIN2) > 0
               OR LOWER([EffectiveLogin]) IN (N'dbo', N'guest', N'sys', N'information_schema', N'public', N'sa')
               OR LEFT([EffectiveLogin], 2) = N'##'
@@ -219,7 +287,7 @@ BEGIN
 
         IF OBJECT_ID('tempdb..#ResolvedWindowsSids') IS NOT NULL DROP TABLE #ResolvedWindowsSids;
         CREATE TABLE #ResolvedWindowsSids (
-            [EffectiveLogin] NVARCHAR(256) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY,
+            [EffectiveLogin] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY,
             [SidBin] VARBINARY(85) NULL,
             [SubCount] TINYINT NOT NULL DEFAULT 0,
             [ResolvedDirectoryId] NVARCHAR(256) COLLATE DATABASE_DEFAULT NULL
@@ -279,14 +347,7 @@ BEGIN
           AND [NormalizedLoginType] = N'windows'
           AND [ResolvedDirectoryId] IS NULL;
 
-        -- 8. db_owner assignments require explicit post-release owner/admin review & grant
-        UPDATE #EvaluatedAssignments
-        SET [IssueCode] = N'PrivilegeReviewRequired',
-            [Detail] = N'Full database control (db_owner) is not auto-granted during deployment migration. An owner or administrator of every attached environment must review and grant db_owner or a least-privilege role in DOrc Database Access.'
-        WHERE [IssueCode] IS NULL
-          AND LOWER([EffectiveRole]) = N'db_owner';
-
-        -- 9. Detect per-database conflicts among remaining candidate assignments:
+        -- 8. Detect per-database conflicts among remaining candidate assignments:
         --    a) Multiple distinct LegacyUserIds resolving to the same EffectiveLogin or DirectoryId on the same database
         UPDATE e
         SET [IssueCode] = N'ConflictingPrincipal',

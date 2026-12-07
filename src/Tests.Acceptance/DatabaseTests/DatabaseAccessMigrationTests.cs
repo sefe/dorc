@@ -114,17 +114,17 @@ namespace Tests.Acceptance.DatabaseTests
                 -- Legacy schema objects as present on an existing DOrc database
                 CREATE TABLE [dbo].[USERS] (
                     [User_ID] INT IDENTITY(1,1) NOT NULL CONSTRAINT [USERS_User_ID_pk] PRIMARY KEY CLUSTERED,
-                    [Login_ID] NVARCHAR(50) NULL,
-                    [Display_Name] NVARCHAR(50) NULL,
-                    [Team] NVARCHAR(50) NULL,
-                    [Login_Type] NVARCHAR(50) NULL,
-                    [LAN_ID] NVARCHAR(50) NULL,
-                    [LAN_ID_Type] NVARCHAR(50) NULL
+                    [Login_ID] NCHAR(512) NULL,
+                    [Display_Name] NVARCHAR(512) NULL,
+                    [Team] NVARCHAR(512) NULL,
+                    [Login_Type] NVARCHAR(512) NULL,
+                    [LAN_ID] NVARCHAR(512) NULL,
+                    [LAN_ID_Type] NVARCHAR(512) NULL
                 );
                 CREATE TABLE [dbo].[PERMISSION] (
                     [Permission_ID] INT IDENTITY(1,1) NOT NULL CONSTRAINT [PERMISSION_Permission_ID_pk] PRIMARY KEY CLUSTERED,
-                    [Permission_Name] NVARCHAR(50) NULL,
-                    [Display_Name] NVARCHAR(50) NULL
+                    [Permission_Name] NVARCHAR(512) NULL,
+                    [Display_Name] NVARCHAR(512) NULL
                 );
                 CREATE TABLE [dbo].[ENVIRONMENT_USER_MAP] (
                     [DB_ID] INT NULL,
@@ -164,7 +164,10 @@ namespace Tests.Acceptance.DatabaseTests
                     (8, N'dup_login', N'Dup A', N'Ops', N'SQL', N'dup_login', N'SQL'),
                     (9, N'dup_login', N'Dup B', N'Ops', N'Endur', N'dup_login', N'Endur'),
                     (10, N'revoked_login', N'Previously Revoked', N'Ops', N'SQL', N'revoked_login', N'SQL'),
-                    (11, N'app_custom_role', N'Colliding User', N'Ops', N'SQL', N'app_custom_role', N'SQL');
+                    (11, N'app_custom_role', N'Colliding User', N'Ops', N'SQL', N'app_custom_role', N'SQL'),
+                    (15, N'svc_crlf' + CHAR(13) + CHAR(10), N'Trailing CRLF Login', N'Ops', N'SQL', N'svc_crlf' + CHAR(13) + CHAR(10), N'SQL'),
+                    (16, N'bad' + CHAR(10) + N'login', N'Embedded LF Login', N'Ops', N'SQL', N'bad' + CHAR(10) + N'login', N'SQL'),
+                    (17, REPLICATE(N'a', 300), N'Overlong Login', N'Ops', N'SQL', REPLICATE(N'a', 300), N'SQL');
                 SET IDENTITY_INSERT [dbo].[USERS] OFF;
                 INSERT INTO [deploy].[EnvironmentDelegatedUser] ([EnvId], [UserId]) VALUES (@envEu, 1);
 
@@ -173,7 +176,9 @@ namespace Tests.Acceptance.DatabaseTests
                     (1, N'db_datareader', N'Data Reader'),
                     (2, N'app_custom_role', N'Custom Role'),
                     (3, N'db_owner', N'DB Owner'),
-                    (4, N'db_securityadmin', N'Security Admin');
+                    (4, N'db_securityadmin', N'Security Admin'),
+                    (5, N'db_ddladmin' + CHAR(13) + CHAR(10), N'DDL Admin Trailing CRLF'),
+                    (6, N'bad' + CHAR(10) + N'role', N'Embedded LF Role');
                 SET IDENTITY_INSERT [dbo].[PERMISSION] OFF;
 
                 INSERT INTO [dbo].[ENVIRONMENT_USER_MAP] ([DB_ID], [User_ID], [Permission_ID]) VALUES
@@ -184,10 +189,14 @@ namespace Tests.Acceptance.DatabaseTests
                     (@db1, 3, 1),     -- Windows group BUILTIN\Users (S-1-5-32-545 on Windows SQL Server)
                     (@db1, 12, 1),    -- Windows user NT AUTHORITY\NETWORK SERVICE (S-1-5-20 on Windows SQL Server)
                     (@db1, 13, 1),    -- UnresolvedWindowsAccount (CORP\missing_readers_954)
-                    (@db1, 14, 1),    -- UnsupportedLoginType (Windows LAN_ID_Type='Service')
-                    (@db1, 4, 3),     -- PrivilegeReviewRequired (db_owner)
+                    (@db1, 14, 1),    -- InvalidWindowsIdentityType (Windows LAN_ID_Type='Service')
+                    (@db1, 4, 3),     -- Migrated db_owner (reference-only Managed = 0)
+                    (@db1, 15, 5),    -- Migrated after stripping trailing CRLF on login and db_ddladmin role
                     (@db1, 1, 4),     -- ProtectedRoleBlocked (db_securityadmin)
+                    (@db1, 1, 6),     -- ProtectedRoleBlocked (embedded LF in role name)
                     (@db1, 5, 1),     -- ProtectedPrincipalBlocked (sa)
+                    (@db1, 16, 1),    -- ProtectedPrincipalBlocked (embedded LF in login name)
+                    (@db1, 17, 1),    -- ProtectedPrincipalBlocked (300-char legacy NCHAR(512) login > 128)
                     (@db1, 6, 1),     -- ConflictingPrincipal (Login_ID <> LAN_ID)
                     (@db1, 7, 1),     -- UnsupportedLoginType (OAuth)
                     (@db1, 8, 1),     -- ConflictingPrincipal (duplicate login on @db1)
@@ -214,9 +223,13 @@ namespace Tests.Acceptance.DatabaseTests
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'dbo.PERMISSION_MIGRATION_STAGING', N'U'), 0)"));
             Assert.AreEqual(0, ExecuteScalarInt("SELECT ISNULL(OBJECT_ID(N'dbo.ENVIRONMENT_USER_MAP_MIGRATION_STAGING', N'U'), 0)"));
 
-            // Clean Native SQL & LAN_ID fallback assignments migrated into catalog and per-database memberships
+            // Clean Native SQL, LAN_ID fallback, db_owner, and trimmed CRLF assignments migrated into catalog and per-database memberships
             Assert.AreEqual(1, ExecuteScalarInt("SELECT COUNT(*) FROM [deploy].[DatabaseAccessPrincipalCatalog] WHERE [Name] = N'svc_sql' AND [Kind] = N'Native'"));
             Assert.AreEqual(1, ExecuteScalarInt("SELECT COUNT(*) FROM [deploy].[DatabaseAccessPrincipalCatalog] WHERE [Name] = N'svc_cmdlet' AND [Kind] = N'Native'"));
+            Assert.AreEqual(1, ExecuteScalarInt("SELECT COUNT(*) FROM [deploy].[DatabaseAccessPrincipalCatalog] WHERE [Name] = N'svc_owner' AND [Kind] = N'Native'"));
+            Assert.AreEqual(1, ExecuteScalarInt("SELECT COUNT(*) FROM [deploy].[DatabaseAccessPrincipalCatalog] WHERE [Name] = N'svc_crlf' AND [Kind] = N'Native'"));
+            Assert.AreEqual(1, ExecuteScalarInt("SELECT COUNT(*) FROM [deploy].[DatabaseAccessRoleBinding] rb JOIN [deploy].[DatabaseAccessRoleCatalog] rc ON rc.[Id] = rb.[RoleId] WHERE rc.[Name] = N'db_owner' AND rb.[Managed] = 0 AND rb.[Present] = 1"));
+            Assert.AreEqual(1, ExecuteScalarInt("SELECT COUNT(*) FROM [deploy].[DatabaseAccessRoleBinding] rb JOIN [deploy].[DatabaseAccessRoleCatalog] rc ON rc.[Id] = rb.[RoleId] WHERE rc.[Name] = N'db_ddladmin' AND rb.[Managed] = 0 AND rb.[Present] = 1"));
 
             foreach (var account in resolvedWindowsAccounts)
             {
@@ -225,9 +238,9 @@ namespace Tests.Acceptance.DatabaseTests
                     ExecuteScalarInt($"SELECT COUNT(*) FROM [deploy].[DatabaseAccessPrincipalCatalog] WHERE [Name] = N'{account.AccountName}' AND [Kind] = N'{account.ExpectedKind}' AND [DirectoryId] = N'{account.ExpectedSid}' AND [LoginName] IS NULL"));
             }
 
-            var expectedMigratedCount = 4 + resolvedWindowsCount;
+            var expectedMigratedCount = 6 + resolvedWindowsCount;
             Assert.AreEqual(expectedMigratedCount, ExecuteScalarInt("SELECT COUNT(*) FROM [deploy].[DatabaseAccessRoleMembership] WHERE [Present] = 1"));
-            Assert.Contains($"Migrated automatically: {expectedMigratedCount} assignment(s) across 2 database(s) (Native SQL=4, Windows AD/SAM={resolvedWindowsCount})", reportText, reportText);
+            Assert.Contains($"Migrated automatically: {expectedMigratedCount} assignment(s) across 2 database(s) (Native SQL=6, Windows AD/SAM={resolvedWindowsCount})", reportText, reportText);
             Assert.Contains($"UnresolvedWindowsAccount: {unresolvedWindowsCount}", reportText, reportText);
 
             Assert.AreEqual(4, ExecuteScalarInt("SELECT [Revision] FROM [deploy].[DatabaseAccessConfiguration] c JOIN [deploy].[Database] d ON d.[Id] = c.[DatabaseId] WHERE d.[Name] = N'trade-db-2'"));
@@ -235,18 +248,17 @@ namespace Tests.Acceptance.DatabaseTests
 
             // Verify plain-text report in SQL / dacpac deployment log contains every category, environment context, and remediation note
             Assert.Contains("DOrc Legacy Database Access Migration Report", reportText, reportText);
-            Assert.Contains("Staged legacy records: Users=14, Permissions=4, Distinct assignments=19", reportText, reportText);
+            Assert.Contains("Staged legacy records: Users=17, Permissions=6, Distinct assignments=23", reportText, reportText);
             Assert.Contains("Envs=Prod-EU, Prod-US", reportText, reportText);
-            Assert.Contains("PrivilegeReviewRequired: 1", reportText, reportText);
-            Assert.Contains("ProtectedRoleBlocked: 1", reportText, reportText);
-            Assert.Contains("ProtectedPrincipalBlocked: 1", reportText, reportText);
+            Assert.DoesNotContain("PrivilegeReviewRequired", reportText, reportText);
+            Assert.Contains("ProtectedRoleBlocked: 2", reportText, reportText);
+            Assert.Contains("ProtectedPrincipalBlocked: 3", reportText, reportText);
             Assert.Contains("InvalidWindowsIdentityType: 1", reportText, reportText);
             Assert.Contains("UnsupportedLoginType: 1", reportText, reportText);
             Assert.Contains("UnsupportedProvider: 1", reportText, reportText);
             Assert.Contains("OrphanedAssignment: 1", reportText, reportText);
             Assert.Contains("ConflictingPrincipal: 5", reportText, reportText);
             Assert.Contains("CORP\\missing_readers_954", reportText, reportText);
-            Assert.Contains("Role=db_owner [PermissionId=3]", reportText, reportText);
 
             // Second publish is a no-op because legacy tables are already retired
             Assert.DoesNotContain("DOrc Legacy Database Access Migration Report", string.Join("\n", secondRunMessages));
