@@ -46,6 +46,8 @@ export class RequestStatusCard extends LitElement {
   @state()
   buildNumberHref = '';
 
+  private buildNumberHrefProject?: string;
+
   @state()
   dialogOpened = false;
 
@@ -536,13 +538,23 @@ export class RequestStatusCard extends LitElement {
     return new Date(dateVal ?? '').toLocaleString();
   }
 
-  protected firstUpdated(_changedProperties: PropertyValues) {
-    super.firstUpdated(_changedProperties);
+  protected willUpdate(_changedProperties: PropertyValues) {
+    super.willUpdate(_changedProperties);
+
+    if (_changedProperties.has('deployRequest')) {
+      this.loadBuildNumberHref();
+    }
+  }
+
+  private loadBuildNumberHref() {
+    const projectName = this.deployRequest?.Project;
+    if (!projectName || projectName === this.buildNumberHrefProject) return;
+    this.buildNumberHrefProject = projectName;
 
     const projectsApi = new RefDataProjectsApi(dorcApiConfiguration);
     projectsApi
       .refDataProjectsProjectNameGet({
-        projectName: this.deployRequest?.Project ?? ''
+        projectName
       })
       .subscribe({
         next: (project: ProjectApiModel) => {
