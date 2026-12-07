@@ -42,16 +42,10 @@ const EXPECTED_CANONICAL_ICON_NAMES: readonly string[] = [
   'control-center',
   'scan-discover',
   'password-reset',
-  'users',
-  'login-windows',
-  'login-endur',
-  'login-sql',
-  'permissions-view',
   'permissions-manage',
   'permission-revoke',
   'access-control',
   'secret',
-  'sql-role',
   'credentials',
   'unlock',
   'plus',
@@ -107,13 +101,13 @@ const EXPECTED_CANONICAL_ICON_NAMES: readonly string[] = [
 ];
 
 describe('dorc:* canonical iconset registry', () => {
-  it('registers <vaadin-iconset name="dorc"> with strictly the expected 94 canonical Tier-1 icon IDs', () => {
+  it('registers <vaadin-iconset name="dorc"> with strictly the expected 88 canonical Tier-1 icon IDs', () => {
     const iconset = document.querySelector('vaadin-iconset[name="dorc"]');
     expect(iconset).not.toBeNull();
     expect(iconset?.getAttribute('size')).toBe('24');
 
-    expect(EXPECTED_CANONICAL_ICON_NAMES).toHaveLength(94);
-    expect(new Set(EXPECTED_CANONICAL_ICON_NAMES).size).toBe(94);
+    expect(EXPECTED_CANONICAL_ICON_NAMES).toHaveLength(88);
+    expect(new Set(EXPECTED_CANONICAL_ICON_NAMES).size).toBe(88);
     expect([...DORC_ICON_NAMES]).toEqual(EXPECTED_CANONICAL_ICON_NAMES);
 
     // Vaadin 25 indexes querySelectorAll('[id]') — ensure no inner <path id="..."> leaks into the index
@@ -183,8 +177,6 @@ describe('dorc:* canonical iconset registry', () => {
     ['play', 'plan-deploy'],
     ['search', 'scan-discover'],
     ['decline', 'close'],
-    ['permissions-manage', 'permissions-view'],
-    ['permissions-view', 'users'],
     ['environment-details', 'server'],
     ['environment-details', 'config-options'],
     ['environment-history', 'audit-history'],
@@ -192,9 +184,7 @@ describe('dorc:* canonical iconset registry', () => {
     ['trash', 'permission-revoke'],
     ['unlink', 'permission-revoke'],
     ['access-control', 'secret'],
-    ['sql-role', 'credentials'],
     ['database', 'terraform-state'],
-    ['database', 'login-sql'],
     ['container', 'environments'],
     ['environments', 'component-deployments'],
     ['container', 'bundles'],
@@ -476,7 +466,6 @@ describe('Step 4 semantic de-conflation across split action controls', () => {
     await import('../../src/components/grid-button-groups/daemon-controls.js');
     await import('../../src/components/grid-button-groups/access-control-controls.js');
     await import('../../src/components/deploy/property-override-controls.js');
-    await import('../../src/components/view-database-permissions.js');
 
     const reqControls = await fixture<HTMLElement>(
       html`<request-controls .canRestart=${true}></request-controls>`
@@ -517,26 +506,6 @@ describe('Step 4 semantic de-conflation across split action controls', () => {
         )
         ?.getAttribute('icon')
     ).toBe('dorc:clear-value');
-
-    const dbPerms = await fixture<
-      HTMLElement & {
-        userPermissionList: Array<{ Role: string }>;
-        updateComplete: Promise<boolean>;
-      }
-    >(html`<view-database-permissions></view-database-permissions>`);
-    dbPerms.userPermissionList = [{ Role: 'db_datareader' }];
-    await dbPerms.updateComplete;
-
-    const revokeBtn = dbPerms.shadowRoot?.querySelector(
-      'vaadin-button[aria-label="Revoke permission"]'
-    );
-    expect(revokeBtn).not.toBeNull();
-    expect(revokeBtn?.querySelector('vaadin-icon')?.getAttribute('icon')).toBe(
-      'dorc:permission-revoke'
-    );
-    expect(
-      revokeBtn?.querySelector('vaadin-tooltip')?.getAttribute('text')
-    ).toBe('Revoke permission');
   });
 });
 
@@ -684,44 +653,8 @@ describe('Step 5 legacy icon button & Polymer component retirement', () => {
     expect(treeNode.shadowRoot?.activeElement).toBe(trigger);
   });
 
-  it('replaces unregistered <paper-listbox> and <paper-item> in edit-database-permissions and add-edit-database', async () => {
-    await import('../../src/components/edit-database-permissions.js');
+  it('replaces unregistered <paper-item> in add-edit-database', async () => {
     await import('../../src/components/add-edit-database.js');
-
-    const editPerms = await fixture<
-      HTMLElement & {
-        userPermissionList: Array<{
-          Id: number;
-          User: string;
-          Role: string;
-          DbType: string;
-        }>;
-        readonly: boolean;
-        updateComplete: Promise<boolean>;
-      }
-    >(html`<edit-database-permissions></edit-database-permissions>`);
-    editPerms.readonly = false;
-    editPerms.userPermissionList = [
-      { Id: 7, User: 'svc_deploy', Role: 'db_owner', DbType: 'MSSQL' }
-    ];
-    await editPerms.updateComplete;
-
-    expect(editPerms.shadowRoot?.querySelector('paper-listbox')).toBeNull();
-    expect(editPerms.shadowRoot?.querySelector('paper-item')).toBeNull();
-    expect(
-      editPerms.shadowRoot?.querySelector('ul.permissions-list')
-    ).not.toBeNull();
-    expect(
-      editPerms.shadowRoot?.querySelectorAll('li.permission-row').length
-    ).toBe(1);
-
-    const revokeBtn = editPerms.shadowRoot?.querySelector(
-      'vaadin-button[aria-label="Revoke permission"]'
-    );
-    expect(revokeBtn).not.toBeNull();
-    expect(revokeBtn?.querySelector('vaadin-icon')?.getAttribute('icon')).toBe(
-      'dorc:permission-revoke'
-    );
 
     const addDb = await fixture<
       HTMLElement & { infoMessage: string; updateComplete: Promise<boolean> }

@@ -9,8 +9,6 @@ using Dorc.Api.Interfaces;
 using Dorc.Api.Security;
 using Dorc.Api.Services;
 using Dorc.ApiModel;
-using Dorc.Core.Account;
-using Dorc.Core.Account.Models;
 using Dorc.Core.Interfaces;
 using Dorc.Core.Lamar;
 using Dorc.Core.Security;
