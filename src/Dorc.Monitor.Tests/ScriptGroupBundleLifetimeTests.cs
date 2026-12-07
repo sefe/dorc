@@ -170,6 +170,9 @@ namespace Dorc.Monitor.Tests
 
             try
             {
+                _configurationSettings.GetDotNetFrameworkDeploymentRunnerPath().Returns((string?)null);
+                _configurationSettings.GetDotNetCoreDeploymentRunnerPath().Returns((string?)null);
+
                 File.WriteAllText(
                     "appsettings.json",
                     $$"""
