@@ -41,7 +41,8 @@ public sealed class ProductionEnvironmentGuard
         string operationName,
         string? environmentName,
         IDorcApiGateway apiGateway,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? expectedEnvironmentId = null)
     {
         var readOnlyError = CheckMutationAllowed(operationName);
         if (readOnlyError is not null)
@@ -80,6 +81,11 @@ public sealed class ProductionEnvironmentGuard
         if (matchingEnv is null)
         {
             return $"Operation '{operationName}' could not find environment '{trimmedName}' to verify production status. Refusing to mutate when DORC_MCP_ALLOW_PROD=false.";
+        }
+
+        if (expectedEnvironmentId.HasValue && matchingEnv.EnvironmentId != expectedEnvironmentId.Value)
+        {
+            return $"Operation '{operationName}' specified environment '{trimmedName}' (ID {matchingEnv.EnvironmentId}), which does not match the target environment ID {expectedEnvironmentId.Value}. Refusing to mutate when DORC_MCP_ALLOW_PROD=false.";
         }
 
         if (matchingEnv.EnvironmentIsProd || matchingEnv.EnvironmentSecure)

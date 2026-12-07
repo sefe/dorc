@@ -228,7 +228,8 @@ public sealed class TerraformCatalogTools
             "dorc_execute_terraform_backend_cutover",
             environmentName,
             _apiGateway,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            cutover.EnvironmentId).ConfigureAwait(false);
 
         if (guardError is not null)
         {

@@ -46,7 +46,6 @@ public sealed class InfrastructureAuditTools
         [Description("Maximum items per page (default 25, max 100).")] int limit = 25,
         [Description("Optional numeric project ID filter.")] int? projectId = null,
         [Description("Optional filter by Username (contains match).")] string? username = null,
-        [Description("Optional filter by Action (Create, Update, Delete).")] string? action = null,
         CancellationToken cancellationToken = default)
     {
         var safePage = Math.Max(1, page);
@@ -54,7 +53,6 @@ public sealed class InfrastructureAuditTools
         var filters = new List<PagedDataFilter>();
 
         AddFilterIfPresent(filters, "Username", username);
-        AddFilterIfPresent(filters, "Action", action);
 
         var path = projectId.HasValue
             ? $"RefDataProjectAudit?projectId={projectId.Value}&page={safePage}&limit={safeLimit}"

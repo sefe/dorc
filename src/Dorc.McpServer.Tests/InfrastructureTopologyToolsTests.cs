@@ -53,29 +53,56 @@ public sealed class InfrastructureTopologyToolsTests
             .Returns(McpToolOutcome.Success(new ServerApiModel()));
         Assert.IsTrue((await tools.GetServerAsync(" APP01 ")).Succeeded);
 
+        PagedDataOperators? capturedServerOps = null;
         gateway.PutAsync<PagedDataOperators, GetServerApiModelListResponseDto>(
                 "RefDataServers/ByPage?page=1&limit=25",
-                Arg.Any<PagedDataOperators>(),
+                Arg.Do<PagedDataOperators>(ops => capturedServerOps = ops),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetServerApiModelListResponseDto()));
         Assert.IsTrue((await tools.SearchServersAsync(1, 25, null, null, null)).Succeeded);
         Assert.IsTrue((await tools.SearchServersAsync(1, 25, " APP ", " Win ", " Endur ")).Succeeded);
+        Assert.IsNotNull(capturedServerOps);
+        Assert.IsTrue(capturedServerOps.Filters.Any(f => f.Path == "Tags" && f.FilterValue == "Endur"));
 
         gateway.GetAsync<List<DatabaseApiModel>>("RefDataDatabases", Arg.Any<CancellationToken>())
-            .Returns(McpToolOutcome.Success(new List<DatabaseApiModel>()));
+            .Returns(
+                McpToolOutcome.Failure<List<DatabaseApiModel>>("fail", 500),
+                McpToolOutcome.Success<List<DatabaseApiModel>>(null!),
+                McpToolOutcome.Success(new List<DatabaseApiModel>
+                {
+                    new() { Name = "DB1", Tags = [null!, "Endur"] },
+                    new() { Name = "NoTagsDb", Tags = null! },
+                    new() { Name = "OtherDb", Tags = ["Core"] },
+                    new() { Name = null!, Tags = null! }
+                }, 200),
+                new McpToolOutcome<List<DatabaseApiModel>>(true, new List<DatabaseApiModel>
+                {
+                    new() { Name = "DB1", Tags = [null!, "Endur"] },
+                    new() { Name = "NoTagsDb", Tags = null! },
+                    new() { Name = "OtherDb", Tags = ["Core"] },
+                    new() { Name = null!, Tags = null! }
+                }, null, null));
+        Assert.IsFalse((await tools.ListDatabasesAsync(null, null)).Succeeded);
         Assert.IsTrue((await tools.ListDatabasesAsync(null, null)).Succeeded);
+        var tagOnlyDbs = await tools.ListDatabasesAsync(null, "endur");
+        Assert.IsTrue(tagOnlyDbs.Succeeded);
+        Assert.HasCount(1, tagOnlyDbs.Data!);
+        var filteredDbs = await tools.ListDatabasesAsync(" db1 ", " endur ");
+        Assert.IsTrue(filteredDbs.Succeeded);
+        Assert.IsNotNull(filteredDbs.Data);
+        Assert.HasCount(1, filteredDbs.Data);
+        Assert.AreEqual("DB1", filteredDbs.Data[0].Name);
 
-        gateway.GetAsync<List<DatabaseApiModel>>("RefDataDatabases?name=DB1&type=SQL", Arg.Any<CancellationToken>())
-            .Returns(McpToolOutcome.Success(new List<DatabaseApiModel>()));
-        Assert.IsTrue((await tools.ListDatabasesAsync(" DB1 ", " SQL ")).Succeeded);
-
+        PagedDataOperators? capturedDbOps = null;
         gateway.PutAsync<PagedDataOperators, GetDatabaseApiModelListResponseDto>(
                 "RefDataDatabases/ByPage?page=1&limit=25",
-                Arg.Any<PagedDataOperators>(),
+                Arg.Do<PagedDataOperators>(ops => capturedDbOps = ops),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetDatabaseApiModelListResponseDto()));
         Assert.IsTrue((await tools.SearchDatabasesAsync(1, 25, null, null, null)).Succeeded);
-        Assert.IsTrue((await tools.SearchDatabasesAsync(1, 25, " DB1 ", " SRV1 ", " SQL ")).Succeeded);
+        Assert.IsTrue((await tools.SearchDatabasesAsync(1, 25, " DB1 ", " SRV1 ", " Endur ")).Succeeded);
+        Assert.IsNotNull(capturedDbOps);
+        Assert.IsTrue(capturedDbOps.Filters.Any(f => f.Path == "Tags" && f.FilterValue == "Endur"));
 
         gateway.GetAsync<List<DaemonApiModel>>("RefDataDaemons", Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new List<DaemonApiModel>()));

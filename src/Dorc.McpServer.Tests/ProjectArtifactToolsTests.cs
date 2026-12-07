@@ -88,6 +88,11 @@ public sealed class ProjectArtifactToolsTests
             "bk1",
             "Bundle1",
             [new RequestProperty { PropertyName = "DbPassword", PropertyValue = "x" }])).Succeeded);
+        Assert.IsFalse((await tools.ExecuteMakeLikeProdAsync(
+            "DEV",
+            "bk1",
+            "Bundle1",
+            [new RequestProperty { PropertyName = "License", PropertyValue = "x", IsSensitive = true }])).Succeeded);
         Assert.IsFalse((await roTools.ExecuteMakeLikeProdAsync("DEV", "bk1", "Bundle1")).Succeeded);
 
         MakeLikeProdRequestDto? capturedMlp = null;

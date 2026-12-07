@@ -114,6 +114,27 @@ public sealed class PropertyResolutionToolsTests
             .Returns(McpToolOutcome.Success(new List<Response>()));
         Assert.IsTrue((await tools.CreatePropertyValueAsync(" AppTimeout ", "30", " DEV ")).Succeeded);
 
+        // Update/Delete ID verification failures (HTTP error, network error, null data, ID mismatch)
+        gateway.GetAsync<List<PropertyValueDto>>("PropertyValues?propertyName=AppTimeout&environmentName=FAIL", Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Failure<List<PropertyValueDto>>("err", 500));
+        Assert.IsFalse((await tools.UpdatePropertyValueAsync(10, "AppTimeout", "60", "FAIL")).Succeeded);
+
+        gateway.GetAsync<List<PropertyValueDto>>("PropertyValues?propertyName=AppTimeout&environmentName=NETERR", Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Failure<List<PropertyValueDto>>("net", null));
+        Assert.IsFalse((await tools.UpdatePropertyValueAsync(10, "AppTimeout", "60", "NETERR")).Succeeded);
+
+        gateway.GetAsync<List<PropertyValueDto>>("PropertyValues?propertyName=AppTimeout&environmentName=NULLDATA", Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Success<List<PropertyValueDto>>(null!));
+        Assert.IsFalse((await tools.DeletePropertyValueAsync(10, "AppTimeout", "NULLDATA")).Succeeded);
+
+        gateway.GetAsync<List<PropertyValueDto>>("PropertyValues?propertyName=AppTimeout&environmentName=DEV", Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Success(new List<PropertyValueDto>
+            {
+                new() { Id = 10, PropertyValueFilter = "DEV", Property = new PropertyApiModel { Name = "AppTimeout" } }
+            }));
+        Assert.IsFalse((await tools.UpdatePropertyValueAsync(999, "AppTimeout", "60", "DEV")).Succeeded);
+        Assert.IsFalse((await tools.DeletePropertyValueAsync(999, "AppTimeout", "DEV")).Succeeded);
+
         gateway.PutAsync<List<PropertyValueDto>, List<Response>>(
                 "PropertyValues",
                 Arg.Any<List<PropertyValueDto>>(),

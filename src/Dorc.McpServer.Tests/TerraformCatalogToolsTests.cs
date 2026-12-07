@@ -96,7 +96,7 @@ public sealed class TerraformCatalogToolsTests
             .Returns(McpToolOutcome.Success(new TerraformBackendCutoverPreviewApiModel()));
         Assert.IsTrue((await tools.PreviewTerraformBackendCutoverAsync(5, 10)).Succeeded);
 
-        // ExecuteTerraformBackendCutoverAsync: null check, guard blocked, allowed
+        // ExecuteTerraformBackendCutoverAsync: null check, guard blocked, ID mismatch blocked, matching ID allowed
         await Assert.ThrowsExactlyAsync<ArgumentNullException>(() =>
             tools.ExecuteTerraformBackendCutoverAsync(5, "DEV", null!));
         Assert.IsFalse((await roTools.ExecuteTerraformBackendCutoverAsync(
@@ -104,11 +104,28 @@ public sealed class TerraformCatalogToolsTests
             "DEV",
             new TerraformBackendCutoverApiModel())).Succeeded);
 
+        var nonProdGuard = new ProductionEnvironmentGuard(new DorcMcpOptions { ReadOnly = false, AllowProd = false });
+        var nonProdTools = new TerraformCatalogTools(gateway, nonProdGuard);
+        gateway.GetAsync<List<EnvironmentApiModel>>("RefDataEnvironments?env=DEV", Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Success(new List<EnvironmentApiModel>
+            {
+                new() { EnvironmentId = 10, EnvironmentName = "DEV", EnvironmentIsProd = false, EnvironmentSecure = false }
+            }));
+
+        Assert.IsFalse((await nonProdTools.ExecuteTerraformBackendCutoverAsync(
+            5,
+            "DEV",
+            new TerraformBackendCutoverApiModel { EnvironmentId = 999 })).Succeeded);
+
         gateway.PostAsync<TerraformBackendCutoverApiModel, RefDataApiModel>(
                 "Projects/5/terraform-state-backend-cutovers",
                 Arg.Any<TerraformBackendCutoverApiModel>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new RefDataApiModel()));
+        Assert.IsTrue((await nonProdTools.ExecuteTerraformBackendCutoverAsync(
+            5,
+            "DEV",
+            new TerraformBackendCutoverApiModel { EnvironmentId = 10 })).Succeeded);
         Assert.IsTrue((await tools.ExecuteTerraformBackendCutoverAsync(
             5,
             "DEV",

@@ -100,7 +100,7 @@ public sealed class InfrastructureTopologyTools
 
         AddFilterIfPresent(filters, "Name", nameFilter);
         AddFilterIfPresent(filters, "OsName", osFilter);
-        AddFilterIfPresent(filters, "ApplicationTags", applicationTagsFilter);
+        AddFilterIfPresent(filters, "Tags", applicationTagsFilter);
 
         var operators = new PagedDataOperators
         {
@@ -122,38 +122,48 @@ public sealed class InfrastructureTopologyTools
     }
 
     [McpServerTool(Name = "dorc_list_databases", ReadOnly = true)]
-    [Description("Lists registered databases, optionally filtered by database name and/or database type.")]
-    public Task<McpToolOutcome<List<DatabaseApiModel>>> ListDatabasesAsync(
-        [Description("Optional database name filter.")] string? name = null,
-        [Description("Optional database type / application tag filter.")] string? type = null,
+    [Description("Lists registered databases, optionally filtered by database name and/or application tag.")]
+    public async Task<McpToolOutcome<List<DatabaseApiModel>>> ListDatabasesAsync(
+        [Description("Optional database name filter (case-insensitive contains match).")] string? name = null,
+        [Description("Optional application tag filter (case-insensitive contains match against database Tags).")] string? tag = null,
         CancellationToken cancellationToken = default)
     {
-        var queryParts = new List<string>();
+        var outcome = await _apiGateway.GetAsync<List<DatabaseApiModel>>("RefDataDatabases", cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!outcome.Succeeded || outcome.Data is null)
+        {
+            return outcome;
+        }
+
+        IEnumerable<DatabaseApiModel> filtered = outcome.Data;
         if (!string.IsNullOrWhiteSpace(name))
         {
-            queryParts.Add($"name={Uri.EscapeDataString(name.Trim())}");
+            var trimmedName = name.Trim();
+            filtered = filtered.Where(d =>
+                d.Name is not null &&
+                d.Name.Contains(trimmedName, StringComparison.OrdinalIgnoreCase));
         }
 
-        if (!string.IsNullOrWhiteSpace(type))
+        if (!string.IsNullOrWhiteSpace(tag))
         {
-            queryParts.Add($"type={Uri.EscapeDataString(type.Trim())}");
+            var trimmedTag = tag.Trim();
+            filtered = filtered.Where(d =>
+                d.Tags is not null &&
+                d.Tags.Any(t => t is not null && t.Contains(trimmedTag, StringComparison.OrdinalIgnoreCase)));
         }
 
-        var path = queryParts.Count == 0
-            ? "RefDataDatabases"
-            : $"RefDataDatabases?{string.Join("&", queryParts)}";
-
-        return _apiGateway.GetAsync<List<DatabaseApiModel>>(path, cancellationToken);
+        return McpToolOutcome.Success(filtered.ToList(), outcome.HttpStatusCode ?? 200);
     }
 
     [McpServerTool(Name = "dorc_search_databases", ReadOnly = true)]
-    [Description("Searches registered databases with pagination and optional server/name/type filters.")]
+    [Description("Searches registered databases with pagination and optional server/name/application tag filters.")]
     public Task<McpToolOutcome<GetDatabaseApiModelListResponseDto>> SearchDatabasesAsync(
         [Description("1-based page number (default 1).")] int page = 1,
         [Description("Maximum items per page (default 25, max 100).")] int limit = 25,
         [Description("Optional filter by database Name (contains match).")] string? nameFilter = null,
         [Description("Optional filter by ServerName (contains match).")] string? serverNameFilter = null,
-        [Description("Optional filter by database Type (contains match).")] string? typeFilter = null,
+        [Description("Optional filter by application Tags (contains match).")] string? tagsFilter = null,
         CancellationToken cancellationToken = default)
     {
         var safePage = Math.Max(1, page);
@@ -162,7 +172,7 @@ public sealed class InfrastructureTopologyTools
 
         AddFilterIfPresent(filters, "Name", nameFilter);
         AddFilterIfPresent(filters, "ServerName", serverNameFilter);
-        AddFilterIfPresent(filters, "Type", typeFilter);
+        AddFilterIfPresent(filters, "Tags", tagsFilter);
 
         var operators = new PagedDataOperators
         {

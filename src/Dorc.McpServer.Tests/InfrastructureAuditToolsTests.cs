@@ -28,14 +28,14 @@ public sealed class InfrastructureAuditToolsTests
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetRefDataAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchProjectAuditAsync(1, 25, null, null, null)).Succeeded);
+        Assert.IsTrue((await tools.SearchProjectAuditAsync(1, 25, null, null)).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetRefDataAuditListResponseDto>(
                 "RefDataProjectAudit?projectId=7&page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetRefDataAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchProjectAuditAsync(1, 25, 7, " u ", " Update ")).Succeeded);
+        Assert.IsTrue((await tools.SearchProjectAuditAsync(1, 25, 7, " u ")).Succeeded);
 
         gateway.GetAsync<GetDaemonObservationListResponseDto>(
                 "DaemonObservation?daemonId=3&page=1&limit=50",

@@ -162,7 +162,8 @@ public sealed class ProjectArtifactTools
             return McpToolOutcome.Failure<string>("Both 'dataBackup' and 'bundleName' are required to execute Make-Like-Prod.");
         }
 
-        if (bundleProperties is not null && bundleProperties.Any(p => SecretRedactor.IsLikelySensitiveName(p.PropertyName)))
+        if (bundleProperties is not null &&
+            bundleProperties.Any(p => p.IsSensitive || SecretRedactor.IsLikelySensitiveName(p.PropertyName)))
         {
             return McpToolOutcome.Failure<string>(
                 "Passing sensitive or secret property overrides via MCP tool arguments is not permitted. Configure secure properties in DOrc PropertyValues instead.");

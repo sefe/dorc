@@ -231,7 +231,8 @@ public sealed class PropertyResolutionTools
             "dorc_update_property_value",
             propertyName,
             environmentScope,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            propertyValueId).ConfigureAwait(false);
 
         if (validationError is not null)
         {
@@ -257,7 +258,8 @@ public sealed class PropertyResolutionTools
             "dorc_delete_property_value",
             propertyName,
             environmentScope,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            propertyValueId).ConfigureAwait(false);
 
         if (validationError is not null)
         {
@@ -275,7 +277,8 @@ public sealed class PropertyResolutionTools
         string operationName,
         string propertyName,
         string environmentScope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? expectedPropertyValueId = null)
     {
         if (string.IsNullOrWhiteSpace(propertyName))
         {
@@ -311,6 +314,28 @@ public sealed class PropertyResolutionTools
         if (propOutcome.Data.Secure)
         {
             return $"Operation '{operationName}' on secure property '{trimmedProperty}' (Secure=True) is blocked via MCP to prevent plaintext secret exposure.";
+        }
+
+        if (expectedPropertyValueId.HasValue)
+        {
+            var trimmedScope = environmentScope.Trim();
+            var existingOutcome = await _apiGateway.GetAsync<List<PropertyValueDto>>(
+                $"PropertyValues?propertyName={Uri.EscapeDataString(trimmedProperty)}&environmentName={Uri.EscapeDataString(trimmedScope)}",
+                cancellationToken).ConfigureAwait(false);
+
+            if (!existingOutcome.Succeeded || existingOutcome.Data is null)
+            {
+                return $"Operation '{operationName}' could not verify existing property value ID {expectedPropertyValueId.Value} for '{trimmedProperty}' in scope '{trimmedScope}' (HTTP {existingOutcome.HttpStatusCode?.ToString() ?? "error"}: {existingOutcome.Error}).";
+            }
+
+            var matchingRecord = existingOutcome.Data.FirstOrDefault(pv =>
+                pv.Id == expectedPropertyValueId.Value &&
+                string.Equals(pv.PropertyValueFilter, trimmedScope, StringComparison.OrdinalIgnoreCase));
+
+            if (matchingRecord is null)
+            {
+                return $"Operation '{operationName}' rejected because property value ID {expectedPropertyValueId.Value} does not match any authoritative value for '{trimmedProperty}' in scope '{trimmedScope}'.";
+            }
         }
 
         return null;
