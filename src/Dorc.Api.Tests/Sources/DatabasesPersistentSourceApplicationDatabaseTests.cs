@@ -56,7 +56,6 @@ public class DatabasesPersistentSourceApplicationDatabaseTests
         Assert.IsNotNull(resolved);
         Assert.AreEqual(42, resolved.Id);
         Assert.IsNull(source.GetApplicationDatabaseForEnvFilter("unknown_login", "thin01", "EnvFilter_DV"));
-        Assert.ThrowsExactly<InvalidOperationException>(() =>
-            source.GetApplicationDatabaseForEnvFilter("app_login", "other_thin", "EnvFilter_DV"));
+        Assert.IsNull(source.GetApplicationDatabaseForEnvFilter("app_login", "other_thin", "EnvFilter_DV"));
     }
 }
