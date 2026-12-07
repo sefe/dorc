@@ -514,6 +514,14 @@ namespace Dorc.PersistentData.Sources
 
                     EnvironmentTemplatesPersistentSource.PrepareProjectTemplatesForDeletion(context, projectId, project.Name);
 
+                    var projectAccessControls = context.AccessControls
+                        ?.Where(ac => ac.ObjectId == project.ObjectId)
+                        .ToList();
+                    if (projectAccessControls is { Count: > 0 })
+                    {
+                        context.AccessControls!.RemoveRange(projectAccessControls);
+                    }
+
                     // Remove relationships before deleting the project
                     project.Components.Clear();
                     project.Environments.Clear();

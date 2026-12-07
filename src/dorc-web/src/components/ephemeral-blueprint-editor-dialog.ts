@@ -8,7 +8,7 @@ import {
   dialogRenderer
 } from '@vaadin/dialog/lit';
 import '@vaadin/icon';
-import '@vaadin/icons/vaadin-icons';
+import '../icons/dorc-icons.js';
 import { Notification } from '@vaadin/notification';
 import '@vaadin/number-field';
 import '@vaadin/text-field';
@@ -907,7 +907,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
   private renderDialogHeader = () => html`
     <div style="display: flex; align-items: center; gap: 8px;">
       <vaadin-icon
-        icon="vaadin:cubes"
+        icon="dorc:bundles"
         style="color: var(--lumo-primary-color); width: 20px; height: 20px;"
       ></vaadin-icon>
       <span style="font-weight: 700; font-size: 1.05rem;">
@@ -1049,7 +1049,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
                 this.componentFilter = e.detail.value ?? '';
               }}
             >
-              <vaadin-icon icon="vaadin:search" slot="prefix"></vaadin-icon>
+              <vaadin-icon icon="dorc:search" slot="prefix"></vaadin-icon>
             </vaadin-text-field>
           </div>
 
@@ -1167,7 +1167,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
                 this.showPortablePreview = !this.showPortablePreview;
               }}
             >
-              <vaadin-icon icon="vaadin:code" slot="prefix"></vaadin-icon>
+              <vaadin-icon icon="dorc:code" slot="prefix"></vaadin-icon>
               ${
                 this.showPortablePreview
                   ? 'Hide Portable Spec Preview'
@@ -1391,7 +1391,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
           ?disabled=${this.saving || !this.name.trim()}
           @click=${this.saveBlueprint}
         >
-          <vaadin-icon icon="vaadin:check" slot="prefix"></vaadin-icon>
+          <vaadin-icon icon="dorc:check" slot="prefix"></vaadin-icon>
           ${this.saving ? 'Saving Blueprint...' : 'Save Blueprint'}
         </vaadin-button>
       </div>

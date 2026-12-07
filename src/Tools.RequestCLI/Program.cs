@@ -14,10 +14,13 @@ namespace Tools.RequestCLI
     internal class Program
     {
         internal static Func<IConfigurationRoot> ConfigurationFactory { get; set; } =
-            () => new ConfigurationBuilder().AddJsonFile("appsettings.json").Build();
+            () => new ConfigurationBuilder()
+                .SetBasePath(AppContext.BaseDirectory)
+                .AddJsonFile("appsettings.json")
+                .Build();
 
-        internal static Func<IConfigurationRoot, IApiCaller> ApiCallerFactory { get; set; } =
-            config => new ApiCaller(new DorcOAuthClientConfiguration(config));
+        internal static Func<IConfigurationRoot, IDorcApiClient> ApiCallerFactory { get; set; } =
+            config => new DorcApiClient(new DorcOAuthClientConfiguration(config));
 
         internal static Func<IOAuthClientConfiguration, string?> TokenProviderFactory { get; set; } =
             oauthConfig => new DorcApiTokenProvider(oauthConfig).GetTokenAsync().GetAwaiter().GetResult();

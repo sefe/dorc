@@ -706,7 +706,7 @@ namespace Tools.RequestCLI.Tests
                 Program.ApiCallerFactory = _ => new StubApiCaller(
                     postResult: new ApiResult<RequestStatusDto> { IsModelValid = true, Value = new RequestStatusDto { Id = 77, Status = "Completed" } },
                     getResult: new ApiResult<RequestStatusDto> { IsModelValid = true, Value = new RequestStatusDto { Id = 77, Status = "Completed" } });
-                Assert.AreEqual(2, Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1", "/wait:true" }));
+                Assert.AreEqual(0, Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1", "/wait:true" }));
                 Assert.IsTrue(readKeyCalled);
 
                 Program.IsUserInteractive = () => false;
@@ -1043,7 +1043,7 @@ namespace Tools.RequestCLI.Tests
             }
         }
 
-        private sealed class StubApiCaller : IApiCaller
+        private sealed class StubApiCaller : IDorcApiClient
         {
             private readonly ApiResult<RequestStatusDto> _postResult;
             private readonly ApiResult<RequestStatusDto> _getResult;

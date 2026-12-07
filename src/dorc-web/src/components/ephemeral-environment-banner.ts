@@ -7,7 +7,7 @@ import {
   dialogRenderer
 } from '@vaadin/dialog/lit';
 import '@vaadin/icon';
-import '@vaadin/icons/vaadin-icons';
+import '../icons/dorc-icons.js';
 import { Notification } from '@vaadin/notification';
 import '@vaadin/number-field';
 import '@vaadin/text-field';
@@ -1069,7 +1069,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
               @click=${(e: Event) => this.openDestroyRequestMonitor(e, reqId)}
             >
               <vaadin-icon
-                icon="vaadin:external-link"
+                icon="dorc:external-link"
                 slot="prefix"
               ></vaadin-icon>
               Destroy Request #${reqId}
@@ -1082,7 +1082,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
           title=${extendTooltip}
           @click=${this.openExtendDialog}
         >
-          <vaadin-icon icon="vaadin:plus-circle" slot="prefix"></vaadin-icon>
+          <vaadin-icon icon="dorc:plus" slot="prefix"></vaadin-icon>
           Extend TTL
         </vaadin-button>
         <vaadin-button
@@ -1091,7 +1091,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
           title=${teardownTooltip}
           @click=${this.openTeardownDialog}
         >
-          <vaadin-icon icon="vaadin:trash" slot="prefix"></vaadin-icon>
+          <vaadin-icon icon="dorc:trash" slot="prefix"></vaadin-icon>
           ${isTeardownFailed ? 'Retry Teardown' : 'Tear Down Now'}
         </vaadin-button>
       </div>
@@ -1166,7 +1166,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
         class="pill pill-ephemeral"
         title="Temporary Ephemeral Environment (auto-reaped on TTL expiry)"
       >
-        <vaadin-icon icon="vaadin:stopwatch"></vaadin-icon>
+        <vaadin-icon icon="dorc:environment-history"></vaadin-icon>
         EPHEMERAL
       </span>
       <span
@@ -1185,7 +1185,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
         class="pill pill-countdown ${countdownClass}"
         title=${remaining.tooltip}
       >
-        <vaadin-icon icon="vaadin:clock"></vaadin-icon>
+        <vaadin-icon icon="dorc:environment-history"></vaadin-icon>
         ${remaining.label}
       </span>
     `;

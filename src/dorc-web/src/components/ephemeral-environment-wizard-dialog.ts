@@ -8,7 +8,7 @@ import {
   dialogRenderer
 } from '@vaadin/dialog/lit';
 import '@vaadin/icon';
-import '@vaadin/icons/vaadin-icons';
+import '../icons/dorc-icons.js';
 import { Notification } from '@vaadin/notification';
 import '@vaadin/number-field';
 import '@vaadin/password-field';
@@ -1252,7 +1252,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
   private renderDialogHeader = () => html`
     <div style="display: flex; align-items: center; gap: 8px;">
       <vaadin-icon
-        icon="vaadin:stopwatch"
+        icon="dorc:environment-history"
         style="color: var(--lumo-primary-color); width: 20px; height: 20px;"
       ></vaadin-icon>
       <span style="font-weight: 700; font-size: 1.05rem;">
@@ -1358,7 +1358,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
                 ?disabled=${!this.selectedProject?.ProjectName}
                 @click=${this.openBlueprintsWorkspace}
               >
-                <vaadin-icon icon="vaadin:cubes" slot="prefix"></vaadin-icon>
+                <vaadin-icon icon="dorc:bundles" slot="prefix"></vaadin-icon>
                 Manage Blueprints
               </vaadin-button>
             </div>
@@ -1454,7 +1454,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
                   this.templates.length === 0
                 ? html`
                     <div class="info-banner">
-                      <vaadin-icon icon="vaadin:info-circle"></vaadin-icon>
+                      <vaadin-icon icon="dorc:info"></vaadin-icon>
                       <span>
                         No Blueprint Templates are saved for
                         <strong>${this.selectedProject.ProjectName}</strong>
@@ -1498,7 +1498,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
                 aria-label="Regenerate short environment name"
                 @click=${this.regenerateEnvironmentName}
               >
-                <vaadin-icon icon="vaadin:refresh"></vaadin-icon>
+                <vaadin-icon icon="dorc:refresh"></vaadin-icon>
               </button>
             </vaadin-text-field>
 
@@ -1529,7 +1529,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
           </div>
 
           <div class="info-banner">
-            <vaadin-icon icon="vaadin:sitemap"></vaadin-icon>
+            <vaadin-icon icon="dorc:deployment-tree"></vaadin-icon>
             <span>
               <strong>Property &amp; Credential Inheritance:</strong> The
               temporary environment links to the selected Base Environment via
@@ -1685,7 +1685,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
             !ttlValid
               ? html`
                   <div class="warning-banner">
-                    <vaadin-icon icon="vaadin:warning"></vaadin-icon>
+                    <vaadin-icon icon="dorc:warning"></vaadin-icon>
                     <span>
                       Requested TTL (${this.ttlMinutes}m) exceeds the Blueprint
                       Template policy cap of ${maxTtlCap} minutes.
@@ -1700,7 +1700,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
                     </span>
                     <span>
                       <vaadin-icon
-                        icon="vaadin:automation"
+                        icon="dorc:config-options"
                         style="width: 14px; height: 14px;"
                       ></vaadin-icon>
                       <code>Dorc.Monitor</code> reaper automatically queues
@@ -1723,7 +1723,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
               ?disabled=${this.previewLoading}
               @click=${() => this.fetchTierParameterPreview()}
             >
-              <vaadin-icon icon="vaadin:refresh" slot="prefix"></vaadin-icon>
+              <vaadin-icon icon="dorc:refresh" slot="prefix"></vaadin-icon>
               Refresh Preview
             </vaadin-button>
           </div>
@@ -1878,7 +1878,7 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
             ?disabled=${!canProvision}
             @click=${this.submitProvision}
           >
-            <vaadin-icon icon="vaadin:play" slot="prefix"></vaadin-icon>
+            <vaadin-icon icon="dorc:play" slot="prefix"></vaadin-icon>
             ${
               this.isProvisioning
                 ? 'Spinning Up Environment...'

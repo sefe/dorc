@@ -20,7 +20,7 @@ namespace Dorc.Api.Controllers
         private readonly IRequestService _service;
         private readonly ISecurityPrivilegesChecker _apiSecurityService;
         private readonly ILogger _log;
-        private readonly IRequestsManager _requestsManager;
+        private readonly IDeployableArtefactResolver _artefactResolver;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
@@ -31,7 +31,7 @@ namespace Dorc.Api.Controllers
         private readonly IDeploymentLogService _deploymentLogService;
 
         public RequestController(IRequestService service, ISecurityPrivilegesChecker apiSecurityService, ILogger<RequestController> log,
-            IRequestsManager requestsManager, IRequestsPersistentSource requestsPersistentSource,
+            IDeployableArtefactResolver artefactResolver, IRequestsPersistentSource requestsPersistentSource,
             IProjectsPersistentSource projectsPersistentSource,
             IClaimsPrincipalReader claimsPrincipalReader,
             IDeploymentEventsPublisher deploymentEventsPublisher,
@@ -43,7 +43,7 @@ namespace Dorc.Api.Controllers
         {
             _projectsPersistentSource = projectsPersistentSource;
             _requestsPersistentSource = requestsPersistentSource;
-            _requestsManager = requestsManager;
+            _artefactResolver = artefactResolver;
             _service = service;
             _apiSecurityService = apiSecurityService;
             _log = log;
@@ -77,7 +77,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/:id");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }
@@ -96,7 +96,7 @@ namespace Dorc.Api.Controllers
             {
                 var project = _projectsPersistentSource.GetProject(projectId);
 
-                var deplorableArtifacts = _requestsManager.GetBuildDefinitions(project);
+                var deplorableArtifacts = _artefactResolver.GetBuildDefinitions(project);
 
                 if (deplorableArtifacts == null || !deplorableArtifacts.Any())
                 {
@@ -133,7 +133,7 @@ namespace Dorc.Api.Controllers
             try
             {
                 var artifacts =
-                    _requestsManager.GetBuildsAsync(projectId, environment, buildDefinitionName).Result;
+                    _artefactResolver.GetBuildsAsync(projectId, environment, buildDefinitionName).Result;
 
                 if (artifacts == null)
                 {
@@ -175,8 +175,8 @@ namespace Dorc.Api.Controllers
             try
             {
                 var comps = parentId == null
-                    ? _requestsManager.GetComponents(projectId)
-                    : _requestsManager.GetComponents(projectId, parentId);
+                    ? _artefactResolver.GetComponents(projectId)
+                    : _artefactResolver.GetComponents(projectId, parentId);
 
                 var output = comps
                     .Select(component => new DeployComponentDto
@@ -194,7 +194,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/Components");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }
@@ -215,7 +215,7 @@ namespace Dorc.Api.Controllers
                     return Ok(new List<string>());
                 }
 
-                var components = await _requestsManager
+                var components = await _artefactResolver
                     .GetBundleComponentsAsync(projectId, buildDefinitionName, buildUrl)
                     .ConfigureAwait(false);
 
@@ -247,6 +247,10 @@ namespace Dorc.Api.Controllers
             try
             {
                 var deploymentRequest = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                if (deploymentRequest == null)
+                {
+                    return NotFound($"Request with ID {requestId} not found");
+                }
 
                 var canModifyEnv = _apiSecurityService.CanModifyEnvironment(User, deploymentRequest.EnvironmentName);
                 string username = _claimsPrincipalReader.GetUserFullDomainName(User);
@@ -261,6 +265,12 @@ namespace Dorc.Api.Controllers
                 if (IsEphemeralRequestBlockedForRestartOrResume(targetEnvironment, deploymentRequest.RequestDetails))
                 {
                     return Conflict("Cannot submit deployments to an ephemeral environment that is tearing down or torn down.");
+                }
+
+                if (deploymentRequest.Status == DeploymentRequestStatus.Restarting.ToString())
+                {
+                    return StatusCode(StatusCodes.Status200OK,
+                        new RequestStatusDto { Id = deploymentRequest.Id, Status = deploymentRequest.Status });
                 }
 
                 _requestsPersistentSource.EnsureRequestBackendNotRetired(requestId);
@@ -282,7 +292,7 @@ namespace Dorc.Api.Controllers
                     DeploymentRequestStatus.Restarting,
                     username);
 
-                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User) ?? deploymentRequest;
 
                 // Broadcast restart -> Restarting
                 _ = _deploymentEventsPublisher.PublishRequestStatusChangedAsync(
@@ -301,7 +311,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/restart");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }
@@ -364,7 +374,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/{requestId}/attempts");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }
@@ -404,7 +414,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/{RequestId}/attempts/log?deploymentResultId={DeploymentResultId}", requestId, deploymentResultId);
-                return StatusCode(StatusCodes.Status500InternalServerError, e);
+                return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
             }
         }
 
@@ -422,6 +432,11 @@ namespace Dorc.Api.Controllers
             try
             {
                 var deploymentRequest = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                if (deploymentRequest == null)
+                {
+                    return NotFound($"Request with ID {requestId} not found");
+                }
+
                 var canModifyEnv = _apiSecurityService.CanModifyEnvironment(User, deploymentRequest.EnvironmentName);
                 string username = _claimsPrincipalReader.GetUserFullDomainName(User);
                 if (!canModifyEnv)
@@ -441,12 +456,14 @@ namespace Dorc.Api.Controllers
 
                 if (deploymentRequest.Status == DeploymentRequestStatus.Pending.ToString()
                     || deploymentRequest.Status == DeploymentRequestStatus.Restarting.ToString()
-                    || deploymentRequest.Status == DeploymentRequestStatus.Paused.ToString())
+                    || deploymentRequest.Status == DeploymentRequestStatus.Paused.ToString()
+                    || deploymentRequest.Status == DeploymentRequestStatus.WaitingConfirmation.ToString()
+                    || deploymentRequest.Status == DeploymentRequestStatus.Confirmed.ToString())
                 {
                     _requestsPersistentSource.UpdateRequestStatus(requestId, DeploymentRequestStatus.Cancelled, username, cancelledTime);
                 }
 
-                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User) ?? deploymentRequest;
 
                 // Broadcast cancel -> Cancelling/Cancelled
                 _ = _deploymentEventsPublisher.PublishRequestStatusChangedAsync(
@@ -461,7 +478,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/cancel");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }
@@ -486,6 +503,10 @@ namespace Dorc.Api.Controllers
                 }
 
                 var deploymentRequest = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                if (deploymentRequest == null)
+                {
+                    return NotFound($"Request with ID {requestId} not found");
+                }
 
                 var canModifyEnv = _apiSecurityService.CanModifyEnvironment(User, deploymentRequest.EnvironmentName);
                 if (!canModifyEnv)
@@ -504,7 +525,7 @@ namespace Dorc.Api.Controllers
 
                 _requestsPersistentSource.UpdateRequestStatus(requestId, DeploymentRequestStatus.Paused);
 
-                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User) ?? deploymentRequest;
 
                 // Broadcast pause -> Paused
                 _ = _deploymentEventsPublisher.PublishRequestStatusChangedAsync(
@@ -519,7 +540,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/pause");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }
@@ -544,6 +565,10 @@ namespace Dorc.Api.Controllers
                 }
 
                 var deploymentRequest = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                if (deploymentRequest == null)
+                {
+                    return NotFound($"Request with ID {requestId} not found");
+                }
 
                 var canModifyEnv = _apiSecurityService.CanModifyEnvironment(User, deploymentRequest.EnvironmentName);
                 if (!canModifyEnv)
@@ -569,7 +594,7 @@ namespace Dorc.Api.Controllers
                 TryRestoreEphemeralLifecycleStateOnRetry(targetEnvironment);
                 _requestsPersistentSource.UpdateRequestStatus(requestId, DeploymentRequestStatus.Pending);
 
-                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User);
+                var updated = _requestsPersistentSource.GetRequestForUser(requestId, User) ?? deploymentRequest;
 
                 // Broadcast resume -> Pending
                 _ = _deploymentEventsPublisher.PublishRequestStatusChangedAsync(
@@ -584,7 +609,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/resume");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }
@@ -741,7 +766,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/post");
-                var result = StatusCode(StatusCodes.Status500InternalServerError, e);
+                var result = StatusCode(StatusCodes.Status500InternalServerError, e.Message);
                 return result;
             }
         }

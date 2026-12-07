@@ -4,7 +4,6 @@ import '@vaadin/dialog';
 import '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import '@vaadin/text-area';
 import '@vaadin/text-field';
@@ -17,10 +16,8 @@ import './ephemeral-environment-banner';
 import './log-dialog';
 import './grid-button-groups/request-controls';
 import { styleMap } from 'lit/directives/style-map.js';
-import '../icons/iron-icons.js';
+import '../icons/dorc-icons.js';
 import { Notification } from '@vaadin/notification';
-import '../icons/notification-icons.js';
-import '../icons/hardware-icons.js';
 import { ErrorNotification } from './notifications/error-notification';
 import type { DeploymentRequestApiModel } from '../apis/dorc-api';
 import {
@@ -250,7 +247,7 @@ export class RequestStatusCard extends LitElement {
                   text="Refresh Page"
                 ></vaadin-tooltip>
                 <vaadin-icon
-                  icon="icons:refresh"
+                  icon="dorc:refresh"
                   style="color: var(--dorc-link-color)"
                 ></vaadin-icon>
               </vaadin-button>
@@ -268,7 +265,7 @@ export class RequestStatusCard extends LitElement {
                           text="View Log"
                         ></vaadin-tooltip>
                         <vaadin-icon
-                          icon="notification:sms-failed"
+                          icon="dorc:file-log"
                           style="color: var(--dorc-error-color)"
                         ></vaadin-icon>
                       </vaadin-button>
@@ -329,7 +326,7 @@ export class RequestStatusCard extends LitElement {
                       }"
                     ></vaadin-tooltip>
                     <vaadin-icon
-                      icon="hardware:developer-board"
+                      icon="dorc:environment-details"
                       style="color: var(--dorc-link-color)"
                     ></vaadin-icon>
                   </vaadin-button>
@@ -471,7 +468,7 @@ export class RequestStatusCard extends LitElement {
                             text="Copy Path"
                           ></vaadin-tooltip>
                           <vaadin-icon
-                            icon="icons:content-copy"
+                            icon="dorc:copy"
                             style="color: var(--dorc-link-color)"
                           ></vaadin-icon>
                         </vaadin-button>
@@ -730,7 +727,8 @@ export class RequestStatusCard extends LitElement {
     return (
       this.isDestroyRequest() ||
       /EphemeralTargetState/i.test(details) ||
-      /DeferredValidationComponents/i.test(details)
+      /DeferredValidationComponents/i.test(details) ||
+      /EphemeralEnvironmentId/i.test(details)
     );
   }
 
@@ -767,7 +765,7 @@ export class RequestStatusCard extends LitElement {
                   title="Ephemeral Environment Deployment Request"
                 >
                   <vaadin-icon
-                    icon="vaadin:stopwatch"
+                    icon="dorc:environment-history"
                     style="width: 11px; height: 11px;"
                   ></vaadin-icon>
                   EPHEMERAL
@@ -795,7 +793,7 @@ export class RequestStatusCard extends LitElement {
                   title="Automated Terraform Destroy / Teardown Request"
                 >
                   <vaadin-icon
-                    icon="vaadin:trash"
+                    icon="dorc:trash"
                     style="width: 11px; height: 11px;"
                   ></vaadin-icon>
                   DESTROY

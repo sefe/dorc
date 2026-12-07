@@ -2,7 +2,7 @@ import '@vaadin/button';
 import '@vaadin/combo-box';
 import '@vaadin/dialog';
 import '@vaadin/icon';
-import '@vaadin/icons';
+import '../icons/dorc-icons.js';
 import '@vaadin/number-field';
 import '@vaadin/text-area';
 import '@vaadin/text-field';
@@ -914,7 +914,7 @@ export class PageProjectBlueprints extends PageElement {
         ?disabled=${this.captureSaving || !this.captureEnvId || !this.captureName.trim()}
         @click=${this.submitCaptureFromEnvironment}
       >
-        <vaadin-icon icon="vaadin:magic" slot="prefix"></vaadin-icon>
+        <vaadin-icon icon="dorc:scan-discover" slot="prefix"></vaadin-icon>
         ${this.captureSaving ? 'Capturing...' : 'Capture Blueprint'}
       </vaadin-button>
     </div>
@@ -961,7 +961,7 @@ export class PageProjectBlueprints extends PageElement {
         ?disabled=${this.cloneSaving || !this.cloneName.trim()}
         @click=${this.submitCloneBlueprint}
       >
-        <vaadin-icon icon="vaadin:copy" slot="prefix"></vaadin-icon>
+        <vaadin-icon icon="dorc:copy" slot="prefix"></vaadin-icon>
         ${this.cloneSaving ? 'Cloning...' : 'Clone Blueprint'}
       </vaadin-button>
     </div>
@@ -1015,7 +1015,7 @@ export class PageProjectBlueprints extends PageElement {
         ?disabled=${this.importSaving || !this.importJsonText.trim()}
         @click=${this.submitImportBlueprint}
       >
-        <vaadin-icon icon="vaadin:upload" slot="prefix"></vaadin-icon>
+        <vaadin-icon icon="dorc:deploy" slot="prefix"></vaadin-icon>
         ${this.importSaving ? 'Importing...' : 'Apply Blueprint'}
       </vaadin-button>
     </div>
@@ -1063,7 +1063,7 @@ export class PageProjectBlueprints extends PageElement {
               ? html`
                   <span class="stat-pill healthy">
                     <vaadin-icon
-                      icon="vaadin:check-circle"
+                      icon="dorc:check"
                       style="width: 12px; height: 12px;"
                     ></vaadin-icon>
                     ${healthyCount} Healthy
@@ -1076,7 +1076,7 @@ export class PageProjectBlueprints extends PageElement {
               ? html`
                   <span class="stat-pill drift">
                     <vaadin-icon
-                      icon="vaadin:warning"
+                      icon="dorc:warning"
                       style="width: 12px; height: 12px;"
                     ></vaadin-icon>
                     ${driftCount} Drift
@@ -1094,24 +1094,24 @@ export class PageProjectBlueprints extends PageElement {
               this.searchQuery = e.detail.value;
             }}
           >
-            <vaadin-icon icon="vaadin:search" slot="prefix"></vaadin-icon>
+            <vaadin-icon icon="dorc:search" slot="prefix"></vaadin-icon>
           </vaadin-text-field>
         </div>
 
         <div class="toolbar-actions">
           <vaadin-button theme="small" @click=${this.openImportDialog}>
-            <vaadin-icon icon="vaadin:upload" slot="prefix"></vaadin-icon>
+            <vaadin-icon icon="dorc:deploy" slot="prefix"></vaadin-icon>
             Import JSON
           </vaadin-button>
           <vaadin-button theme="small" @click=${this.openCaptureDialog}>
-            <vaadin-icon icon="vaadin:magic" slot="prefix"></vaadin-icon>
+            <vaadin-icon icon="dorc:scan-discover" slot="prefix"></vaadin-icon>
             Capture from Environment
           </vaadin-button>
           <vaadin-button
             theme="small primary"
             @click=${this.openCreateBlueprint}
           >
-            <vaadin-icon icon="vaadin:plus" slot="prefix"></vaadin-icon>
+            <vaadin-icon icon="dorc:plus" slot="prefix"></vaadin-icon>
             New Blueprint
           </vaadin-button>
         </div>
@@ -1123,7 +1123,7 @@ export class PageProjectBlueprints extends PageElement {
             ? html`
                 <div class="empty-state">
                   <vaadin-icon
-                    icon="vaadin:cubes"
+                    icon="dorc:bundles"
                     style="width: 32px; height: 32px; color: var(--dorc-link-color);"
                   ></vaadin-icon>
                   <h3>No Ephemeral Blueprints Configured Yet</h3>
@@ -1142,14 +1142,14 @@ export class PageProjectBlueprints extends PageElement {
                       @click=${this.openCreateBlueprint}
                     >
                       <vaadin-icon
-                        icon="vaadin:plus"
+                        icon="dorc:plus"
                         slot="prefix"
                       ></vaadin-icon>
                       New Blueprint
                     </vaadin-button>
                     <vaadin-button @click=${this.openCaptureDialog}>
                       <vaadin-icon
-                        icon="vaadin:magic"
+                        icon="dorc:scan-discover"
                         slot="prefix"
                       ></vaadin-icon>
                       Capture from Base Environment
@@ -1159,7 +1159,7 @@ export class PageProjectBlueprints extends PageElement {
                       @click=${this.openImportDialog}
                     >
                       <vaadin-icon
-                        icon="vaadin:upload"
+                        icon="dorc:deploy"
                         slot="prefix"
                       ></vaadin-icon>
                       Import JSON
@@ -1196,7 +1196,7 @@ export class PageProjectBlueprints extends PageElement {
                                   ? html`
                                       <span class="badge badge-healthy">
                                         <vaadin-icon
-                                          icon="vaadin:check"
+                                          icon="dorc:check"
                                           style="width: 10px; height: 10px;"
                                         ></vaadin-icon>
                                         Healthy
@@ -1205,7 +1205,7 @@ export class PageProjectBlueprints extends PageElement {
                                   : html`
                                       <span class="badge badge-drift">
                                         <vaadin-icon
-                                          icon="vaadin:warning"
+                                          icon="dorc:warning"
                                           style="width: 10px; height: 10px;"
                                         ></vaadin-icon>
                                         Drift (${warnings.length})
@@ -1245,8 +1245,8 @@ export class PageProjectBlueprints extends PageElement {
                                       w => html`
                                         <div class="drift-warning-item">
                                           <vaadin-icon
-                                            icon="vaadin:warning"
-                                            style="width: 12px; height: 12px; color: #d97706; flex-shrink: 0;"
+                                            icon="dorc:warning"
+                                            style="width: 12px; height: 12px; color: var(--lumo-warning-text-color, var(--lumo-warning-color)); flex-shrink: 0;"
                                           ></vaadin-icon>
                                           <span>${w}</span>
                                         </div>
@@ -1308,7 +1308,7 @@ export class PageProjectBlueprints extends PageElement {
                               @click=${() => this.openSpinUpWithBlueprint(tpl)}
                             >
                               <vaadin-icon
-                                icon="vaadin:play"
+                                icon="dorc:play"
                                 slot="prefix"
                               ></vaadin-icon>
                               Spin Up
@@ -1318,7 +1318,7 @@ export class PageProjectBlueprints extends PageElement {
                               @click=${() => this.openEditBlueprint(tpl)}
                             >
                               <vaadin-icon
-                                icon="vaadin:sliders"
+                                icon="dorc:config-options"
                                 slot="prefix"
                               ></vaadin-icon>
                               Edit Matrix
@@ -1332,7 +1332,7 @@ export class PageProjectBlueprints extends PageElement {
                               @click=${() => this.openCloneBlueprintDialog(tpl)}
                             >
                               <vaadin-icon
-                                icon="vaadin:copy"
+                                icon="dorc:copy"
                                 slot="prefix"
                               ></vaadin-icon>
                               Clone
@@ -1343,7 +1343,7 @@ export class PageProjectBlueprints extends PageElement {
                               @click=${() => this.exportBlueprintJson(tpl)}
                             >
                               <vaadin-icon
-                                icon="vaadin:download"
+                                icon="dorc:file-log"
                                 slot="prefix"
                               ></vaadin-icon>
                               Export
@@ -1353,7 +1353,7 @@ export class PageProjectBlueprints extends PageElement {
                               title="Delete Blueprint"
                               @click=${() => this.deleteBlueprint(tpl)}
                             >
-                              <vaadin-icon icon="vaadin:trash"></vaadin-icon>
+                              <vaadin-icon icon="dorc:trash"></vaadin-icon>
                             </vaadin-button>
                           </div>
                         </div>
