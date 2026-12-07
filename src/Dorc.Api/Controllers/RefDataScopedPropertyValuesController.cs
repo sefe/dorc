@@ -45,17 +45,23 @@ namespace Dorc.Api.Controllers
                 return StatusCode(StatusCodes.Status400BadRequest, "'scope' must include a valid environment name, '" + scope + "' not located");
 
             var env = _environmentsPersistentSource.GetEnvironment(scope, User);
+            if (env == null)
+                return StatusCode(StatusCodes.Status403Forbidden, $"You do not have permission to access environment '{scope}'");
 
             var getScopedPropertyValuesResponseDto = _propertyValuesPersistentSource.GetPropertyValuesForScopeByPage(limit,
                 page, operators, env, User);
 
             var isAdmin = _rolePrivilegesChecker.IsAdmin(User);
-            if (!isAdmin)
+            var isPowerUser = _rolePrivilegesChecker.IsPowerUser(User);
+            if (!isAdmin && !isPowerUser)
                 return StatusCode(StatusCodes.Status200OK, getScopedPropertyValuesResponseDto);
 
             foreach (var prop in getScopedPropertyValuesResponseDto.Items)
             {
-                prop.UserEditable = true;
+                if (isAdmin || string.IsNullOrEmpty(prop.PropertyValueScope))
+                {
+                    prop.UserEditable = true;
+                }
             }
 
             return StatusCode(StatusCodes.Status200OK, getScopedPropertyValuesResponseDto);

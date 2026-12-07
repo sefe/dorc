@@ -20,8 +20,6 @@ vi.mock('@vaadin/grid/lit', () => ({
 vi.mock('@vaadin/grid/vaadin-grid-sort-column', () => ({}));
 vi.mock('@vaadin/grid/vaadin-grid-sorter', () => ({}));
 vi.mock('@vaadin/horizontal-layout', () => ({}));
-vi.mock('@vaadin/icons/vaadin-icons', () => ({}));
-vi.mock('@vaadin/icon', () => ({}));
 vi.mock('@vaadin/text-field', () => ({}));
 
 vi.mock('../../src/components/dorc-spinner', () => ({}));

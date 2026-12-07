@@ -5,9 +5,12 @@ import '@vaadin/combo-box';
 import { ComboBox } from '@vaadin/combo-box';
 import '@vaadin/details';
 import '@vaadin/dialog';
+import '@vaadin/confirm-dialog';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/horizontal-layout';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import '@vaadin/notification';
 import '@vaadin/text-field';
 import { TextField } from '@vaadin/text-field';
@@ -24,7 +27,6 @@ import {
   RequestStatusDto
 } from '../../apis/dorc-api';
 import type { ProjectApiModel } from '../../apis/dorc-api';
-import '@vaadin/confirm-dialog';
 import '../hegs-json-viewer';
 import './property-override-controls';
 import { ErrorNotification } from '../notifications/error-notification';
@@ -34,6 +36,10 @@ import { TreeNode } from './component-tree/TreeNode';
 import { SuccessfulDeployNotification } from './notifications/successful-deploy-notification';
 import { HegsJsonViewer } from '../hegs-json-viewer';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+
+type ConfirmDialogWithOverlay = HTMLElement & {
+  _overlayElement?: HTMLElement;
+};
 
 @customElement('deploy-env')
 export class DeployEnv extends LitElement {
@@ -61,6 +67,7 @@ export class DeployEnv extends LitElement {
   @property({ type: Array }) builds: DeployArtefactDto[] = [];
 
   @property({ type: String }) envName = '';
+  @property({ type: Number }) preselectedComponentId = 0;
 
   @property({ type: Array }) data: TreeNode[];
 
@@ -71,6 +78,8 @@ export class DeployEnv extends LitElement {
   @property({ type: Boolean }) buildDefsLoading = false;
 
   @property({ type: Boolean }) buildsLoading = false;
+
+  @property({ type: Boolean }) bundleValidating = false;
 
   @property({ type: Boolean }) isFolderProject = false;
 
@@ -91,11 +100,65 @@ export class DeployEnv extends LitElement {
 
   static get styles() {
     return css`
+      .catalog-callout {
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-s);
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 600px;
+        margin: var(--lumo-space-s) 0 var(--lumo-space-s) 10px;
+        padding: var(--lumo-space-s) var(--lumo-space-m);
+        border: 1px solid var(--dorc-border-color);
+        border-left: 4px solid var(--dorc-icon-interactive);
+        border-radius: var(--lumo-border-radius-m);
+        background: var(--dorc-bg-secondary);
+        flex-wrap: wrap;
+      }
+      .catalog-callout vaadin-icon {
+        color: var(--dorc-icon-interactive);
+        flex-shrink: 0;
+      }
+      .catalog-callout__text {
+        flex: 1 1 240px;
+        min-width: 0;
+        font-size: var(--lumo-font-size-s);
+        color: var(--dorc-text-secondary-strong);
+      }
+      .catalog-callout__text strong {
+        color: var(--dorc-text-primary);
+        margin-right: 4px;
+      }
+      .catalog-callout__link {
+        font-weight: 600;
+        color: var(--dorc-link-color);
+        text-decoration: none;
+        white-space: nowrap;
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+      }
         :host{
             overflow-y: scroll;
         }
       [hidden] {
         display: none !important;
+      }
+      .deploy-dialog-content {
+        min-width: min(560px, 80vw);
+      }
+      .deploy-dialog-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: var(--lumo-space-s);
+        font-size: var(--lumo-font-size-l);
+        font-weight: 600;
+      }
+      .deploy-dialog-actions {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: var(--lumo-space-m);
       }
       .build-defs-section {
         display: flex;
@@ -164,6 +227,8 @@ export class DeployEnv extends LitElement {
 
   private selectedBuild = '';
 
+  private pendingBundleComponents: string[] = [];
+
   constructor() {
     super();
     this.data = [];
@@ -176,6 +241,14 @@ export class DeployEnv extends LitElement {
 
   protected firstUpdated(_changedProperties: PropertyValues) {
     super.firstUpdated(_changedProperties);
+
+    const dialog = this.shadowRoot?.getElementById(
+      'dialog'
+    ) as ConfirmDialogWithOverlay | null;
+    dialog?._overlayElement?.addEventListener(
+      'vaadin-overlay-outside-click',
+      this.closeDeployDialog
+    );
 
     const api = new PropertiesApi(dorcApiConfiguration);
     api.propertiesGet().subscribe({
@@ -194,19 +267,40 @@ export class DeployEnv extends LitElement {
         theme="deploy-preview"
         header="New deployment"
         confirm-text="Deploy"
-        cancel-theme="primary"
-        cancel-button-visible
         .opened="${this.dialogOpened}"
         @opened-changed="${(e: CustomEvent) => {
           this.dialogOpened = (e.detail as { value: boolean }).value;
         }}"
         @confirm="${this.startDeployment}"
       >
+        <div slot="header" class="deploy-dialog-header">
+          <span>New deployment</span>
+          <vaadin-button
+            theme="tertiary icon"
+            aria-label="Close"
+            @click="${this.deployConfirmDialogClosed}"
+          >
+            <vaadin-icon icon="dorc:close"></vaadin-icon>
+          </vaadin-button>
+        </div>
         <div style="margin-bottom: 5px;">
           Please confirm you want to submit this deployment request?
         </div>
         <hegs-json-viewer id="jsonviewer">{}</hegs-json-viewer>
       </vaadin-confirm-dialog>
+      <div class="catalog-callout">
+        <vaadin-icon icon="dorc:module-catalog"></vaadin-icon>
+        <div class="catalog-callout__text">
+          <strong>Deploying infrastructure?</strong>
+          Plan a stock Terraform module into ${this.envName} without a build
+          artifact.
+        </div>
+        <a
+          class="catalog-callout__link"
+          href=${`/module-catalog?project=${encodeURIComponent(this.project?.ProjectName ?? '')}&environment=${encodeURIComponent(this.envName)}`}
+          >Open module catalog</a
+        >
+      </div>
       <div class="build-defs-section" ?hidden="${this.isFolderProject}">
         <div class="combo-row">
           <vaadin-combo-box
@@ -328,9 +422,10 @@ export class DeployEnv extends LitElement {
       </vaadin-details>
       <vaadin-button
         style="width: 100%; max-width: 600px; margin-left: var(--lumo-space-s); margin-bottom: var(--lumo-space-xl)"
+        ?disabled="${this.bundleValidating || this.buildsLoading}"
         @click="${this.openDeployDialog}"
         theme="primary"
-        >Deploy
+        >${this.bundleValidating ? 'Validating Bundle...' : 'Deploy'}
       </vaadin-button>
       ${this.deploymentStarting ? html` <div class="loader"></div> ` : html``}
       <div style="color: var(--dorc-error-color)">${this.ErrorMessage}</div>
@@ -356,7 +451,7 @@ export class DeployEnv extends LitElement {
         ${template.Name?.replace('[PINNED]', '')}
         ${
           template.Name?.includes('[PINNED]')
-            ? html`<vaadin-icon icon="vaadin:pin"></vaadin-icon>`
+            ? html`<vaadin-icon icon="dorc:pin"></vaadin-icon>`
             : html``
         }
       </vaadin-horizontal-layout>
@@ -391,6 +486,10 @@ export class DeployEnv extends LitElement {
     this.dialogOpened = false;
   }
 
+  private closeDeployDialog = () => {
+    this.dialogOpened = false;
+  };
+
   private setBuilds(data: DeployArtefactDto[]) {
     this.builds = data;
     if (this.builds.length > 0) {
@@ -400,8 +499,8 @@ export class DeployEnv extends LitElement {
       if (itemComboBox) {
         itemComboBox.selectedItem = this.builds[0].Name ?? '';
       }
-      this.buildsLoading = false;
     }
+    this.buildsLoading = false;
   }
 
   public EnvironmentChange(env: string) {
@@ -461,6 +560,50 @@ export class DeployEnv extends LitElement {
             data.map(node => this.convertDeployCompToTree(node)),
             undefined
           );
+          this.data.forEach(root => this.propagateDisabled(root));
+          if (this.preselectedComponentId) {
+            let disabledTargetName: string | undefined;
+            const select = (nodes: TreeNode[], inherited = false): boolean => {
+              let anySelected = false;
+              for (const node of nodes) {
+                const isTarget = node.id === this.preselectedComponentId;
+                if (isTarget && node.disabled) {
+                  disabledTargetName = node.name;
+                  node.checked = false;
+                  node.indeterminate = false;
+                  continue;
+                }
+                const shouldSelect = !node.disabled && (inherited || isTarget);
+                if (node.children && node.children.length > 0) {
+                  const descendantSelected = select(
+                    node.children,
+                    shouldSelect
+                  );
+                  const allChildrenChecked =
+                    node.children.length > 0 &&
+                    node.children.every(
+                      child => child.checked && !child.indeterminate
+                    );
+                  node.checked = shouldSelect && allChildrenChecked;
+                  node.indeterminate = !node.checked && descendantSelected;
+                  node.open = descendantSelected || isTarget;
+                  anySelected ||= node.checked || descendantSelected;
+                } else {
+                  node.checked = shouldSelect;
+                  node.indeterminate = false;
+                  anySelected ||= node.checked;
+                }
+              }
+              return anySelected;
+            };
+            if (!select(this.data)) {
+              this.ErrorMessage = disabledTargetName
+                ? `Component "${disabledTargetName}" is disabled and cannot be queued for deployment.`
+                : 'The linked component is not available in this project. Reload its current definition before deploying.';
+            }
+          } else if (this.pendingBundleComponents.length > 0) {
+            this.applyBundleComponentSelection(this.pendingBundleComponents);
+          }
           const hegsTree = this.shadowRoot?.getElementById(
             'hegs-tree'
           ) as HegsTree;
@@ -486,12 +629,24 @@ export class DeployEnv extends LitElement {
     if (parents.length > 0) {
       output.push(...parents);
       output.forEach(root => {
+        if (parent?.disabled) {
+          root.disabled = true;
+        }
         if (root.numOfChildren > 0)
           root.children = this.createTreeFromList(list, root);
       });
       return output;
     }
     return [];
+  }
+
+  private propagateDisabled(node: TreeNode, parentDisabled = false) {
+    if (parentDisabled) {
+      node.disabled = true;
+    }
+    node.children?.forEach(child =>
+      this.propagateDisabled(child, Boolean(node.disabled))
+    );
   }
 
   private convertDeployCompToTree(deploy: DeployComponentDto): TreeNode {
@@ -509,7 +664,8 @@ export class DeployEnv extends LitElement {
       hasParent: (numChildren ?? 0) > 0,
       parentId: deploy.ParentId ?? 0,
       checked: false,
-      indeterminate: false
+      indeterminate: false,
+      disabled: deploy.IsEnabled === false
     };
     return child;
   }
@@ -577,7 +733,120 @@ export class DeployEnv extends LitElement {
       )?.Id;
 
       this.selectedBuildId = found !== null ? found : undefined;
+      this.validateAndSelectBundleComponents();
     }
+  }
+
+  private validateAndSelectBundleComponents() {
+    this.pendingBundleComponents = [];
+    if (!this._project || !this.selectedBuild) {
+      return;
+    }
+
+    let folder = this._project.ArtefactsUrl ?? '';
+    if (folder.endsWith('/')) {
+      folder = folder.substring(0, folder.length - 1);
+    }
+
+    const buildUrl = this.isFolderProject
+      ? `${folder}/${this.selectedBuild}`
+      : this.selectedBuildId;
+
+    if (!buildUrl) {
+      return;
+    }
+
+    const isPotentialBundle =
+      (this.buildDef && this.buildDef.toLowerCase().includes('bundle')) ||
+      buildUrl.toLowerCase().endsWith('bundle.json');
+
+    if (!isPotentialBundle) {
+      return;
+    }
+
+    this.bundleValidating = true;
+    const api = new RequestApi(dorcApiConfiguration);
+    api
+      .requestBundleComponentsGet({
+        projectId: this._project.ProjectId ?? 0,
+        buildDefinitionName: this.buildDef,
+        buildUrl
+      })
+      .subscribe({
+        next: (bundleComponents: string[]) => {
+          this.bundleValidating = false;
+          this.ErrorMessage = '';
+          this.pendingBundleComponents = bundleComponents ?? [];
+          if (
+            this.pendingBundleComponents.length > 0 &&
+            this.data?.length > 0
+          ) {
+            this.applyBundleComponentSelection(this.pendingBundleComponents);
+          }
+        },
+        error: (err: any) => {
+          this.bundleValidating = false;
+          console.error(err);
+          const message =
+            err?.response?.Message ??
+            err?.response?.ExceptionMessage ??
+            (typeof err?.response === 'string'
+              ? err.response
+              : 'Failed to validate bundle.json for selected build.');
+          this.ErrorMessage = message;
+          const notification = new ErrorNotification();
+          notification.setAttribute('errorMessage', message);
+          this.shadowRoot?.appendChild(notification);
+          notification.open();
+        }
+      });
+  }
+
+  private applyBundleComponentSelection(bundleComponentNames: string[]) {
+    const targetNames = new Set(
+      bundleComponentNames.map(name => name.trim().toLowerCase())
+    );
+
+    const applySelection = (
+      nodes: TreeNode[],
+      inheritedMatch = false
+    ): { allChecked: boolean; anySelected: boolean } => {
+      let allChecked = nodes.length > 0;
+      let anySelected = false;
+
+      for (const node of nodes) {
+        if (node.disabled) {
+          node.checked = false;
+          node.indeterminate = false;
+          if (node.children && node.children.length > 0) {
+            applySelection(node.children, false);
+          }
+          allChecked = false;
+          continue;
+        }
+
+        const isDirectMatch =
+          inheritedMatch || targetNames.has(node.name.trim().toLowerCase());
+        if (node.children && node.children.length > 0) {
+          const childResult = applySelection(node.children, isDirectMatch);
+          node.checked = childResult.allChecked;
+          node.indeterminate = !node.checked && childResult.anySelected;
+          node.open = childResult.anySelected || isDirectMatch;
+        } else {
+          node.checked = isDirectMatch;
+          node.indeterminate = false;
+        }
+
+        allChecked = allChecked && node.checked;
+        anySelected = anySelected || node.checked || node.indeterminate;
+      }
+
+      return { allChecked, anySelected };
+    };
+
+    const cloned = JSON.parse(JSON.stringify(this.data)) as TreeNode[];
+    applySelection(cloned);
+    this.data = cloned;
   }
 
   private openDeployDialog() {
@@ -601,6 +870,15 @@ export class DeployEnv extends LitElement {
 
     const checkedElems = hegsTree.getCheckedComponents();
     const components = checkedElems.map(e => e.data.name);
+
+    // (v1 partial): the deploy-page's source-type awareness requires
+    // DeployComponentDto + TreeNode to carry TerraformSourceType, which
+    // isn't in v1. Catalog-only deployments via the deploy page therefore
+    // still require the user to supply a (dummy) build artifact today; the
+    // artifact is unused for Catalog components at runtime because the
+    // runner's CatalogReferenceCodeSourceProvider resolves source from the
+    // manifest. Wizard remains the canonical entry point for
+    // first-time catalog deployments. v2 will extend the DTO + TreeNode.
 
     this.req = { requestDto: {} };
     this.req = {
