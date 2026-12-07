@@ -3,12 +3,15 @@ import {
   css,
   html,
   LitElement,
+  nothing,
   TemplateResult
 } from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 
+import '@vaadin/icon';
 import { customElement } from 'lit/decorators.js';
+import '../icons/dorc-icons.js';
 
 /**
  * @since 1.0
@@ -286,6 +289,19 @@ export class HegsJsonViewer extends LitElement {
         color: var(--color);
         font-family: var(--font-family);
         font-size: var(--font-size);
+
+        /* This used to sit inside hegs-dialog, whose box was positioned
+           absolutely with no width cap, so the dialog simply grew to fit
+           whatever JSON it was given. Its replacements, vaadin-dialog and
+           vaadin-confirm-dialog, constrain the overlay width, and the
+           overlay's content part has overflow-x visible — so without this a
+           long build number or artefact path is clipped and cannot be
+           scrolled to at all. Reported from DV 02 against the deploy
+           confirmation. */
+        overflow: auto;
+        max-width: 100%;
+        padding: 5px;
+        box-sizing: border-box;
       }
 
       .preview {
@@ -301,22 +317,19 @@ export class HegsJsonViewer extends LitElement {
         display: inline-block;
       }
 
-      .collapsable:before {
+      .collapse-icon {
         display: inline-block;
-        color: var(--color);
-        font-size: 0.8em;
-        content: '▶';
-        line-height: 1em;
-        width: 1em;
-        height: 1em;
-        text-align: center;
-
+        width: 0.75em;
+        height: 0.75em;
+        margin-right: 0.2em;
+        vertical-align: -0.05em;
+        color: var(--property-color);
+        pointer-events: none;
         transition: transform 195ms ease-out;
         transform: rotate(90deg);
-        color: var(--property-color);
       }
 
-      .collapsable.collapsableCollapsed:before {
+      .collapsable.collapsableCollapsed .collapse-icon {
         transform: rotate(0);
       }
 
@@ -410,6 +423,19 @@ export class HegsJsonViewer extends LitElement {
     this.setState(toggleNode(path));
   };
 
+  /**
+   * Keyboard equivalent of {@link handlePropertyClick}. Collapsable keys are
+   * exposed as buttons, so Enter and Space must toggle them too.
+   */
+  handlePropertyKeydown = (path: string) => (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' && e.key !== ' ') {
+      return;
+    }
+    e.preventDefault();
+
+    this.setState(toggleNode(path));
+  };
+
   expand(glob: string | RegExp) {
     this.setState(expand(glob, true));
   }
@@ -484,11 +510,29 @@ export class HegsJsonViewer extends LitElement {
                   collapsable: !isPrimitive,
                   collapsableCollapsed: !this.state.expanded[nodePath]
                 })}"
-                @click="${!isPrimitive
-                  ? this.handlePropertyClick(nodePath)
-                  : null}"
+                role="${!isPrimitive ? 'button' : nothing}"
+                tabindex="${!isPrimitive ? '0' : nothing}"
+                aria-expanded="${
+                  !isPrimitive
+                    ? String(Boolean(this.state.expanded[nodePath]))
+                    : nothing
+                }"
+                @click="${
+                  !isPrimitive ? this.handlePropertyClick(nodePath) : null
+                }"
+                @keydown="${
+                  !isPrimitive ? this.handlePropertyKeydown(nodePath) : null
+                }"
               >
-                ${key}:
+                ${
+                  !isPrimitive
+                    ? html`<vaadin-icon
+                        class="collapse-icon"
+                        icon="dorc:chevron-right"
+                        aria-hidden="true"
+                      ></vaadin-icon>`
+                    : nothing
+                }${key}:
               </span>
               ${this.renderNode(nodeData, nodePath)}
             </li>
