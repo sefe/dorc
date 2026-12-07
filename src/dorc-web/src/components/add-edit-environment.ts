@@ -9,7 +9,7 @@ import { Checkbox } from '@vaadin/checkbox';
 import { customElement, property, query } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import '@vaadin/icon';
-import '../icons/line awesome-svg.js';
+import '../icons/dorc-icons.js';
 import { Notification } from '@vaadin/notification';
 import {
   RefDataEnvironmentsApi,
@@ -18,7 +18,10 @@ import {
   AccessControlType
 } from '../apis/dorc-api';
 import type { EnvironmentApiModel } from '../apis/dorc-api';
-import { Router } from '@vaadin/router/dist/router.js';
+import { navigate } from '../router/router';
+import '@vaadin/horizontal-layout';
+import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
 
 @customElement('add-edit-environment')
 export class AddEditEnvironment extends LitElement {
@@ -35,23 +38,34 @@ export class AddEditEnvironment extends LitElement {
   private readonly maxThinClientFieldLength = 50;
   private readonly maxEnvironmentNameLength = 64;
 
-  @property({ type: Boolean }) private addMode = false;
-  @property({ type: Boolean }) private readonly = true;
-  @property({ type: Boolean }) private savingMetadata = false;
+  @property({ type: Boolean }) addMode = false;
+  @property({ type: Boolean }) readonly = true;
+  @property({ type: Boolean }) savingMetadata = false;
 
   private originalEnvName: string | undefined;
 
   static get styles() {
     return css`
       :host {
-        display: inline;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
       }
       div#div {
         overflow: auto;
-        width: calc(100% - 4px);
-        height: calc(100vh - 175px);
+        width: 100%;
+        flex: 1;
+        min-height: 0;
+        /*
+         * Bound the scroll region directly so the internal scrollbar engages
+         * even when an ancestor doesn't constrain our height (the env-metadata
+         * tab and create dialog don't propagate a definite height down to the
+         * flex chain). Dual vh/dvh so the mobile address bar doesn't clip it.
+         */
+        max-height: calc(100vh - 175px);
+        max-height: calc(100dvh - 175px);
       }
-      #env-owners {       
+      #env-owners {
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -74,6 +88,16 @@ export class AddEditEnvironment extends LitElement {
       }
       vaadin-combo-box.vaadin-text-field {
         --lumo-space-m: 0px;
+      }
+      /* The desktop min-width: 490px overflows narrow viewports — the global
+         vaadin-combo-box style in style-registrations.ts can't beat this
+         light-DOM rule because it lives in a different scope. */
+      @media (max-width: 768px) {
+        vaadin-text-field,
+        vaadin-combo-box {
+          min-width: 0;
+          width: 100%;
+        }
       }
       .tooltip {
         position: relative;
@@ -116,6 +140,22 @@ export class AddEditEnvironment extends LitElement {
       vaadin-button[disabled] {
         background-color: var(--dorc-border-color);
       }
+      .prod-not-secure-warning {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 20px;
+        background: var(--dorc-warning-bg);
+        border: 1px solid var(--dorc-warning-text);
+        border-radius: 4px;
+        margin: 4px 0;
+        color: var(--dorc-warning-text);
+      }
+      .prod-not-secure-warning vaadin-icon {
+        width: var(--lumo-icon-size-s);
+        height: var(--lumo-icon-size-s);
+        flex-shrink: 0;
+      }
     `;
   }
 
@@ -140,28 +180,38 @@ export class AddEditEnvironment extends LitElement {
     this.loadOwners();
   }
 
-  @property({ type: Array }) owners: Array<{ DisplayName?: string | null; Id?: number }> = [];
+  @property({ type: Array }) owners: Array<{
+    DisplayName?: string | null;
+    Id?: number;
+  }> = [];
 
   private static readonly AC_ALLOW_OWNER = 4;
 
   loadOwners() {
     this.owners = [];
     if (!this.environment?.EnvironmentName) return;
-    const api = new AccessControlApi();
-    api.accessControlGet({
-      accessControlType: AccessControlType.NUMBER_1,
-      accessControlName: this.environment.EnvironmentName
-    }).subscribe({
-      next: (data: AccessSecureApiModel) => {
-        const owners = (data.Privileges ?? []).filter(p => ((p.Allow ?? 0) & AddEditEnvironment.AC_ALLOW_OWNER) > 0);
-          this.owners = owners.map(o => ({ DisplayName: o.Name ?? null, Id: o.Id ?? 0 }));
+    const api = new AccessControlApi(dorcApiConfiguration);
+    api
+      .accessControlGet({
+        accessControlType: AccessControlType.Environment,
+        accessControlName: this.environment.EnvironmentName
+      })
+      .subscribe({
+        next: (data: AccessSecureApiModel) => {
+          const owners = (data.Privileges ?? []).filter(
+            p => ((p.Allow ?? 0) & AddEditEnvironment.AC_ALLOW_OWNER) > 0
+          );
+          this.owners = owners.map(o => ({
+            DisplayName: o.Name ?? null,
+            Id: o.Id ?? 0
+          }));
           this.requestUpdate();
-      },
-      error: (err: any) => {
-        console.warn('Failed to load owners via AccessControlApi', err);
-        this.owners = [];
-      }
-    });
+        },
+        error: (err: any) => {
+          console.warn('Failed to load owners via AccessControlApi', err);
+          this.owners = [];
+        }
+      });
   }
 
   connectedCallback() {
@@ -184,7 +234,6 @@ export class AddEditEnvironment extends LitElement {
   render() {
     return html`
       <div id="div" ?hidden=${!!this.hidden}>
-
         <div
           style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; margin: 0px;"
         >
@@ -194,22 +243,33 @@ export class AddEditEnvironment extends LitElement {
                 ${this.owners && this.owners.length > 1 ? 'Environment Owners:' : 'Environment Owner:'}
               </div>
               <vaadin-icon
-                icon="line awesome-svg:chess-king-solid"
+                icon="dorc:environment-owner"
                 style="width: var(--lumo-icon-size-s); height: var(--lumo-icon-size-s);"
               ></vaadin-icon>
 
-              ${this.owners && this.owners.length > 0
-            ? (this.owners.length === 1
-              ? html`<div style="font-weight:700">${this.owners[0].DisplayName}</div>`
-              : html`<div style="display:flex; gap:8px; flex-wrap:wrap">${this.owners.map(
-                o => html`<div style="padding:6px 8px; border-radius:4px; background:var(--dorc-bg-secondary); font-weight:600">${o.DisplayName ?? ''}</div>`
-              )}</div>`)
-            : html`<div style="color:var(--dorc-text-muted)">${this.environment?.Details?.EnvironmentOwner ?? 'Not set'}</div>`}
-
+              ${
+                this.owners && this.owners.length > 0
+                  ? this.owners.length === 1
+                    ? html`<div style="font-weight:700">
+                        ${this.owners[0].DisplayName}
+                      </div>`
+                    : html`<div style="display:flex; gap:8px; flex-wrap:wrap">
+                        ${this.owners.map(
+                          o =>
+                            html`<div
+                              style="padding:6px 8px; border-radius:4px; background:var(--dorc-bg-secondary); font-weight:600"
+                            >
+                              ${o.DisplayName ?? ''}
+                            </div>`
+                        )}
+                      </div>`
+                  : html`<div style="color:var(--dorc-text-muted)">
+                      ${this.environment?.Details?.EnvironmentOwner ?? 'Not set'}
+                    </div>`
+              }
             </vaadin-horizontal-layout>
           </div>
         </div>
-
 
         <vaadin-details
           opened
@@ -222,10 +282,9 @@ export class AddEditEnvironment extends LitElement {
             maxlength="${this.maxEnvironmentNameLength}"
             title="Maximum length: ${this.maxEnvironmentNameLength} symbols"
             required
-            auto-validate
             .value=${this.environment?.EnvironmentName ?? ''}
             @value-changed=${(e: CustomEvent<{ value: string }>) =>
-        this.handleFieldChange(this._envNameValueChanged, e)}
+              this.handleFieldChange(this._envNameValueChanged, e)}
             ?readonly=${this.readonly}
           ></vaadin-text-field>
           <table>
@@ -236,9 +295,9 @@ export class AddEditEnvironment extends LitElement {
                   style="padding-top:10px; padding-left:20px"
                   .checked=${this.environment?.EnvironmentSecure ?? false}
                   @checked-changed=${(e: CustomEvent<{ value: boolean }>) =>
-        this.handleFieldChange(this.updateSecure, e)}
+                    this.handleFieldChange(this.updateSecure, e)}
                   class="tooltip"
-                  ?disabled=${this.readonly || (this.environment?.EnvironmentIsProd ?? false)}
+                  ?disabled=${this.readonly || ((this.environment?.EnvironmentIsProd ?? false) && (this.environment?.EnvironmentSecure ?? false))}
                   ><label slot="label"
                     >Is Secure<span class="tooltiptext"
                       >Only use explicitly set environment properties, no
@@ -251,29 +310,41 @@ export class AddEditEnvironment extends LitElement {
                   style="padding-left:20px"
                   .checked=${this.environment?.EnvironmentIsProd ?? false}
                   @checked-changed=${(e: CustomEvent<{ value: boolean }>) =>
-        this.handleFieldChange(this.updateIsProd, e)}
+                    this.handleFieldChange(this.updateIsProd, e)}
                   class="tooltip"
                   ?disabled=${this.readonly}
-                ><label slot="label"
-                  >Is Production
-                  <span class="tooltiptext"
-                    >Is Environment considered Production, uses the production
-                    deployment runner and account</span
-                  ></label>
-                </vaadin-checkbox
-              >
-             </td>
+                  ><label slot="label"
+                    >Is Production
+                    <span class="tooltiptext"
+                      >Is Environment considered Production, uses the production
+                      deployment runner and account</span
+                    ></label
+                  >
+                </vaadin-checkbox>
+              </td>
             </tr>
           </table>
+          ${
+            !this.addMode &&
+            (this.environment?.EnvironmentIsProd ?? false) &&
+            !(this.environment?.EnvironmentSecure ?? false)
+              ? html`<div class="prod-not-secure-warning">
+                  <vaadin-icon icon="dorc:warning"></vaadin-icon>
+                  <span
+                    >This environment is marked as Production but
+                    <strong>Is Secure</strong> is not set.</span
+                  >
+                </div>`
+              : html``
+          }
           <vaadin-text-field
             id="env-desc"
             class="block"
             label="Description"
             required
-            auto-validate
             .value=${this.environment?.Details?.Description ?? ''}
             @value-changed=${(e: CustomEvent<{ value: string }>) =>
-        this.handleFieldChange(this._descriptionValueChanged, e)}
+              this.handleFieldChange(this._descriptionValueChanged, e)}
             ?readonly=${this.readonly}
           ></vaadin-text-field>
         </vaadin-details>
@@ -285,19 +356,17 @@ export class AddEditEnvironment extends LitElement {
           <vaadin-text-field
             id="opt-backup"
             label="Backup Created From"
-            auto-validate
             .value=${this.environment?.Details?.RestoredFromSourceDb ?? ''}
             @value-changed=${(e: CustomEvent<{ value: string }>) =>
-        this.handleFieldChange(this._backupValueChanged, e)}
+              this.handleFieldChange(this._backupValueChanged, e)}
             ?readonly=${this.readonly}
           ></vaadin-text-field>
           <vaadin-text-field
             id="opt-file-share"
             label="File Share"
-            auto-validate
             .value=${this.environment?.Details?.FileShare ?? ''}
             @value-changed=${(e: CustomEvent<{ value: string }>) =>
-        this.handleFieldChange(this._fileShareValueChanged, e)}
+              this.handleFieldChange(this._fileShareValueChanged, e)}
             ?readonly=${this.readonly}
           ></vaadin-text-field>
           <vaadin-text-field
@@ -305,19 +374,17 @@ export class AddEditEnvironment extends LitElement {
             label="Thin Client Server"
             maxlength="${this.maxThinClientFieldLength}"
             title="Maximum length: ${this.maxThinClientFieldLength} symbols"
-            auto-validate
             .value=${this.environment?.Details?.ThinClient ?? ''}
             @value-changed=${(e: CustomEvent<{ value: string }>) =>
-        this.handleFieldChange(this._thinClientValueChanged, e)}
+              this.handleFieldChange(this._thinClientValueChanged, e)}
             ?readonly=${this.readonly}
           ></vaadin-text-field>
           <vaadin-text-field
             id="opt-notes"
             label="Notes"
-            auto-validate
             .value=${this.environment?.Details?.Notes ?? ''}
             @value-changed=${(e: CustomEvent<{ value: string }>) =>
-        this.handleFieldChange(this._notesValueChanged, e)}
+              this.handleFieldChange(this._notesValueChanged, e)}
             ?readonly=${this.readonly}
           ></vaadin-text-field>
         </vaadin-details>
@@ -327,9 +394,11 @@ export class AddEditEnvironment extends LitElement {
             @click=${this.saveMetadata}
             >Save
           </vaadin-button>
-          ${this.savingMetadata
-        ? html` <div class="small-loader"></div> `
-        : html``}
+          ${
+            this.savingMetadata
+              ? html` <div class="small-loader"></div> `
+              : html``
+          }
         </div>
         <div style="color: var(--dorc-error-color)">${this.ErrorMessage}</div>
       </div>
@@ -348,13 +417,16 @@ export class AddEditEnvironment extends LitElement {
   }
 
   clearTextField(id: string) {
-    const textField = this.shadowRoot?.getElementById(id) as (HTMLElement & { value: string }) | null;
+    const textField = this.shadowRoot?.getElementById(id) as
+      (HTMLElement & { value: string }) | null;
     if (textField) textField.value = '';
   }
 
   updateSecure(e: CustomEvent<{ value: boolean }>) {
     if (this.environment) {
-      this.environment.EnvironmentSecure = e.detail.value;
+      const updatedEnv = JSON.parse(JSON.stringify(this.environment));
+      updatedEnv.EnvironmentSecure = e.detail.value;
+      this.environment = updatedEnv;
     }
   }
   updateIsProd(e: CustomEvent<{ value: boolean }>) {
@@ -467,7 +539,7 @@ export class AddEditEnvironment extends LitElement {
       this.savingMetadata = true;
 
       if (this.environment?.EnvironmentId === 0) {
-        const api = new RefDataEnvironmentsApi();
+        const api = new RefDataEnvironmentsApi(dorcApiConfiguration);
         api
           .refDataEnvironmentsPost({ environmentApiModel: this.environment })
           .subscribe({
@@ -489,7 +561,7 @@ export class AddEditEnvironment extends LitElement {
             complete: () => console.log('done adding environment')
           });
       } else {
-        const api = new RefDataEnvironmentsApi();
+        const api = new RefDataEnvironmentsApi(dorcApiConfiguration);
         api
           .refDataEnvironmentsPut({ environmentApiModel: this.environment })
           .subscribe({
@@ -517,7 +589,7 @@ export class AddEditEnvironment extends LitElement {
 
                   const currentTab =
                     location.pathname.split('/')[3] || 'metadata';
-                  Router.go(
+                  void navigate(
                     `/environment/${data.EnvironmentName}/${currentTab}`
                   );
 
@@ -579,21 +651,6 @@ export class AddEditEnvironment extends LitElement {
   }
 
   private extractErrorMessage(err: any): string {
-    if (err?.response?.ExceptionMessage) {
-      return err.response.ExceptionMessage;
-    }
-    if (err?.response?.Message) {
-      return err.response.Message;
-    }
-    if (typeof err?.response === 'string') {
-      return err.response;
-    }
-    if (err?.message) {
-      return err.message;
-    }
-    if (typeof err === 'string') {
-      return err;
-    }
-    return 'An unexpected error occurred. Please try again or contact support.';
+    return retrieveErrorMessage(err);
   }
 }

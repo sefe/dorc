@@ -1,5 +1,7 @@
 ﻿using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
+using Dorc.PersistentData;
+using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -7,6 +9,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Swashbuckle.AspNetCore.Annotations;
 using System.Net;
+using System.Text.Json;
 
 namespace Dorc.Api.Controllers
 {
@@ -16,16 +19,23 @@ namespace Dorc.Api.Controllers
     public class RefDataDatabasesController : ControllerBase
     {
         private readonly IDatabasesPersistentSource _databasesPersistentSource;
+        private readonly IDatabasesAuditPersistentSource _databasesAuditPersistentSource;
         private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
+        private readonly IClaimsPrincipalReader _claimsPrincipalReader;
 
         public RefDataDatabasesController(
-            IDatabasesPersistentSource databasesPersistentSource, ISecurityPrivilegesChecker securityPrivilegesChecker,
-            IEnvironmentsPersistentSource environmentsPersistentSource)
+            IDatabasesPersistentSource databasesPersistentSource,
+            IDatabasesAuditPersistentSource databasesAuditPersistentSource,
+            ISecurityPrivilegesChecker securityPrivilegesChecker,
+            IEnvironmentsPersistentSource environmentsPersistentSource,
+            IClaimsPrincipalReader claimsPrincipalReader)
         {
             _environmentsPersistentSource = environmentsPersistentSource;
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _databasesPersistentSource = databasesPersistentSource;
+            _databasesAuditPersistentSource = databasesAuditPersistentSource;
+            _claimsPrincipalReader = claimsPrincipalReader;
         }
 
         /// <summary>
@@ -63,6 +73,52 @@ namespace Dorc.Api.Controllers
             return new List<DatabaseApiModel>();
         }
 
+        /// <summary>
+        ///     Returns databases attached to an environment
+        /// </summary>
+        /// <param name="envId">Environment id</param>
+        /// <returns>List of DatabaseApiModel</returns>
+        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<DatabaseApiModel>))]
+        [HttpGet]
+        [Route("ByEnvId/{envId}")]
+        public IActionResult GetByEnvId(int envId)
+        {
+            return Ok(_databasesPersistentSource.GetDatabasesForEnvId(envId).ToList());
+        }
+
+        /// <summary>
+        ///     Return database details by environment name and database tag
+        /// </summary>
+        /// <param name="envName">Environment name</param>
+        /// <param name="tag">A single database tag (e.g. "Endur") — matches any one entry of the database's semicolon-separated tag list</param>
+        /// <returns></returns>
+        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(DatabaseApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string))]
+        [SwaggerResponse(StatusCodes.Status404NotFound, Type = typeof(string))]
+        [HttpGet]
+        [Route("ByTag")]
+        public IActionResult GetByTag([FromQuery] string envName, [FromQuery] string tag)
+        {
+            // A lookup tag must be a single non-empty tag: an empty needle would match
+            // every untagged database, and a ';'-bearing one would perform sub-list
+            // matching.
+            if (string.IsNullOrWhiteSpace(tag) || tag.Contains(TagString.Delimiter))
+                return BadRequest("The 'tag' parameter must be a single non-empty tag and must not contain ';'.");
+
+            // Trim at the boundary so the EF delimiter pattern and the in-memory
+            // tokenizer see the same needle (S-001..S-003 gate F-3).
+            try
+            {
+                var database = _databasesPersistentSource.GetDatabaseByTag(envName, tag.Trim());
+                if (database == null)
+                    return NotFound($"No database tagged '{tag}' found for environment '{envName}'.");
+                return Ok(database);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(ex.Message);
+            }
+        }
 
         /// <summary>
         ///     Create Database entry
@@ -76,6 +132,13 @@ namespace Dorc.Api.Controllers
             try
             {
                 var databaseApiModel = _databasesPersistentSource.AddDatabase(newDatabaseApiModel);
+
+                _databasesAuditPersistentSource.InsertDatabaseAudit(
+                    _claimsPrincipalReader.GetUserFullDomainName(User),
+                    ActionType.Create,
+                    databaseApiModel.Id,
+                    fromValue: null,
+                    toValue: JsonSerializer.Serialize(databaseApiModel, new JsonSerializerOptions { WriteIndented = true }));
 
                 return StatusCode(StatusCodes.Status200OK, databaseApiModel);
             }
@@ -117,9 +180,22 @@ namespace Dorc.Api.Controllers
                     return StatusCode(StatusCodes.Status409Conflict,
                         $"Cannot delete: this database is used by environments: {string.Join(", ", environmentNamesAttachedToDatabase)}. Detach it first and retry.");
 
+                // Capture before-state for the audit row before deleting
+                var beforeDatabase = _databasesPersistentSource.GetDatabase(databaseId);
+                var beforeJson = beforeDatabase != null
+                    ? JsonSerializer.Serialize(beforeDatabase, new JsonSerializerOptions { WriteIndented = true })
+                    : null;
+
                 var result = _databasesPersistentSource.DeleteDatabase(databaseId);
                 if (!result)
                     return BadRequest("Delete failed.");
+
+                _databasesAuditPersistentSource.InsertDatabaseAudit(
+                    _claimsPrincipalReader.GetUserFullDomainName(User),
+                    ActionType.Delete,
+                    databaseId,
+                    fromValue: beforeJson,
+                    toValue: null);
 
                 return Ok(new ApiBoolResult { Result = true });
             }
@@ -212,16 +288,80 @@ namespace Dorc.Api.Controllers
                 if (databaseApiModel != null && databaseApiModel.Id != id)
                     return BadRequest("Cannot set the server name to the same as one that already exists!");
 
+                // Capture before-state for the audit row
+                var beforeJson = databaseApiModel != null
+                    ? JsonSerializer.Serialize(databaseApiModel, new JsonSerializerOptions { WriteIndented = true })
+                    : null;
+
                 var result = _databasesPersistentSource.UpdateDatabase(id, database, User);
-                return result != null
-                    ? Ok(result)
-                    : NotFound("Error updating entry");
+                if (result == null)
+                    return NotFound("Error updating entry");
+
+                var afterJson = JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+
+                _databasesAuditPersistentSource.InsertDatabaseAudit(
+                    _claimsPrincipalReader.GetUserFullDomainName(User),
+                    ActionType.Update,
+                    id,
+                    fromValue: beforeJson,
+                    toValue: afterJson);
+
+                return Ok(result);
             }
             catch (Exception exception)
             {
                 return StatusCode(StatusCodes.Status400BadRequest,
                     exception.Message);
             }
+        }
+
+        /// <summary>
+        ///     Return environments and servers related to a database.
+        ///     The database is identified either by ID or by name (optionally narrowed by database server name).
+        /// </summary>
+        /// <param name="id">Database ID. Takes precedence over <paramref name="name"/> when supplied</param>
+        /// <param name="name">Database name</param>
+        /// <param name="server">Database server name, used to disambiguate databases with the same name</param>
+        /// <returns></returns>
+        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(DatabaseRelatedResourcesApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string))]
+        [SwaggerResponse(StatusCodes.Status404NotFound, Type = typeof(string))]
+        [SwaggerResponse(StatusCodes.Status409Conflict, Type = typeof(string))]
+        [HttpGet]
+        [Route("RelatedResources")]
+        public IActionResult GetRelatedResources([FromQuery] int? id, [FromQuery] string? name, [FromQuery] string? server)
+        {
+            int databaseId;
+
+            if (id.HasValue)
+            {
+                if (id.Value <= 0)
+                    return BadRequest("The 'id' parameter must be a positive number.");
+
+                databaseId = id.Value;
+            }
+            else if (!string.IsNullOrWhiteSpace(name))
+            {
+                var matches = _databasesPersistentSource.FindDatabases(name.Trim(), server?.Trim()).ToList();
+
+                if (matches.Count == 0)
+                    return NotFound($"Database '{name}' not found.");
+
+                if (matches.Count > 1)
+                    return Conflict($"Multiple databases named '{name}' found. Specify the 'server' parameter or use 'id'.");
+
+                databaseId = matches[0].Id;
+            }
+            else
+            {
+                return BadRequest("Either 'id' or 'name' must be specified.");
+            }
+
+            var result = _databasesPersistentSource.GetDatabaseRelatedResources(databaseId);
+            if (result == null)
+                return NotFound($"Database with ID {databaseId} not found.");
+
+            return Ok(result);
         }
     }
 }

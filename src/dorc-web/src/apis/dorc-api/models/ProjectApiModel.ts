@@ -13,16 +13,20 @@
 
 import type {
     DatabaseApiModel,
-} from './';
-import type {
     SourceControlType,
-} from './SourceControlType';
+    TerraformStateBackendApiModel,
+} from './';
 
 /**
  * @export
  * @interface ProjectApiModel
  */
 export interface ProjectApiModel {
+    /**
+     * @type {string}
+     * @memberof ProjectApiModel
+     */
+    Revision?: string | null;
     /**
      * @type {number}
      * @memberof ProjectApiModel
@@ -59,6 +63,26 @@ export interface ProjectApiModel {
      */
     TerraformGitRepoUrl?: string | null;
     /**
+     * @type {Array<TerraformStateBackendApiModel>}
+     * @memberof ProjectApiModel
+     */
+    TerraformStateBackends?: Array<TerraformStateBackendApiModel> | null;
+    /**
+     * @type {string}
+     * @memberof ProjectApiModel
+     */
+    LeanIXUrl?: string | null;
+    /**
+     * @type {string}
+     * @memberof ProjectApiModel
+     */
+    BusinessVertical?: string | null;
+    /**
+     * @type {string}
+     * @memberof ProjectApiModel
+     */
+    ApplicationCode?: string | null;
+    /**
      * @type {DatabaseApiModel}
      * @memberof ProjectApiModel
      */
@@ -69,3 +93,5 @@ export interface ProjectApiModel {
      */
     SourceControlType?: SourceControlType;
 }
+
+

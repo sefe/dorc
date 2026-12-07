@@ -1,13 +1,13 @@
 import { css, LitElement } from 'lit';
 import '@vaadin/button';
 import '@vaadin/icon';
-import '@vaadin/icons';
-import '@vaadin/vaadin-lumo-styles/icons.js';
-import '../../icons/iron-icons.js';
-import { Router } from '@vaadin/router';
+import '../../icons/dorc-icons.js';
+import { navigate } from '../../router/router';
 import { customElement, property, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import { ProjectApiModel } from '../../apis/dorc-api';
+import { ResponsiveMixin } from '../../helpers/responsive-mixin';
+import '@vaadin/tooltip';
 
 interface ActionMenuItem {
   text: string;
@@ -18,7 +18,7 @@ interface ActionMenuItem {
 }
 
 @customElement('project-controls')
-export class ProjectControls extends LitElement {
+export class ProjectControls extends ResponsiveMixin(LitElement) {
   @property({ type: Object }) project: ProjectApiModel | undefined;
   @property({ type: Boolean }) deleteHidden: boolean = true;
   @state() private _open = false;
@@ -27,7 +27,10 @@ export class ProjectControls extends LitElement {
 
   private _outsideClickHandler = (e: MouseEvent) => {
     const dropdown = this._getDropdownEl();
-    if (!this.contains(e.target as Node) && !dropdown?.contains(e.target as Node)) {
+    if (
+      !this.contains(e.target as Node) &&
+      !dropdown?.contains(e.target as Node)
+    ) {
       this._close();
     }
   };
@@ -113,16 +116,17 @@ export class ProjectControls extends LitElement {
   // Find the document tabbable elements that immediately precede and follow
   // the trigger in tab order, walking through shadow roots to locate the
   // trigger that lives inside this component's shadow DOM.
-  private _findTabbableSiblings(
-    trigger: HTMLElement | null
-  ): { prev: HTMLElement | null; next: HTMLElement | null } {
+  private _findTabbableSiblings(trigger: HTMLElement | null): {
+    prev: HTMLElement | null;
+    next: HTMLElement | null;
+  } {
     if (!trigger) return { prev: null, next: null };
     const all = this._collectTabbables(document);
     const idx = all.indexOf(trigger);
     if (idx < 0) return { prev: null, next: null };
     return {
       prev: idx > 0 ? all[idx - 1] : null,
-      next: idx < all.length - 1 ? all[idx + 1] : null,
+      next: idx < all.length - 1 ? all[idx + 1] : null
     };
   }
 
@@ -135,7 +139,7 @@ export class ProjectControls extends LitElement {
   private _collectTabbables(root: Document | ShadowRoot): HTMLElement[] {
     const result: HTMLElement[] = [];
     const walk = (n: ParentNode) => {
-      n.querySelectorAll<HTMLElement>('*').forEach((el) => {
+      n.querySelectorAll<HTMLElement>('*').forEach(el => {
         if (
           el instanceof HTMLElement &&
           el.tabIndex >= 0 &&
@@ -169,12 +173,15 @@ export class ProjectControls extends LitElement {
   static get styles() {
     return css`
       :host {
-        display: inline-block;
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: var(--lumo-space-xs);
       }
-
       vaadin-button {
         --lumo-button-size: 28px;
-        --lumo-icon-size-m: 16px;
+        --lumo-icon-size-m: 20px;
+        padding: 0;
       }
     `;
   }
@@ -184,37 +191,37 @@ export class ProjectControls extends LitElement {
       {
         text: 'Edit Metadata',
         eventName: 'open-project-metadata',
-        icon: 'lumo:edit',
+        icon: 'dorc:edit',
         detail: () => ({ Project: this.project })
       },
       {
         text: 'Project Access',
         eventName: 'open-access-control',
-        icon: 'vaadin:lock',
+        icon: 'dorc:access-control',
         detail: () => ({ Name: this.project?.ProjectName })
       },
       {
         text: 'Environments',
         eventName: 'open-project-envs',
-        icon: 'vaadin:records',
+        icon: 'dorc:environments',
         detail: () => ({ Project: this.project })
       },
       {
         text: 'Components',
         eventName: 'open-project-components',
-        icon: 'vaadin:package',
+        icon: 'dorc:component-deployments',
         detail: () => ({ Project: this.project })
       },
       {
         text: 'Reference Data',
         eventName: 'open-project-ref-data',
-        icon: 'vaadin:curly-brackets',
+        icon: 'dorc:reference-data',
         detail: () => ({ Project: this.project })
       },
       {
         text: 'Audit',
         eventName: 'open-project-audit-data',
-        icon: 'vaadin:calendar-user',
+        icon: 'dorc:audit-history',
         detail: () => ({ Project: this.project })
       }
     ];
@@ -223,7 +230,7 @@ export class ProjectControls extends LitElement {
       actions.push({
         text: 'Delete Project',
         eventName: 'delete-project',
-        icon: 'icons:delete',
+        icon: 'dorc:trash',
         detail: () => ({ Project: this.project }),
         isDelete: true
       });
@@ -242,27 +249,64 @@ export class ProjectControls extends LitElement {
   }
 
   render() {
+    if (this._narrowScreen) {
+      return html`
+        <vaadin-button
+          id="${this._triggerId}"
+          theme="icon small"
+          aria-label="Project actions"
+          aria-haspopup="menu"
+          aria-expanded="${this._open ? 'true' : 'false'}"
+          aria-controls="${this._dropdownId}"
+          @click="${this._toggle}"
+        >
+          <vaadin-tooltip
+            slot="tooltip"
+            text="Project actions"
+          ></vaadin-tooltip>
+          <vaadin-icon
+            icon="dorc:more-horizontal"
+            aria-hidden="true"
+          ></vaadin-icon>
+        </vaadin-button>
+      `;
+    }
+
     return html`
-      <vaadin-button
-        id="${this._triggerId}"
-        theme="icon small"
-        aria-label="Project actions"
-        title="Project actions"
-        aria-haspopup="menu"
-        aria-expanded="${this._open ? 'true' : 'false'}"
-        aria-controls="${this._dropdownId}"
-        @click="${this._toggle}"
-      >
-        <vaadin-icon
-          icon="vaadin:ellipsis-dots-h"
-          aria-hidden="true"
-        ></vaadin-icon>
-      </vaadin-button>
+      ${this.menuActions.map(
+        action => html`
+          <vaadin-button
+            theme="icon small"
+            aria-label="${action.text}"
+            @click="${(e: Event) => {
+              e.stopPropagation();
+              this._selectAction(action);
+            }}"
+          >
+            <vaadin-tooltip
+              slot="tooltip"
+              text="${action.text}"
+            ></vaadin-tooltip>
+            <vaadin-icon
+              icon="${action.icon}"
+              aria-hidden="true"
+              style="${
+                action.isDelete
+                  ? 'color: var(--dorc-error-color);'
+                  : 'color: var(--dorc-link-color);'
+              }"
+            ></vaadin-icon>
+          </vaadin-button>
+        `
+      )}
     `;
   }
 
   updated(changed: Map<string, unknown>) {
     super.updated(changed);
+    if (changed.has('_narrowScreen') && !this._narrowScreen && this._open) {
+      this._open = false;
+    }
     if (changed.has('_open')) {
       if (this._open) {
         this._showDropdown();
@@ -310,7 +354,7 @@ export class ProjectControls extends LitElement {
       borderRadius: 'var(--lumo-border-radius-m)',
       boxShadow: 'var(--lumo-box-shadow-m)',
       padding: '4px 0',
-      fontFamily: 'var(--lumo-font-family)',
+      fontFamily: 'var(--lumo-font-family)'
     });
 
     // Focus-visible indicator (WCAG 2.4.7) — scoped to this overlay's id so
@@ -338,7 +382,7 @@ export class ProjectControls extends LitElement {
         padding: '8px 16px',
         cursor: 'pointer',
         color: 'var(--lumo-body-text-color)',
-        fontSize: 'var(--lumo-font-size-s)',
+        fontSize: 'var(--lumo-font-size-s)'
       });
 
       if (action.isDelete) {
@@ -353,7 +397,7 @@ export class ProjectControls extends LitElement {
       item.addEventListener('mouseleave', () => {
         item.style.backgroundColor = '';
       });
-      item.addEventListener('click', (e) => {
+      item.addEventListener('click', e => {
         e.stopPropagation();
         this._selectAction(action);
       });
@@ -361,8 +405,8 @@ export class ProjectControls extends LitElement {
       const icon = document.createElement('vaadin-icon');
       icon.setAttribute('icon', action.icon);
       icon.setAttribute('aria-hidden', 'true');
-      icon.style.width = '18px';
-      icon.style.height = '18px';
+      icon.style.width = '50px';
+      icon.style.height = '50px';
       icon.style.flexShrink = '0';
       if (action.isDelete) {
         icon.style.color = 'var(--dorc-error-color)';
@@ -412,7 +456,7 @@ export class ProjectControls extends LitElement {
     this._open = false;
     if (action.eventName === 'open-project-audit-data') {
       const id = this.project?.ProjectId;
-      if (id) Router.go(`/projects/audit?projectId=${id}`);
+      if (id) void navigate(`/projects/audit?projectId=${id}`);
       return;
     }
     this.dispatchEvent(

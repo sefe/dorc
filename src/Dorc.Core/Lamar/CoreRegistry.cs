@@ -12,12 +12,12 @@ namespace Dorc.Core.Lamar
         {
             For<IDaemonStatusProbe>().Use<DaemonStatusProbe>();
 
-            For<IDeployLibrary>().Use<DeployLibrary>();
+            For<IDeploymentRequestSubmitter>().Use<DeploymentRequestSubmitter>();
 
             For<IPropertyEncryptor>().Use(x =>
             {
                 var secureKeyPersistentDataSource = x.GetInstance<ISecureKeyPersistentDataSource>();
-                return new QuantumResistantPropertyEncryptor(secureKeyPersistentDataSource.GetInitialisationVector(),
+                return new AesGcmPropertyEncryptor(secureKeyPersistentDataSource.GetInitialisationVector(),
                     secureKeyPersistentDataSource.GetSymmetricKey());
             });
 

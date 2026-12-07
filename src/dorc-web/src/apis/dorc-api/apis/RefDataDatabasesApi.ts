@@ -18,14 +18,24 @@ import type { OperationOpts, HttpHeaders, HttpQuery } from '../runtime';
 import type {
     ApiBoolResult,
     DatabaseApiModel,
+    DatabaseRelatedResourcesApiModel,
     GetDatabaseApiModelListResponseDto,
     PagedDataOperators,
 } from '../models';
+
+export interface RefDataDatabasesByEnvIdEnvIdGetRequest {
+    envId: number;
+}
 
 export interface RefDataDatabasesByPagePutRequest {
     page?: number;
     limit?: number;
     pagedDataOperators?: PagedDataOperators;
+}
+
+export interface RefDataDatabasesByTagGetRequest {
+    envName?: string;
+    tag?: string;
 }
 
 export interface RefDataDatabasesDeleteRequest {
@@ -50,10 +60,40 @@ export interface RefDataDatabasesPutRequest {
     databaseApiModel?: DatabaseApiModel;
 }
 
+export interface RefDataDatabasesRelatedResourcesGetRequest {
+    id?: number;
+    name?: string;
+    server?: string;
+}
+
 /**
  * no description
  */
 export class RefDataDatabasesApi extends BaseAPI {
+
+    /**
+     */
+    refDataDatabasesByEnvIdEnvIdGet({ envId }: RefDataDatabasesByEnvIdEnvIdGetRequest): Observable<Array<DatabaseApiModel>>
+    refDataDatabasesByEnvIdEnvIdGet({ envId }: RefDataDatabasesByEnvIdEnvIdGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<DatabaseApiModel>>>
+    refDataDatabasesByEnvIdEnvIdGet({ envId }: RefDataDatabasesByEnvIdEnvIdGetRequest, opts?: OperationOpts): Observable<Array<DatabaseApiModel> | AjaxResponse<Array<DatabaseApiModel>>> {
+        throwIfNullOrUndefined(envId, 'envId', 'refDataDatabasesByEnvIdEnvIdGet');
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        return this.request<Array<DatabaseApiModel>>({
+            url: '/RefDataDatabases/ByEnvId/{envId}'.replace('{envId}', encodeURI(envId)),
+            method: 'GET',
+            headers,
+        }, opts?.responseOpts);
+    };
 
     /**
      */
@@ -63,6 +103,13 @@ export class RefDataDatabasesApi extends BaseAPI {
 
         const headers: HttpHeaders = {
             'Content-Type': 'application/json',
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
         };
 
         const query: HttpQuery = {};
@@ -81,9 +128,48 @@ export class RefDataDatabasesApi extends BaseAPI {
 
     /**
      */
+    refDataDatabasesByTagGet({ envName, tag }: RefDataDatabasesByTagGetRequest): Observable<DatabaseApiModel>
+    refDataDatabasesByTagGet({ envName, tag }: RefDataDatabasesByTagGetRequest, opts?: OperationOpts): Observable<AjaxResponse<DatabaseApiModel>>
+    refDataDatabasesByTagGet({ envName, tag }: RefDataDatabasesByTagGetRequest, opts?: OperationOpts): Observable<DatabaseApiModel | AjaxResponse<DatabaseApiModel>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (envName != null) { query['envName'] = envName; }
+        if (tag != null) { query['tag'] = tag; }
+
+        return this.request<DatabaseApiModel>({
+            url: '/RefDataDatabases/ByTag',
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
     refDataDatabasesDelete({ databaseId }: RefDataDatabasesDeleteRequest): Observable<ApiBoolResult>
     refDataDatabasesDelete({ databaseId }: RefDataDatabasesDeleteRequest, opts?: OperationOpts): Observable<AjaxResponse<ApiBoolResult>>
     refDataDatabasesDelete({ databaseId }: RefDataDatabasesDeleteRequest, opts?: OperationOpts): Observable<ApiBoolResult | AjaxResponse<ApiBoolResult>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
 
         const query: HttpQuery = {};
 
@@ -92,6 +178,7 @@ export class RefDataDatabasesApi extends BaseAPI {
         return this.request<ApiBoolResult>({
             url: '/RefDataDatabases',
             method: 'DELETE',
+            headers,
             query,
         }, opts?.responseOpts);
     };
@@ -102,6 +189,16 @@ export class RefDataDatabasesApi extends BaseAPI {
     refDataDatabasesGet({ name, server }: RefDataDatabasesGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<DatabaseApiModel>>>
     refDataDatabasesGet({ name, server }: RefDataDatabasesGetRequest, opts?: OperationOpts): Observable<Array<DatabaseApiModel> | AjaxResponse<Array<DatabaseApiModel>>> {
 
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         const query: HttpQuery = {};
 
         if (name != null) { query['name'] = name; }
@@ -110,6 +207,7 @@ export class RefDataDatabasesApi extends BaseAPI {
         return this.request<Array<DatabaseApiModel>>({
             url: '/RefDataDatabases',
             method: 'GET',
+            headers,
             query,
         }, opts?.responseOpts);
     };
@@ -119,9 +217,20 @@ export class RefDataDatabasesApi extends BaseAPI {
     refDataDatabasesGetDatabasServerNameslistGet(): Observable<Array<string>>
     refDataDatabasesGetDatabasServerNameslistGet(opts?: OperationOpts): Observable<AjaxResponse<Array<string>>>
     refDataDatabasesGetDatabasServerNameslistGet(opts?: OperationOpts): Observable<Array<string> | AjaxResponse<Array<string>>> {
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         return this.request<Array<string>>({
             url: '/RefDataDatabases/GetDatabasServerNameslist',
             method: 'GET',
+            headers,
         }, opts?.responseOpts);
     };
 
@@ -132,9 +241,20 @@ export class RefDataDatabasesApi extends BaseAPI {
     refDataDatabasesIdGet({ id }: RefDataDatabasesIdGetRequest, opts?: OperationOpts): Observable<DatabaseApiModel | AjaxResponse<DatabaseApiModel>> {
         throwIfNullOrUndefined(id, 'id', 'refDataDatabasesIdGet');
 
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         return this.request<DatabaseApiModel>({
             url: '/RefDataDatabases/{id}'.replace('{id}', encodeURI(id)),
             method: 'GET',
+            headers,
         }, opts?.responseOpts);
     };
 
@@ -146,6 +266,13 @@ export class RefDataDatabasesApi extends BaseAPI {
 
         const headers: HttpHeaders = {
             'Content-Type': 'application/json',
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
         };
 
         return this.request<DatabaseApiModel>({
@@ -164,6 +291,13 @@ export class RefDataDatabasesApi extends BaseAPI {
 
         const headers: HttpHeaders = {
             'Content-Type': 'application/json',
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
         };
 
         const query: HttpQuery = {};
@@ -176,6 +310,36 @@ export class RefDataDatabasesApi extends BaseAPI {
             headers,
             query,
             body: databaseApiModel,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    refDataDatabasesRelatedResourcesGet({ id, name, server }: RefDataDatabasesRelatedResourcesGetRequest): Observable<DatabaseRelatedResourcesApiModel>
+    refDataDatabasesRelatedResourcesGet({ id, name, server }: RefDataDatabasesRelatedResourcesGetRequest, opts?: OperationOpts): Observable<AjaxResponse<DatabaseRelatedResourcesApiModel>>
+    refDataDatabasesRelatedResourcesGet({ id, name, server }: RefDataDatabasesRelatedResourcesGetRequest, opts?: OperationOpts): Observable<DatabaseRelatedResourcesApiModel | AjaxResponse<DatabaseRelatedResourcesApiModel>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (id != null) { query['id'] = id; }
+        if (name != null) { query['name'] = name; }
+        if (server != null) { query['server'] = server; }
+
+        return this.request<DatabaseRelatedResourcesApiModel>({
+            url: '/RefDataDatabases/RelatedResources',
+            method: 'GET',
+            headers,
+            query,
         }, opts?.responseOpts);
     };
 

@@ -1,34 +1,74 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
-using Dorc.PersistentData.Repositories;
-using Dorc.PersistentData.Sources.Interfaces;
+using System.Text.Json;
+using Dorc.ApiModel;
+using Dorc.Core;
 using Microsoft.Extensions.Logging;
 using Microsoft.Data.SqlClient;
+using RestSharp;
 
 namespace Tools.PostRestoreEndurCLI
 {
     public class RefreshEndur
     {
         private readonly ILogger _logger;
-        private readonly ISqlPortsPersistentSource _sqlPortsPersistentSource;
-        private readonly IDatabasesPersistentSource _databasesPersistentSource;
-        private readonly IServersPersistentSource _serversPersistentSource;
+        private readonly IDorcApiClient _apiClient;
 
-        public RefreshEndur(ILogger logger, ISqlPortsPersistentSource sqlPortsPersistentSource, IDatabasesPersistentSource databasesPersistentSource, IServersPersistentSource serversPersistentSource)
+        public RefreshEndur(ILogger logger, IDorcApiClient apiClient)
         {
-            _serversPersistentSource = serversPersistentSource;
-            _databasesPersistentSource = databasesPersistentSource;
-            _sqlPortsPersistentSource = sqlPortsPersistentSource;
             _logger = logger;
+            _apiClient = apiClient;
+        }
+
+        private DatabaseApiModel GetEndurDatabase(string envName)
+        {
+            var result = _apiClient.Call<DatabaseApiModel>(
+                Endpoints.RefDataDatabasesByTag,
+                Method.Get,
+                new Dictionary<string, string> { { "envName", envName }, { "tag", "Endur" } },
+                null);
+
+            if (!result.IsModelValid || result.Value == null)
+                throw new Exception($"Failed to get Endur database for environment '{envName}': {result.ErrorMessage}");
+
+            return result.Value;
+        }
+
+        private List<ServerApiModel> GetAppServers(string envName)
+        {
+            var result = _apiClient.Call<List<ServerApiModel>>(
+                Endpoints.RefDataServersAppServersByEnvName,
+                Method.Get,
+                new Dictionary<string, string> { { "envName", envName } },
+                null);
+
+            if (!result.IsModelValid || result.Value == null)
+                throw new Exception($"Failed to get app servers for environment '{envName}': {result.ErrorMessage}");
+
+            return result.Value;
+        }
+
+        private string GetSqlPort(string instanceName)
+        {
+            var result = _apiClient.Call<string>(
+                Endpoints.RefDataSqlPortsByInstance,
+                Method.Get,
+                new Dictionary<string, string> { { "instanceName", instanceName } },
+                null);
+
+            if (!result.IsModelValid || result.Value == null)
+                throw new Exception($"Failed to get SQL port for instance '{instanceName}': {result.ErrorMessage}");
+
+            return result.Value.TrimEnd();
         }
 
         public bool UpdateAppServerDetails(string envName, string strSVCAccount)
         {
             try
             {
-                var endurAppServers = _serversPersistentSource.GetAppServerDetails(envName);
-                var targetDB = _databasesPersistentSource.GetDatabaseByType(envName, "Endur");
+                var endurAppServers = GetAppServers(envName);
+                var targetDB = GetEndurDatabase(envName);
 
                 var SQLConStr = new SqlConnectionStringBuilder
                 {
@@ -74,8 +114,14 @@ namespace Tools.PostRestoreEndurCLI
                            endurServiceManagerRow.login_name + ";" + endurServiceManagerRow.workstation_name + ";" +
                            endurServiceManagerRow.default_service + ";" + endurServiceManagerRow.app_login_name + ";" +
                            endurServiceManagerRow.curr_date + ";" + endurServiceManagerRow.user_id);
+                    // Substring match, not set membership. Tags used to be one delimited
+                    // string here, so Contains was string.Contains and 'endurappsvc_prod'
+                    // matched a server tagged 'endurappsvc_prod_1'. As an array, Contains
+                    // would silently become exact equality and those rows would stop
+                    // being remapped, with no compiler error to announce it — hence the
+                    // explicitly named rule.
                     var result = endurAppServers.SingleOrDefault(x =>
-                        x.ApplicationTags.Contains(endurServiceManagerRow.app_login_name));
+                        TagString.HasTagContaining(x.Tags, endurServiceManagerRow.app_login_name));
                     if (result != null)
                     {
                         endurServiceManagerRow.login_name = strSVCAccount;
@@ -126,7 +172,7 @@ namespace Tools.PostRestoreEndurCLI
         {
             try
             {
-                var targetDB = _databasesPersistentSource.GetDatabaseByType(envName, "Endur");
+                var targetDB = GetEndurDatabase(envName);
 
                 var SQLConStr = new SqlConnectionStringBuilder
                 {
@@ -170,8 +216,9 @@ namespace Tools.PostRestoreEndurCLI
         {
             try
             {
-                var targetDBName = _databasesPersistentSource.GetDatabaseByType(envName, "Endur").Name;
-                var targetDBServer = _databasesPersistentSource.GetDatabaseByType(envName, "Endur").ServerName;
+                var targetDB = GetEndurDatabase(envName);
+                var targetDBName = targetDB.Name;
+                var targetDBServer = targetDB.ServerName;
 
                 var SQLConStr = new SqlConnectionStringBuilder
                 {
@@ -227,7 +274,7 @@ namespace Tools.PostRestoreEndurCLI
         {
             try
             {
-                var targetDB = _databasesPersistentSource.GetDatabaseByType(envName, "Endur");
+                var targetDB = GetEndurDatabase(envName);
 
                 var SQLConStr = new SqlConnectionStringBuilder
                 {
@@ -252,7 +299,7 @@ namespace Tools.PostRestoreEndurCLI
                     var constExtraValueID = 20593;
                     var intStartIndex = targetDB.ServerName.IndexOf(@"\") + 1;
                     var strDBInstanceShortName = targetDB.ServerName.Substring(0, intStartIndex - 1);
-                    var strSQLPort = _sqlPortsPersistentSource.GetSqlPort(targetDB.ServerName).TrimEnd();
+                    var strSQLPort = GetSqlPort(targetDB.ServerName);
                     strPropValue = @"jdbc:jtds:sqlserver://" + strDBInstanceShortName + @":" + strSQLPort + @"/" +
                                    targetDB.Name;
                     var strSQL =
@@ -287,7 +334,7 @@ namespace Tools.PostRestoreEndurCLI
                     var constExtraValueID = 20637;
                     var intStartIndex = targetDB.ServerName.IndexOf(@"\") + 1;
                     var strDBInstanceShortName = targetDB.ServerName.Substring(0, intStartIndex - 1);
-                    var strSQLPort = _sqlPortsPersistentSource.GetSqlPort(targetDB.ServerName).TrimEnd();
+                    var strSQLPort = GetSqlPort(targetDB.ServerName);
                     strPropValue = @"jdbc:jtds:sqlserver://" + strDBInstanceShortName + @":" + strSQLPort + @"/" +
                                    targetDB.Name;
                     var strSQL =
@@ -389,7 +436,7 @@ namespace Tools.PostRestoreEndurCLI
             try
             {
                 Output($"Folding down runsites for Environment: {envName}");
-                var targetDB = _databasesPersistentSource.GetDatabaseByType(envName, "Endur");
+                var targetDB = GetEndurDatabase(envName);
                 int appserver01RunsiteID;
                 int appserver02RunsiteID;
                 int appserver04RunsiteID;
@@ -614,7 +661,7 @@ namespace Tools.PostRestoreEndurCLI
             Output("Resetting user password date for: " + envName);
             try
             {
-                var targetDB = _databasesPersistentSource.GetDatabaseByType(envName, "Endur");
+                var targetDB = GetEndurDatabase(envName);
 
                 var SQLConStr = new SqlConnectionStringBuilder
                 {
@@ -627,9 +674,9 @@ namespace Tools.PostRestoreEndurCLI
                 var SQLConnection = new SqlConnection(SQLConStr.ConnectionString);
                 SQLConnection.Open();
 
-                UpdatePasswordDates(SQLConnection);
+                var updated = UpdatePasswordDates(SQLConnection);
                 SQLConnection.Close();
-                return true;
+                return updated;
             }
             catch (Exception ex)
             {
@@ -660,6 +707,31 @@ namespace Tools.PostRestoreEndurCLI
                 Output("Error occurred updating Password Expiry Dates within Endur");
                 Output($"Error message:  {ex.Message}. ");
                 return false;
+            }
+        }
+
+        public void UpdateEnvironmentHistory(string envName, string backupFile, string comment, string emailAddress, string updateType)
+        {
+            var request = new UpdateEnvironmentHistoryRequest
+            {
+                EnvName = envName,
+                BackupFile = backupFile,
+                Comment = comment,
+                UpdatedBy = emailAddress,
+                UpdateType = updateType
+            };
+            var body = JsonSerializer.Serialize(request);
+            var result = _apiClient.Call<ApiBoolResult>(
+                Endpoints.RefDataEnvironmentsHistory,
+                Method.Post,
+                null,
+                body);
+
+            if (!result.IsModelValid || result.Value == null || !result.Value.Result)
+            {
+                var errorDetail = string.IsNullOrWhiteSpace(result.ErrorMessage) ? "API returned false" : result.ErrorMessage;
+                Output($"Failed to update environment history: {errorDetail}");
+                throw new InvalidOperationException($"Failed to update environment history for '{envName}': {errorDetail}");
             }
         }
 
