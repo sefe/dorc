@@ -1,5 +1,6 @@
 ﻿using Dorc.Api.Interfaces;
 using Dorc.ApiModel;
+using Dorc.Core;
 using Dorc.Core.Configuration;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
@@ -720,7 +721,7 @@ namespace Dorc.Api.Controllers
                 }
                 catch (Exception e)
                 {
-                    _log.LogError(e.Message);
+                    _log.LogError("Failed to create request: {ErrorMessage}", LogSanitizer.Sanitize(e.Message));
                     return BadRequest(e.Message);
                 }
             }

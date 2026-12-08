@@ -273,10 +273,13 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 // Serialize-then-sanitize rather than destructure: {@Request} would hand the
-                // raw user-controlled strings inside the DTO straight to the sink.
-                _logger.LogError(e, "An error occurred while processing MakeLikeProd request for TargetEnv: {TargetEnv}. Request: {Request}",
+                // raw user-controlled strings inside the DTO straight to the sink, and passing
+                // the raw exception would render an unsanitized e.Message via {Exception}.
+                _logger.LogError(
+                    "An error occurred while processing MakeLikeProd request for TargetEnv: {TargetEnv}. Request: {Request}. Error: {Error}",
                     LogSanitizer.Sanitize(mlpRequest?.TargetEnv),
-                    LogSanitizer.Sanitize(mlpRequest == null ? null : System.Text.Json.JsonSerializer.Serialize(mlpRequest)));
+                    LogSanitizer.Sanitize(mlpRequest == null ? null : System.Text.Json.JsonSerializer.Serialize(mlpRequest)),
+                    LogSanitizer.Sanitize(e.ToString()));
                 return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
             }
         }
