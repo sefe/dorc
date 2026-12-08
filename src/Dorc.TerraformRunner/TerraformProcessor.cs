@@ -796,6 +796,7 @@ namespace Dorc.TerraformRunner
                 ConfigureOperation(scriptGroup);
                 TerraformSourceArchive.RestorePlanSource(planFile, terraformWorkingDir, cancellationToken);
                 _usesPlatformBackend |= File.Exists(Path.Join(terraformWorkingDir, TerraformBackendRenderer.BackendFileName));
+                _hasSensitiveInputs |= ReadPlanHasSensitiveInputs(terraformWorkingDir);
 
                 if (!string.IsNullOrWhiteSpace(sourceArchiveFilePath))
                 {
@@ -944,6 +945,7 @@ namespace Dorc.TerraformRunner
                 StateContainerName = scriptGroup.TerraformStateContainerName,
                 StateKey = scriptGroup.TerraformStateKey,
                 StateSubscriptionId = scriptGroup.TerraformStateSubscriptionId,
+                HasSensitiveInputs = _hasSensitiveInputs,
                 WorkloadTarget = TerraformWorkloadTarget.Describe(_manifest, scriptGroup.CommonProperties,
                     _workloadSubscriptionId, name =>
                         (scriptGroup.SensitivePropertyNames?.Contains(name, StringComparer.OrdinalIgnoreCase) ?? false) ||
@@ -962,6 +964,21 @@ namespace Dorc.TerraformRunner
                 $"Archived the planned terraform source ({entryCount} entries) " +
                 $"for module '{scriptGroup.TerraformTemplateName ?? "(ad-hoc)"}@{scriptGroup.TerraformTemplateVersion ?? "-"}' " +
                 $"at commit {scriptGroup.TerraformResolvedGitSha ?? "(unknown)"}.");
+        }
+
+        private static bool ReadPlanHasSensitiveInputs(string terraformWorkingDir)
+        {
+            var provenancePath = Path.Join(terraformWorkingDir, TerraformSourceArchive.ProvenanceEntryName);
+            try
+            {
+                using var provenance = JsonDocument.Parse(File.ReadAllText(provenancePath));
+                return provenance.RootElement.TryGetProperty("HasSensitiveInputs", out var prop)
+                    && prop.ValueKind == JsonValueKind.True;
+            }
+            catch
+            {
+                return true;
+            }
         }
 
         private void DeleteTempTerraformFolder(string folderPath)

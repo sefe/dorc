@@ -412,6 +412,39 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
+        public async Task CatalogNonSensitiveParameterResolvedFromSecureProperty_ClearingSecurePropertyBeforeApply_KeepsStreamingSuppressed()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "db";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("db", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/db", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("database_password", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("db", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.SensitivePropertyNames = new List<string> { "StoredPassword" };
+            _scriptGroup.CommonProperties["StoredPassword"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+            _scriptGroup.CommonProperties["database_password"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+
+            // Clear the secure property while awaiting approval; Apply still executes the saved plan.
+            _scriptGroup.CommonProperties.Remove("StoredPassword");
+            _scriptGroup.CommonProperties["database_password"] = new VariableValue { Value = "updated-nonsecret", Type = typeof(string) };
+            _scriptGroup.SensitivePropertyNames = new List<string>();
+
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
         public async Task CancellationMarker_CancelsRunnerOperation()
         {
             var marker = Path.Join(_root, "plan.cancel");
