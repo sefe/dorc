@@ -611,6 +611,7 @@ namespace Dorc.Monitor
                             var retainLocalRecoveryArtefacts =
                                 registration.Status == "Failed"
                                 || registration.Status == "PartialFailure"
+                                || registration.Status == "IncompleteExport"
                                 || postApplyOutcome.InventoryOutcome == "RecoveryOrProvenanceFailed"
                                 || postApplyOutcome.ArchiveOutcome == "Failed";
                             if (!retainLocalRecoveryArtefacts)
