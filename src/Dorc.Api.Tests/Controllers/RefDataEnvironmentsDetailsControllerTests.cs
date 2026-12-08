@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using Dorc.ApiModel;
+using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -199,6 +200,22 @@ public class RefDataEnvironmentsDetailsControllerTests
             }
         }, _fixture.JsonOptions);
         Assert.AreEqual(HttpStatusCode.OK, updateSecureArrayResp.StatusCode);
+
+        // Without explicit ReadSecrets permission, even an Admin/Owner cannot read secure property values
+        var unauthorizedSecureReadResp = await adminClient.GetAsync(
+            $"/PropertyValues?propertyName={secureArrayPropName}&environmentName={childName}");
+        Assert.AreEqual(HttpStatusCode.Forbidden, unauthorizedSecureReadResp.StatusCode);
+
+        // Grant explicit ReadSecrets permission on childEnv so admin can read secure property values
+        var childAcl = await adminClient.GetFromJsonAsync<AccessSecureApiModel>(
+            $"/AccessControl?accessControlType=Environment&accessControlName={childName}", _fixture.JsonOptions);
+        Assert.IsNotNull(childAcl);
+        foreach (var priv in childAcl.Privileges)
+        {
+            priv.Allow |= (int)AccessLevel.ReadSecrets;
+        }
+        var grantSecretsResp = await adminClient.PutAsJsonAsync("/AccessControl", childAcl, _fixture.JsonOptions);
+        Assert.AreEqual(HttpStatusCode.OK, grantSecretsResp.StatusCode);
 
         var secureArrayReadResp = await adminClient.GetFromJsonAsync<PropertyValueDto[]>(
             $"/PropertyValues?propertyName={secureArrayPropName}&environmentName={childName}", _fixture.JsonOptions);
