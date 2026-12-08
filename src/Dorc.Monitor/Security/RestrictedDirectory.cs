@@ -23,6 +23,7 @@ namespace Dorc.Monitor.Security
     {
         internal const string ArtifactsDirectoryName = "artifacts";
         internal const string PowerShellEvidenceDirectoryName = "PowerShellEvidence";
+        internal const string LegacyTerraformPlansV2DirectoryName = "terraform-plans-v2";
 
         internal const FileSystemRights ProgramDataRootAuthenticatedUsersRights =
             FileSystemRights.Traverse
@@ -207,6 +208,7 @@ namespace Dorc.Monitor.Security
                 createdBootstrapRoot = true;
             }
 
+            IReadOnlyList<SecurityIdentifier> preservedPeerIdentities = Array.Empty<SecurityIdentifier>();
             bool needsDaclHardening;
             using (var inspectHandle = ReparseFreeHandles.OpenVerifiedDirectoryHandle(
                 path,
@@ -223,8 +225,16 @@ namespace Dorc.Monitor.Security
                 }
 
                 var currentSecurity = ReparseFreeHandles.GetDirectorySecurity(inspectHandle, path);
-                needsDaclHardening = createdBootstrapRoot || NeedsProgramDataRootDaclHardening(currentSecurity);
+                preservedPeerIdentities = ExtractPreservedPeerPrivilegedIdentities(currentSecurity, privilegedOwners);
+                needsDaclHardening = createdBootstrapRoot
+                    || NeedsProgramDataRootDaclHardening(currentSecurity, preservedPeerIdentities);
             }
+
+            security = BuildProgramDataRootSecurity(preservedPeerIdentities);
+            bootstrapPrivilegedSecurity = BuildSecurity([], inheritToChildren: false, preservedPeerIdentities);
+            var effectiveChildOwners = preservedPeerIdentities.Count == 0
+                ? privilegedOwners
+                : privilegedOwners.Concat(preservedPeerIdentities).Distinct().ToArray();
 
             var pinDesiredAccess = ReparseFreeHandles.FileListDirectory
                 | ReparseFreeHandles.FileReadAttributes
@@ -255,28 +265,33 @@ namespace Dorc.Monitor.Security
                 EnsureWithOwnersAndPin(
                     terraformPlansPath,
                     directoryIdentity,
-                    privilegedOwners,
+                    effectiveChildOwners,
                     out _,
-                    out var terraformPlansPinHandle);
+                    out var terraformPlansPinHandle,
+                    preservedPeerIdentities.Cast<IdentityReference>().ToArray());
                 terraformPlansPinHandle.Dispose();
 
                 var artifactsPath = Path.Join(path, ArtifactsDirectoryName);
                 EnsureWithOwnersAndPin(
                     artifactsPath,
                     directoryIdentity,
-                    privilegedOwners,
+                    effectiveChildOwners,
                     out _,
-                    out var artifactsPinHandle);
+                    out var artifactsPinHandle,
+                    preservedPeerIdentities.Cast<IdentityReference>().ToArray());
                 artifactsPinHandle.Dispose();
 
                 var powerShellEvidencePath = Path.Join(path, PowerShellEvidenceDirectoryName);
                 EnsureWithOwnersAndPin(
                     powerShellEvidencePath,
                     directoryIdentity,
-                    privilegedOwners,
+                    effectiveChildOwners,
                     out _,
-                    out var powerShellEvidencePinHandle);
+                    out var powerShellEvidencePinHandle,
+                    preservedPeerIdentities.Cast<IdentityReference>().ToArray());
                 powerShellEvidencePinHandle.Dispose();
+
+                ReconcileLegacyTerraformPlansV2Root(path, directoryIdentity, effectiveChildOwners, preservedPeerIdentities);
 
                 if (needsDaclHardening)
                 {
@@ -368,6 +383,8 @@ namespace Dorc.Monitor.Security
             FileIdentity? expectedParentIdentity)
         {
             var trimmedFullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            EnsureNoAncestorReparsePoints(trimmedFullPath, path);
+
             var parentPath = Path.GetDirectoryName(trimmedFullPath);
             var leafName = Path.GetFileName(trimmedFullPath);
             if (string.IsNullOrEmpty(parentPath) || string.IsNullOrEmpty(leafName))
@@ -397,6 +414,29 @@ namespace Dorc.Monitor.Security
             }
         }
 
+        private static void EnsureNoAncestorReparsePoints(string trimmedFullPath, string originalPath)
+        {
+            var root = Path.GetPathRoot(trimmedFullPath);
+            var current = Path.GetDirectoryName(trimmedFullPath);
+            while (!string.IsNullOrEmpty(current)
+                && !string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsExistingReparsePoint(current))
+                {
+                    throw new IOException(
+                        $"Refusing to apply a restricted ACL to '{originalPath}' because ancestor directory '{current}' is a reparse point.");
+                }
+
+                var next = Path.GetDirectoryName(current);
+                if (string.Equals(next, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = next;
+            }
+        }
+
         internal static bool IsExistingReparsePoint(string path)
         {
             try
@@ -415,12 +455,16 @@ namespace Dorc.Monitor.Security
 
         internal const string OwnerRightsSidValue = "S-1-3-4";
 
-        public static DirectorySecurity BuildProgramDataRootSecurity()
+        public static DirectorySecurity BuildProgramDataRootSecurity(
+            IEnumerable<SecurityIdentifier>? additionalPrivilegedIdentities = null)
         {
             var security = new DirectorySecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
 
-            foreach (var identity in PrivilegedIdentities().Distinct())
+            var allPrivileged = additionalPrivilegedIdentities == null
+                ? PrivilegedIdentities().Distinct()
+                : PrivilegedIdentities().Concat(additionalPrivilegedIdentities).Distinct();
+            foreach (var identity in allPrivileged)
             {
                 Grant(security, identity, FileSystemRights.FullControl);
             }
@@ -445,14 +489,149 @@ namespace Dorc.Monitor.Security
             return security;
         }
 
-        private static bool NeedsProgramDataRootDaclHardening(DirectorySecurity currentSecurity)
+        private static readonly HashSet<SecurityIdentifier> BroadGroupSids = new()
+        {
+            new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
+            new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+            new SecurityIdentifier(WellKnownSidType.AnonymousSid, null),
+            new SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, null),
+            new SecurityIdentifier(OwnerRightsSidValue)
+        };
+
+        private static IReadOnlyList<SecurityIdentifier> ExtractPreservedPeerPrivilegedIdentities(
+            DirectorySecurity currentSecurity,
+            IReadOnlyCollection<SecurityIdentifier> basePrivilegedIdentities)
+        {
+            if (!currentSecurity.AreAccessRulesProtected)
+            {
+                return Array.Empty<SecurityIdentifier>();
+            }
+
+            const InheritanceFlags fullInheritance =
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+            var baseSet = basePrivilegedIdentities.ToHashSet();
+            var peers = new List<SecurityIdentifier>();
+            foreach (var rule in currentSecurity
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>())
+            {
+                if (rule.IsInherited || rule.AccessControlType != AccessControlType.Allow)
+                {
+                    continue;
+                }
+
+                var sid = (SecurityIdentifier)rule.IdentityReference;
+                if (baseSet.Contains(sid) || BroadGroupSids.Contains(sid))
+                {
+                    continue;
+                }
+
+                if (rule.FileSystemRights == FileSystemRights.FullControl
+                    && rule.InheritanceFlags == fullInheritance
+                    && rule.PropagationFlags == PropagationFlags.None)
+                {
+                    peers.Add(sid);
+                }
+            }
+
+            return peers.Distinct().ToArray();
+        }
+
+        private static void ReconcileLegacyTerraformPlansV2Root(
+            string programDataRoot,
+            FileIdentity rootIdentity,
+            IReadOnlyCollection<SecurityIdentifier> privilegedOwners,
+            IReadOnlyList<SecurityIdentifier> preservedPeerIdentities)
+        {
+            var legacyPath = Path.Join(programDataRoot, LegacyTerraformPlansV2DirectoryName);
+            if (!Directory.Exists(legacyPath) || IsExistingReparsePoint(legacyPath))
+            {
+                return;
+            }
+
+            // Harden the legacy v2 root (and revoke lingering Runner reader grants on children)
+            // before sweeping any crash-orphaned directories.
+            var hardenedSecurity = BuildSecurity([], inheritToChildren: true, preservedPeerIdentities);
+            using (var legacyPin = ReparseFreeHandles.OpenPinnedDirectoryHandle(
+                legacyPath,
+                ReparseFreeHandles.FileListDirectory
+                | ReparseFreeHandles.FileReadAttributes
+                | ReparseFreeHandles.ReadControl
+                | ReparseFreeHandles.WriteDac))
+            {
+                VerifyCanonicalChildOfParent(legacyPin, legacyPath, rootIdentity);
+                var legacyOwner = ReparseFreeHandles.GetOwnerSid(legacyPin, legacyPath);
+                if (!privilegedOwners.Contains(legacyOwner))
+                {
+                    return;
+                }
+
+                ReparseFreeHandles.ApplyProtectedDacl(legacyPin, hardenedSecurity, legacyPath);
+                var cutoff = DateTime.UtcNow - Terraform.TerraformPlanStore.OrphanedPlanRetention;
+
+                foreach (var child in new DirectoryInfo(legacyPath).EnumerateDirectories())
+                {
+                    if ((child.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        using var childHandle = ReparseFreeHandles.OpenVerifiedDirectoryHandle(
+                            child.FullName,
+                            ReparseFreeHandles.FileListDirectory
+                            | ReparseFreeHandles.FileReadAttributes
+                            | ReparseFreeHandles.ReadControl
+                            | ReparseFreeHandles.WriteDac);
+                        ReparseFreeHandles.ApplyProtectedDacl(childHandle, hardenedSecurity, child.FullName);
+                    }
+                    catch
+                    {
+                        // Best-effort hardening on legacy children.
+                    }
+
+                    if (child.LastWriteTimeUtc <= cutoff || !child.EnumerateFileSystemInfos().Any())
+                    {
+                        try
+                        {
+                            child.Delete(recursive: true);
+                        }
+                        catch
+                        {
+                            // Best-effort cleanup of legacy v2 orphans.
+                        }
+                    }
+                }
+            }
+
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(legacyPath).Any())
+                {
+                    Directory.Delete(legacyPath, recursive: false);
+                }
+            }
+            catch
+            {
+                // Best-effort removal when legacy v2 root is now empty.
+            }
+        }
+
+        private static bool NeedsProgramDataRootDaclHardening(
+            DirectorySecurity currentSecurity,
+            IReadOnlyList<SecurityIdentifier>? preservedPeerIdentities = null)
         {
             if (!currentSecurity.AreAccessRulesProtected)
             {
                 return true;
             }
 
-            var privilegedIdentities = PrivilegedIdentities().ToHashSet();
+            var privilegedIdentities = preservedPeerIdentities == null || preservedPeerIdentities.Count == 0
+                ? PrivilegedIdentities().ToHashSet()
+                : PrivilegedIdentities().Concat(preservedPeerIdentities).ToHashSet();
             var ownerRightsSid = new SecurityIdentifier(OwnerRightsSidValue);
             var authenticatedUsersSid = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
 
@@ -525,7 +704,8 @@ namespace Dorc.Monitor.Security
 
         public static DirectorySecurity BuildSecurity(
             IEnumerable<IdentityReference> additionalModifyIdentities,
-            bool inheritToChildren)
+            bool inheritToChildren,
+            IEnumerable<SecurityIdentifier>? additionalPrivilegedIdentities = null)
         {
             var security = new DirectorySecurity();
             security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -533,7 +713,10 @@ namespace Dorc.Monitor.Security
                 ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit
                 : InheritanceFlags.None;
 
-            foreach (var identity in PrivilegedIdentities())
+            var allPrivileged = additionalPrivilegedIdentities == null
+                ? PrivilegedIdentities().Distinct()
+                : PrivilegedIdentities().Concat(additionalPrivilegedIdentities).Distinct();
+            foreach (var identity in allPrivileged)
             {
                 Grant(security, identity, FileSystemRights.FullControl, inheritance);
             }

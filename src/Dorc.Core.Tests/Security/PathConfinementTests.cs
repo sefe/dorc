@@ -264,5 +264,13 @@ namespace Dorc.Core.Tests.Security
                 "1.2.3",
                 PathConfinement.ExtractBuildLeafName(@"\\buildserver\drops\TestProject\1.2.3", isWindowsHost: false));
         }
+
+        [TestMethod]
+        public void CanonicaliseRejectsPosixPathsContainingBackslashes()
+        {
+            Assert.IsNull(PathConfinement.Canonicalise(@"/tmp/drops/team-a\payload"));
+            Assert.IsFalse(PathConfinement.IsWithin(@"/tmp/drops/team-a\payload", "/tmp/drops/team-a"));
+            Assert.IsTrue(PathConfinement.IsWithin("/tmp/drops/team-a/payload", "/tmp/drops/team-a"));
+        }
     }
 }

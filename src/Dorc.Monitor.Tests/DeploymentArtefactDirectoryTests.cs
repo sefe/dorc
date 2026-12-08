@@ -813,6 +813,61 @@ namespace Dorc.Monitor.Tests
                 .ToList();
             Assert.IsNotEmpty(externalRulesAfter.Where(r => Everyone.Equals(r.IdentityReference)));
         }
+
+        [TestMethod]
+        public void RestrictedDirectoryRefusesAncestorJunctionWithNormalIntermediateParent()
+        {
+            var targetRoot = Path.Join(_scratch, "ancestor-junction-target");
+            var targetChild = Path.Join(targetRoot, "normal-parent", "child");
+            Directory.CreateDirectory(targetChild);
+
+            var junction = Path.Join(_scratch, "ancestor-junction-link");
+            TerraformPlanLifetimeTests.CreateDirectoryLink(junction, targetRoot);
+
+            var nestedThroughJunction = Path.Join(junction, "normal-parent", "child");
+            Assert.ThrowsExactly<IOException>(() => RestrictedDirectory.Ensure(nestedThroughJunction));
+        }
+
+        [TestMethod]
+        public void EnsureProgramDataRootPreservesCoHostedPeerMonitorFullControlAce()
+        {
+            var programDataDorc = Path.Join(_scratch, "programdata-dorc-cohosted");
+            RestrictedDirectory.EnsureProgramDataRoot(programDataDorc);
+
+            var peerMonitorSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
+            var acl = new DirectoryInfo(programDataDorc).GetAccessControl();
+            acl.AddAccessRule(new FileSystemAccessRule(
+                peerMonitorSid,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                System.Security.AccessControl.AccessControlType.Allow));
+            new DirectoryInfo(programDataDorc).SetAccessControl(acl);
+
+            RestrictedDirectory.EnsureProgramDataRoot(programDataDorc);
+
+            Assert.HasCount(1, RulesFor(programDataDorc, peerMonitorSid));
+            Assert.IsNotEmpty(RulesFor(Path.Join(programDataDorc, Dorc.Monitor.Terraform.TerraformPlanStore.DirectoryName), peerMonitorSid));
+            Assert.IsNotEmpty(RulesFor(Path.Join(programDataDorc, RestrictedDirectory.ArtifactsDirectoryName), peerMonitorSid));
+        }
+
+        [TestMethod]
+        public void EnsureProgramDataRootReconcilesAndCleansUpLegacyTerraformPlansV2Root()
+        {
+            var programDataDorc = Path.Join(_scratch, "programdata-dorc-legacy-v2");
+            RestrictedDirectory.EnsureProgramDataRoot(programDataDorc);
+
+            var legacyV2Root = Path.Join(programDataDorc, RestrictedDirectory.LegacyTerraformPlansV2DirectoryName);
+            var expiredOrphan = Path.Join(legacyV2Root, "stale-service-hash");
+            Directory.CreateDirectory(expiredOrphan);
+            File.WriteAllText(Path.Join(expiredOrphan, "plan.bin"), "stale");
+            Directory.SetLastWriteTimeUtc(expiredOrphan, DateTime.UtcNow - TimeSpan.FromDays(10));
+
+            RestrictedDirectory.EnsureProgramDataRoot(programDataDorc);
+
+            Assert.IsFalse(Directory.Exists(expiredOrphan), "Expired legacy terraform-plans-v2 orphan must be deleted on startup.");
+            Assert.IsFalse(Directory.Exists(legacyV2Root), "Empty legacy terraform-plans-v2 root must be removed after sweep.");
+        }
     }
 
     /// <summary>

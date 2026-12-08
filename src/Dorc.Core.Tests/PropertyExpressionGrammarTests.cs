@@ -209,6 +209,16 @@ namespace Dorc.Core.Tests
             StringAssert.Contains(Refuse("\"abc\".Replace(\"\",\"x\")"), "empty first argument");
         }
 
+        [TestMethod]
+        public void RefusesChainedReplaceThatExceedsOutputSizeBudget()
+        {
+            var chain = "\"a\"" + string.Concat(Enumerable.Repeat(".Replace(\"a\",\"aaaaaaaa\")", 8));
+            StringAssert.Contains(Refuse(chain), "maximum permitted length");
+
+            // Within budget still succeeds
+            Assert.AreEqual("aaaa", Evaluate("\"a\".Replace(\"a\",\"aa\").Replace(\"a\",\"aa\")"));
+        }
+
         /// <summary>
         /// The literal is a resolved property value and may be a secret, so a parse failure
         /// must not quote it back into a log or an exception message.

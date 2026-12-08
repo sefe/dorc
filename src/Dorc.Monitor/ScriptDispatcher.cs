@@ -518,17 +518,27 @@ namespace Dorc.Monitor
             {
                 foreach (var scriptProperties in scriptGroup.ScriptProperties)
                 {
-                    if (!string.IsNullOrWhiteSpace(scriptProperties.ScriptPath)
-                        && PathConfinement.IsWithin(scriptProperties.ScriptPath, scriptsLocation))
+                    if (string.IsNullOrWhiteSpace(scriptProperties.ScriptPath)
+                        || !PathConfinement.IsWithin(scriptProperties.ScriptPath, scriptsLocation))
                     {
+                        confined = false;
+                        if (!alreadyReported)
+                        {
+                            Report(enforcing, scriptProperties.ScriptPath, scriptsLocation,
+                                "the resolved execution path does not lie beneath the script root.");
+                        }
+
                         continue;
                     }
 
-                    confined = false;
-                    if (!alreadyReported)
+                    if (PathConfinement.HasExistingReparsePoint(scriptProperties.ScriptPath))
                     {
-                        Report(enforcing, scriptProperties.ScriptPath, scriptsLocation,
-                            "the resolved execution path does not lie beneath the script root.");
+                        confined = false;
+                        if (!alreadyReported)
+                        {
+                            Report(enforcing, scriptProperties.ScriptPath, scriptsLocation,
+                                "the resolved execution path traverses a symbolic link or junction.");
+                        }
                     }
                 }
             }
@@ -714,12 +724,15 @@ namespace Dorc.Monitor
                 }
                 else if (mode == ScriptContentVerificationMode.Enforce)
                 {
+                    var loggedScriptIdentifier = script.IsPathJSON
+                        ? "(JSON path script)"
+                        : LogText.SingleLine(expectedPath);
                     logger.LogWarning(
                         "Script {ScriptId} ('{ScriptPath}') has no recorded content baseline while"
                         + " ScriptContentVerification is set to Enforce. Skipping trust-on-first-use"
                         + " capture; the runner will refuse execution until a baseline is recorded.",
                         scriptId,
-                        LogText.SingleLine(expectedPath));
+                        loggedScriptIdentifier);
                     return;
                 }
             }
@@ -930,6 +943,12 @@ namespace Dorc.Monitor
         [SupportedOSPlatform("windows")]
         private static string ReadAndHashThroughPinnedHandlesWindows(string rootFull, string[] relativeSegments)
         {
+            if (PathConfinement.HasExistingReparsePoint(rootFull))
+            {
+                throw new IOException(
+                    $"Refusing to baseline beneath '{rootFull}' because the script root or an ancestor directory is a reparse point.");
+            }
+
             var pinnedDirectories = new List<SafeFileHandle>(relativeSegments.Length);
             try
             {
