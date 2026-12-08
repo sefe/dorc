@@ -16,24 +16,29 @@ namespace Dorc.Api.Services
 
         public IList<UserSearchResult> FindUsers(string searchCriteria, string domainName)
         {
+            // Only return verified on-prem identities with an explicit sAMAccountName.
+            // Cloud-only users/guests have no Windows logon; synthesizing DOMAIN\<upn-local>
+            // would persist an invented LoginId/LanId that names a nonexistent or different account.
             return _searcher.Search(searchCriteria)
-                .Where(e => !e.IsGroup && !IsServicePrincipal(e))
+                .Where(e => !e.IsGroup && !IsServicePrincipal(e) && !string.IsNullOrWhiteSpace(e.SamAccountName))
                 .Select(e => new UserSearchResult
                 {
                     DisplayName = e.DisplayName,
-                    FullLogonName = $@"{domainName}\{ResolveLogonName(e)}"
+                    FullLogonName = $@"{domainName}\{e.SamAccountName}"
                 })
                 .ToList();
         }
 
         public IList<GroupSearchResult> FindGroups(string searchCriteria, string domainName)
         {
+            // Only return verified on-prem groups with an explicit sAMAccountName;
+            // cloud-only groups carry only a mail alias / display name, not a Windows SAM name.
             return _searcher.Search(searchCriteria)
-                .Where(e => e.IsGroup)
+                .Where(e => e.IsGroup && !string.IsNullOrWhiteSpace(e.SamAccountName))
                 .Select(e => new GroupSearchResult
                 {
                     DisplayName = e.DisplayName,
-                    FullLogonName = $@"{domainName}\{e.SamAccountName ?? e.Username ?? e.DisplayName}"
+                    FullLogonName = $@"{domainName}\{e.SamAccountName}"
                 })
                 .ToList();
         }
@@ -42,25 +47,6 @@ namespace Dorc.Api.Services
         {
             var groupId = _searcher.GetGroupSidIfUserIsMemberRecursive(account, groupName, domainName);
             return !string.IsNullOrEmpty(groupId);
-        }
-
-        private static string? ResolveLogonName(UserElementApiModel e)
-        {
-            // Prefer the synced sAMAccountName: ActiveDirectorySearchService built
-            // DOMAIN\sAMAccountName, and the UPN local part is frequently different
-            // (alice.smith@contoso.com vs asmith), which would produce a logon name that
-            // resolves to nobody.
-            if (!string.IsNullOrEmpty(e.SamAccountName))
-            {
-                return e.SamAccountName;
-            }
-
-            if (!string.IsNullOrEmpty(e.Username))
-            {
-                var at = e.Username.IndexOf('@');
-                return at > 0 ? e.Username[..at] : e.Username;
-            }
-            return e.DisplayName;
         }
 
         // The underlying searcher also surfaces service principals (for the ACL picker,

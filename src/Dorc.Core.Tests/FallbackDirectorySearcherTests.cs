@@ -113,14 +113,17 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void SidsForUser_PrimaryThrows_FallbackUsed()
+        public void SidsForUser_PrimaryThrows_FailsClosedWithoutFallback()
         {
+            // Membership expansion must fail closed during a Graph outage: on-prem AD omits
+            // Entra cloud-group identifiers, so falling back would drop cloud-group denies
+            // while legacy SID allows still matched.
             var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
             var fallback = new StubSearcher { Sids = new List<string> { "S-1-5-21-1-2-3-1104" } };
 
-            var sids = Build(primary, fallback).GetSidsForUser("alice");
-
-            CollectionAssert.AreEqual(new List<string> { "S-1-5-21-1-2-3-1104" }, sids);
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetSidsForUser("alice"));
+            Assert.AreEqual(0, fallback.Calls);
         }
 
         [TestMethod]
@@ -132,6 +135,27 @@ namespace Dorc.Core.Tests
             Assert.ThrowsExactly<UnauthorizedAccessException>(
                 () => Build(primary, fallback).GetUserData("bob"));
             Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        [DataRow(401)]
+        [DataRow(403)]
+        public void PrimaryThrowsGraphPermissionApiException_RawOrWrapped_NoFallback(int statusCode)
+        {
+            var apiEx = new Microsoft.Kiota.Abstractions.ApiException("denied") { ResponseStatusCode = statusCode };
+            var wrapped = new System.Configuration.Provider.ProviderException("Insufficient permissions", apiEx);
+
+            var primaryRaw = new StubSearcher { Throws = apiEx };
+            var fallbackRaw = new StubSearcher { UserData = new UserElementApiModel { Username = "bob" } };
+            Assert.ThrowsExactly<Microsoft.Kiota.Abstractions.ApiException>(
+                () => Build(primaryRaw, fallbackRaw).GetUserData("bob"));
+            Assert.AreEqual(0, fallbackRaw.Calls);
+
+            var primaryWrapped = new StubSearcher { Throws = wrapped };
+            var fallbackWrapped = new StubSearcher { GroupSid = "S-1-5-21-1-2-3-513" };
+            Assert.ThrowsExactly<System.Configuration.Provider.ProviderException>(
+                () => Build(primaryWrapped, fallbackWrapped).GetGroupSidIfUserIsMemberRecursive("alice", "admins", "DOMAIN"));
+            Assert.AreEqual(0, fallbackWrapped.Calls);
         }
 
         [TestMethod]
