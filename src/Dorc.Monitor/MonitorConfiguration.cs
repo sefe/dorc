@@ -143,6 +143,8 @@ namespace Dorc.Monitor
             }
         }
 
+        public const int MaxConnectivityCheckIntervalMinutes = 10080;
+
         public int ConnectivityCheckIntervalMinutes
         {
             get
@@ -150,7 +152,7 @@ namespace Dorc.Monitor
                 var raw = configurationRoot.GetSection(appSettings)["ConnectivityCheckIntervalMinutes"];
                 if (int.TryParse(raw, out var parsed) && parsed > 0)
                 {
-                    return parsed;
+                    return Math.Min(parsed, MaxConnectivityCheckIntervalMinutes);
                 }
                 return 60;
             }

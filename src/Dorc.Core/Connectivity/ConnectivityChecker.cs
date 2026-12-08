@@ -82,7 +82,8 @@ namespace Dorc.Core.Connectivity
                 InitialCatalog = databaseName,
                 ConnectTimeout = timeoutSeconds,
                 IntegratedSecurity = true,
-                Encrypt = false
+                Encrypt = false,
+                Pooling = false
             };
             using var connection = new SqlConnection(builder.ConnectionString);
             await connection.OpenAsync(cancellationToken);

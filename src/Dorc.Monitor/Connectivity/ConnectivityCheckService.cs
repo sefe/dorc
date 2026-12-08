@@ -16,17 +16,20 @@ namespace Dorc.Monitor.Connectivity
         private readonly IServiceProvider _serviceProvider;
         private readonly IConnectivityChecker _connectivityChecker;
         private readonly IMonitorConfiguration _configuration;
+        private readonly TimeSpan _initialDelay;
 
         public ConnectivityCheckService(
             ILogger<ConnectivityCheckService> logger,
             IServiceProvider serviceProvider,
             IConnectivityChecker connectivityChecker,
-            IMonitorConfiguration configuration)
+            IMonitorConfiguration configuration,
+            TimeSpan? initialDelay = null)
         {
             _logger = logger;
             _serviceProvider = serviceProvider;
             _connectivityChecker = connectivityChecker;
             _configuration = configuration;
+            _initialDelay = initialDelay ?? TimeSpan.FromSeconds(InitialDelaySeconds);
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -41,7 +44,7 @@ namespace Dorc.Monitor.Connectivity
 
                 var intervalMinutes = _configuration.ConnectivityCheckIntervalMinutes;
                 var interval = TimeSpan.FromMinutes(intervalMinutes);
-                var initialDelay = TimeSpan.FromSeconds(InitialDelaySeconds);
+                var initialDelay = _initialDelay;
 
                 try
                 {
