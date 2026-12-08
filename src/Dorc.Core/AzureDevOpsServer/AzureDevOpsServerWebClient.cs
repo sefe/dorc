@@ -448,7 +448,7 @@ namespace Dorc.Core.AzureDevOpsServer
                 RequireDefaultCredentialsPermitted(_serverUrl);
                 RequireDefaultCredentialsPermitted(artifactDownloadUrl);
                 RequireSameOriginWithConfiguredEndpoint(artifactDownloadUrl, _serverUrl);
-                onRedirect = nextUri => RequireSameOriginWithConfiguredEndpoint(nextUri.AbsoluteUri, _serverUrl);
+                onRedirect = nextUri => RequireSameOriginWithConfiguredEndpoint(nextUri.OriginalString, _serverUrl);
             }
 
             var handler = _httpHandlerFactory != null

@@ -503,9 +503,17 @@ namespace Dorc.Api.Tests.Controllers
         [DataRow("sql01.corp.local", @"sql01.corp.local\INST_PROD", false)]
         [DataRow("sql01.dev.local", "sql01.prod.local", false)]
         [DataRow(@"np:\\sql01.corp.local\pipe\sql\query", "tcp:sql01.corp.local", true)]
+        [DataRow(@"np:\\sql01\pipe\sql\query", "sql01,1444", true)]
+        [DataRow("sql01,1444", @"np:\\sql01\pipe\sql\query", true)]
+        [DataRow("np:sql01", "sql01,1444", true)]
+        [DataRow("sql01,1444", "np:sql01", true)]
         [DataRow(@"np:\\sql01\pipe\MSSQL$INST01\sql\query", @"sql01\INST01", true)]
         [DataRow(@"np:\\sql01\pipe\MSSQL$INST01\sql\query", @"sql01\INST02", false)]
         [DataRow(@"\\sql01\pipe\CustomAliasPipe", @"sql01\INST02", true)]
+        [DataRow("127.1", "127.0.0.1", true)]
+        [DataRow("2130706433", "localhost", true)]
+        [DataRow("2130706433", "127.0.0.1", true)]
+        [DataRow("10.5", "10.0.0.5", true)]
         public void SqlServerInstancesMatch_NormalizesHostProtocolPortAndInstanceScope(
             string left,
             string right,
@@ -622,6 +630,71 @@ namespace Dorc.Api.Tests.Controllers
             CollectionAssert.AreEqual(new[] { 104 }, loginPort1433Matches);
 
             Assert.AreEqual(0, source.GetDatabasesForServerName(@"sql99\NONE,1444").Count());
+        }
+
+        [TestMethod]
+        public void GetDatabasesForServer_ExcludesUnparseableSqlServerRowsAndWriteRejectsMalformedEndpoints()
+        {
+            var validDb = new Database
+            {
+                Id = 201,
+                Name = "ValidAppDb",
+                ServerName = "sql01,1433",
+                DatabaseType = DatabaseType.SqlServer
+            };
+            var malformedDb = new Database
+            {
+                Id = 202,
+                Name = "MalformedDb",
+                ServerName = "tcp:",
+                DatabaseType = DatabaseType.SqlServer
+            };
+
+            var login = new User { Id = 17, LoginId = "app_login" };
+            var environmentUsers = new List<EnvironmentUser>
+            {
+                new() { DbId = 201, UserId = 17, Database = validDb, User = login },
+                new() { DbId = 202, UserId = 17, Database = malformedDb, User = login }
+            };
+
+            var dbSet = DbContextMock.GetQueryableMockDbSet(new List<Database> { validDb, malformedDb });
+            var envUsersSet = DbContextMock.GetQueryableMockDbSet(environmentUsers);
+
+            var context = Substitute.For<IDeploymentContext>();
+            context.Databases.Returns(dbSet);
+            context.EnvironmentUsers.Returns(envUsersSet);
+
+            var contextFactory = Substitute.For<IDeploymentContextFactory>();
+            contextFactory.GetContext().Returns(_ => context);
+
+            var source = new DatabasesPersistentSource(
+                contextFactory,
+                Substitute.For<IRolePrivilegesChecker>(),
+                Substitute.For<IClaimsPrincipalReader>());
+
+            CollectionAssert.AreEqual(new[] { 201 }, source.GetDatabasesForServerName("sql01").Select(d => d.Id).ToArray());
+            CollectionAssert.AreEqual(new[] { 201 }, source.GetDatabasesForServerAndLogin("sql01", "app_login").Select(d => d.Id).ToArray());
+
+            Assert.ThrowsExactly<ArgumentNullException>(() => source.AddDatabase(null!));
+            Assert.ThrowsExactly<ArgumentException>(() => source.AddDatabase(new DatabaseApiModel
+            {
+                Name = "BadSql",
+                ServerName = "tcp:",
+                DatabaseType = DatabaseType.SqlServer
+            }));
+            Assert.ThrowsExactly<ArgumentException>(() => source.AddDatabase(new DatabaseApiModel
+            {
+                Name = "BadDefaultTypeSql",
+                ServerName = "sql01,notaport",
+                DatabaseType = null
+            }));
+            Assert.ThrowsExactly<ArgumentException>(() => source.UpdateDatabase(201, new DatabaseApiModel
+            {
+                Id = 201,
+                Name = "BadSqlUpdate",
+                ServerName = "tcp:",
+                DatabaseType = DatabaseType.SqlServer
+            }, new ClaimsPrincipal()));
         }
 
         [TestMethod]

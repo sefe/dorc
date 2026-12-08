@@ -14,18 +14,18 @@ namespace Dorc.Api.Services
         private readonly IFileSystemHelper _helper;
         private string _validationMessage;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
-        private readonly IDeployLibrary _deployLibrary;
+        private readonly IDeploymentRequestSubmitter _requestSubmitter;
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly ISourceHostAllowList _sourceHosts;
 
         public FileShareDeployableBuild(
             IFileSystemHelper helper,
-            IDeployLibrary deployLibrary,
+            IDeploymentRequestSubmitter requestSubmitter,
             IRequestsPersistentSource requestsPersistentSource,
             IProjectsPersistentSource projectsPersistentSource,
             ISourceHostAllowList sourceHosts)
         {
-            _deployLibrary = deployLibrary;
+            _requestSubmitter = requestSubmitter;
             _requestsPersistentSource = requestsPersistentSource;
             _projectsPersistentSource = projectsPersistentSource;
             _sourceHosts = sourceHosts;
@@ -82,7 +82,7 @@ namespace Dorc.Api.Services
                 return false;
             }
 
-            if (!isRemote && HasExistingReparsePoint(resolvedLocalPath))
+            if (!isRemote && PathConfinement.HasExistingReparsePoint(resolvedLocalPath))
             {
                 _validationMessage = "File share build location contains a reparse point and was refused.";
                 return false;
@@ -95,50 +95,6 @@ namespace Dorc.Api.Services
             }
 
             return true;
-        }
-
-        private static bool HasExistingReparsePoint(string localPath)
-        {
-            if (string.IsNullOrWhiteSpace(localPath) || localPath.Contains(".."))
-            {
-                return true;
-            }
-
-            string fullPath;
-            try
-            {
-                fullPath = Path.GetFullPath(localPath);
-            }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                return true;
-            }
-
-            var segments = new Stack<string>();
-            var current = fullPath;
-            while (!string.IsNullOrEmpty(current))
-            {
-                segments.Push(current);
-                var parent = Path.GetDirectoryName(current);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                current = parent;
-            }
-
-            while (segments.Count > 0)
-            {
-                var candidate = segments.Pop();
-                var info = new DirectoryInfo(candidate);
-                if (info.Exists && ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget != null))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private bool IsPermittedRemoteArtefactHost(string buildUrl)
@@ -198,7 +154,7 @@ namespace Dorc.Api.Services
 
         public RequestStatusDto Process(RequestDto request, ClaimsPrincipal user)
         {
-            var sId = _deployLibrary.SubmitRequest(request.Project, request.Environment, request.BuildUrl, string.Empty,
+            var sId = _requestSubmitter.SubmitRequest(request.Project, request.Environment, request.BuildUrl, string.Empty,
                 request.Components.ToList(), request.RequestProperties.ToList(), user);
             int id;
             try
@@ -211,7 +167,7 @@ namespace Dorc.Api.Services
             }
 
             return id <= 0
-                ? new RequestStatusDto() { Id = 0, Status = "DeployLibrary has returned zero result" }
+                ? new RequestStatusDto() { Id = 0, Status = "DeploymentRequestSubmitter has returned zero result" }
                 : _requestsPersistentSource.GetRequestStatus(id);
         }
     }

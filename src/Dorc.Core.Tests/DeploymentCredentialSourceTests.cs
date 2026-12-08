@@ -192,6 +192,14 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
+        public void Resolve_WhitespaceOnlyIdentityReference_RefusesInsteadOfFallingBackToTierDefault()
+        {
+            Assert.IsNull(_source.Resolve(DeploymentTier.Production, "   "));
+            _secrets.DidNotReceiveWithAnyArgs().GetPrincipalIdentifierByItemId(default!, default!);
+            _secrets.DidNotReceiveWithAnyArgs().GetSecureSecret(default!, default!);
+        }
+
+        [TestMethod]
         [DataRow("")]
         [DataRow("   ")]
         [DataRow("Not Found")]
@@ -550,7 +558,7 @@ namespace Dorc.Core.Tests
                   "category": "API_CREDENTIAL",
                   "title": "trading-tier-username",
                   "fields": [
-                    { "id": "credential", "value": "CORP\\svc-trading" }
+                    { "id": "username", "type": "STRING", "value": "CORP\\svc-trading" }
                   ]
                 }
                 """;
@@ -710,6 +718,70 @@ namespace Dorc.Core.Tests
                 passwordItemId: sharedUuid);
 
             Assert.IsNull(harness.Source.Resolve(DeploymentTier.Production));
+        }
+
+        [TestMethod]
+        public void VaultNamedIdentity_RefusesApiCredentialWithoutExplicitPrincipalField()
+        {
+            const string namedUserUuid = "bcdefghijklmnopqrstuvwxy34";
+            const string namedPassUuid = "cdefghijklmnopqrstuvwxyz56";
+            const string namedUserItemJson = """
+                {
+                  "id": "bcdefghijklmnopqrstuvwxy34",
+                  "title": "payments-prod-username",
+                  "category": "API_CREDENTIAL",
+                  "fields": [
+                    { "id": "credential", "type": "CONCEALED", "label": "credential", "value": "SecretOnly!42" }
+                  ]
+                }
+                """;
+            const string namedPassItemJson = """
+                {
+                  "id": "cdefghijklmnopqrstuvwxyz56",
+                  "title": "payments-prod-password",
+                  "category": "API_CREDENTIAL",
+                  "fields": [
+                    { "id": "credential", "type": "CONCEALED", "label": "credential", "value": "ValidPassword!99" }
+                  ]
+                }
+                """;
+
+            using var harness = CreateVaultHarness(
+                new Dictionary<string, string>
+                {
+                    [namedUserUuid] = namedUserItemJson,
+                    [namedPassUuid] = namedPassItemJson
+                },
+                userNameItemId: "prod-user-item",
+                passwordItemId: "prod-pass-item");
+
+            Assert.IsNull(harness.Source.Resolve(DeploymentTier.Production, "payments-prod"));
+        }
+
+        [TestMethod]
+        public async Task ResolveItemIdAsync_RejectsNonUuidSummaryIdFromConnectServer()
+        {
+            const string badIdItemJson = """
+                {
+                  "id": "../other-vault/items/secret",
+                  "title": "bad-id-item",
+                  "category": "LOGIN",
+                  "fields": []
+                }
+                """;
+
+            using var handler = new CannedVaultHttpMessageHandler(new Dictionary<string, string>
+            {
+                ["bad-id"] = badIdItemJson
+            });
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("https://onepassword.corp.local")
+            };
+            var client = new OnePasswordClient(httpClient);
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => client.ResolveItemIdAsync("vault-1", "bad-id-item"));
         }
 
         private static VaultTestHarness CreateVaultHarness(
@@ -1185,6 +1257,78 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
+        public void ChangeDaemonState_RefusesUnmappedServerOrDaemonOrMissingEnvironmentBeforeResolvingCredential()
+        {
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            var servers = Substitute.For<IServersPersistentSource>();
+            var daemons = Substitute.For<IDaemonsPersistentSource>();
+            var settings = Substitute.For<IConfigurationSettings>();
+            settings.GetConfigurationDomainNameIntra().Returns("CORP");
+
+            var env = new Dorc.ApiModel.EnvironmentApiModel
+            {
+                EnvironmentId = 17,
+                EnvironmentName = "PROD-EU",
+                EnvironmentIsProd = true,
+                ExecutionIdentityReference = "prod-eu"
+            };
+            environments.GetEnvironment("PROD-EU", Arg.Any<System.Security.Claims.ClaimsPrincipal>()).Returns(env);
+            environments.GetEnvironment("MISSING", Arg.Any<System.Security.Claims.ClaimsPrincipal>()).Returns((Dorc.ApiModel.EnvironmentApiModel?)null);
+            servers.GetServersForEnvId(17).Returns(new[]
+            {
+                new Dorc.ApiModel.ServerApiModel { ServerId = 3, Name = "mapped-server" }
+            });
+            daemons.GetDaemonsForServer(3).Returns(new[]
+            {
+                new Dorc.ApiModel.DaemonApiModel { Id = 9, Name = "MappedService" }
+            });
+
+            var credentialSource = Substitute.For<IDeploymentCredentialSource>();
+            var probe = new DaemonStatusProbe(
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<DaemonStatusProbe>>(),
+                environments,
+                servers,
+                daemons,
+                Substitute.For<IDaemonObservationPersistentSource>(),
+                settings,
+                Substitute.For<IDaemonAuditPersistentSource>(),
+                Substitute.For<IServersAuditPersistentSource>(),
+                Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>(),
+                credentialSource);
+
+            var principal = new System.Security.Claims.ClaimsPrincipal();
+
+            Assert.IsNull(probe.ChangeDaemonState(new DaemonStatus
+            {
+                EnvName = "MISSING",
+                ServerName = "mapped-server",
+                DaemonName = "MappedService",
+                Status = "Starting"
+            }, principal));
+
+            var unmappedServerEx = Assert.ThrowsExactly<InvalidOperationException>(() => probe.ChangeDaemonState(new DaemonStatus
+            {
+                EnvName = "PROD-EU",
+                ServerName = "unmapped-server",
+                DaemonName = "MappedService",
+                Status = "Starting"
+            }, principal));
+            StringAssert.Contains(unmappedServerEx.Message, "must be mapped");
+
+            var unmappedDaemonEx = Assert.ThrowsExactly<InvalidOperationException>(() => probe.ChangeDaemonState(new DaemonStatus
+            {
+                EnvName = "PROD-EU",
+                ServerName = "mapped-server",
+                DaemonName = "UnmappedService",
+                Status = "Starting"
+            }, principal));
+            StringAssert.Contains(unmappedDaemonEx.Message, "must be mapped");
+
+            credentialSource.DidNotReceiveWithAnyArgs().Resolve(default, (string?)default);
+        }
+
+        [TestMethod]
         public void ProbeMethods_PassBoundExecutionIdentityReferenceAndFailClosedWhenUnresolvable()
         {
             var settings = Substitute.For<IConfigurationSettings>();
@@ -1260,6 +1404,9 @@ namespace Dorc.Core.Tests
         [DataRow(@"(local)")]
         [DataRow(@"(local)\INST01")]
         [DataRow(@".\INST01")]
+        [DataRow("tcp:[2001:db8::1],1433")]
+        [DataRow(@"[::1]\SQLEXPRESS,1433")]
+        [DataRow(@"np:\\[2001:db8::1]\pipe\sql\query")]
         public void BuildConnectionString_UsesSqlConnectionStringBuilderForValidServer(string serverName)
         {
             string connectionString = SqlUserPasswordReset.BuildConnectionString(serverName);
@@ -1278,6 +1425,11 @@ namespace Dorc.Core.Tests
         [DataRow("sql01 .corp.local")]
         [DataRow("sql01\r\n.corp.local")]
         [DataRow("sql01'evil")]
+        [DataRow("tcp:[not-an-ip],1433")]
+        [DataRow("tcp:[127.0.0.1],1433")]
+        [DataRow("tcp:[fe80::1%1],1433")]
+        [DataRow("tcp:[],1433")]
+        [DataRow("tcp:[2001:db8::1::2],1433")]
         public void BuildConnectionString_RejectsConnectionStringInjectionAndMalformedServers(string maliciousServer)
         {
             Assert.ThrowsExactly<ArgumentException>(() =>
@@ -1373,7 +1525,7 @@ namespace Dorc.Core.Tests
             _configValues.GetConfigValue("DORC_NonProdDeployUsername").Returns("svc-shared");
             _configValues.GetConfigValue("DORC_NonProdDeployPassword").Returns("shared-secret");
             _configValues.GetConfigValue("DORC_Deploy_trading-tier_Username").Returns("svc-trading");
-            _configValues.GetConfigValue("DORC_Deploy_trading-tier_Password").Returns("trading-secret");
+            _configValues.GetSecureConfigValue("DORC_Deploy_trading-tier_Password").Returns("trading-secret");
 
             _source = new ConfigValueDeploymentCredentialSource(
                 _configValues,
@@ -1394,12 +1546,20 @@ namespace Dorc.Core.Tests
         [TestMethod]
         [DataRow(null)]
         [DataRow("")]
-        [DataRow("   ")]
         public void AnEnvironmentNamingNothingResolvesExactlyAsBefore(string? identityReference)
         {
             using var credential = _source.Resolve(DeploymentTier.NonProduction, identityReference);
 
             Assert.AreEqual("svc-shared", credential!.UserName);
+        }
+
+        [TestMethod]
+        [DataRow("   ")]
+        [DataRow("\t")]
+        public void WhitespaceOnlyIdentityReferenceRefusesFailClosed(string identityReference)
+        {
+            Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, identityReference));
+            Assert.AreEqual((0, 0), _source.ResolutionCounts);
         }
 
         /// <summary>
@@ -1418,9 +1578,9 @@ namespace Dorc.Core.Tests
         public void WhitespaceOnlyNamedIdentityUsernameOrPasswordRefusesFailClosed()
         {
             _configValues.GetConfigValue("DORC_Deploy_blank-pass_Username").Returns("svc-blank");
-            _configValues.GetConfigValue("DORC_Deploy_blank-pass_Password").Returns("   ");
+            _configValues.GetSecureConfigValue("DORC_Deploy_blank-pass_Password").Returns("   ");
             _configValues.GetConfigValue("DORC_Deploy_blank-user_Username").Returns("   ");
-            _configValues.GetConfigValue("DORC_Deploy_blank-user_Password").Returns("secret");
+            _configValues.GetSecureConfigValue("DORC_Deploy_blank-user_Password").Returns("secret");
 
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, "blank-pass"));
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, "blank-user"));
@@ -1441,8 +1601,41 @@ namespace Dorc.Core.Tests
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, invalidReference));
 
             _configValues.DidNotReceive().GetConfigValue($"DORC_Deploy_{invalidReference}_Username");
-            _configValues.DidNotReceive().GetConfigValue($"DORC_Deploy_{invalidReference}_Password");
+            _configValues.DidNotReceive().GetSecureConfigValue($"DORC_Deploy_{invalidReference}_Password");
             Assert.AreEqual((0, 0), _source.ResolutionCounts);
+        }
+
+        [TestMethod]
+        public void PlaintextNamedIdentityPasswordRowIsRefusedUntilStoredSecurely()
+        {
+            const string plainSecret = "UnencryptedPassword!42";
+            var stored = new List<Dorc.PersistentData.Model.ConfigValue>
+            {
+                new() { Id = 1, Key = "DORC_Deploy_legacy_Username", Value = "svc-legacy", Secure = false, IsForProd = false },
+                new() { Id = 2, Key = "DORC_Deploy_legacy_Password", Value = plainSecret, Secure = false, IsForProd = false }
+            };
+
+            var queryable = stored.AsQueryable();
+            var dbSet = Substitute.For<Microsoft.EntityFrameworkCore.DbSet<Dorc.PersistentData.Model.ConfigValue>, IQueryable<Dorc.PersistentData.Model.ConfigValue>>();
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).Provider.Returns(queryable.Provider);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).Expression.Returns(queryable.Expression);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).ElementType.Returns(queryable.ElementType);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).GetEnumerator().Returns(_ => queryable.GetEnumerator());
+
+            var context = Substitute.For<Dorc.PersistentData.Contexts.IDeploymentContext>();
+            context.ConfigValues.Returns(dbSet);
+            var contextFactory = Substitute.For<Dorc.PersistentData.Contexts.IDeploymentContextFactory>();
+            contextFactory.GetContext().Returns(context);
+
+            var encryptor = Substitute.For<Dorc.PersistentData.IPropertyEncryptor>();
+            var persistentSource = new Dorc.PersistentData.Sources.ConfigValuesPersistentSource(contextFactory, encryptor);
+            var source = new ConfigValueDeploymentCredentialSource(
+                persistentSource,
+                Substitute.For<ILogger<ConfigValueDeploymentCredentialSource>>());
+
+            Assert.IsNull(source.Resolve(DeploymentTier.NonProduction, "legacy"));
+            Assert.AreEqual((0, 0), source.ResolutionCounts);
+            encryptor.DidNotReceiveWithAnyArgs().DecryptValue(default!);
         }
 
         [TestMethod]
@@ -1512,12 +1705,41 @@ namespace Dorc.Core.Tests
         {
             using var boundCredential = _source.Resolve(DeploymentTier.NonProduction, "trading-tier");
             using var nullFallback = _source.Resolve(DeploymentTier.NonProduction, null);
-            using var whitespaceFallback = _source.Resolve(DeploymentTier.NonProduction, "   ");
+            using var emptyFallback = _source.Resolve(DeploymentTier.NonProduction, "");
+            using var refusedWhitespace = _source.Resolve(DeploymentTier.NonProduction, "   ");
 
             var (bound, fallback) = _source.ResolutionCounts;
 
+            Assert.IsNull(refusedWhitespace);
             Assert.AreEqual(1, bound);
             Assert.AreEqual(2, fallback);
+        }
+
+        [TestMethod]
+        public void GetSecureConfigValueRefusesTrailingSpaceOrCollationMismatchedKey()
+        {
+            var stored = new List<Dorc.PersistentData.Model.ConfigValue>
+            {
+                new() { Id = 1, Key = "DORC_Deploy_payments_Password ", Value = "enc-secret", Secure = true, IsForProd = false }
+            };
+
+            var queryable = stored.AsQueryable();
+            var dbSet = Substitute.For<Microsoft.EntityFrameworkCore.DbSet<Dorc.PersistentData.Model.ConfigValue>, IQueryable<Dorc.PersistentData.Model.ConfigValue>>();
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).Provider.Returns(queryable.Provider);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).Expression.Returns(queryable.Expression);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).ElementType.Returns(queryable.ElementType);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).GetEnumerator().Returns(_ => queryable.GetEnumerator());
+
+            var context = Substitute.For<Dorc.PersistentData.Contexts.IDeploymentContext>();
+            context.ConfigValues.Returns(dbSet);
+            var contextFactory = Substitute.For<Dorc.PersistentData.Contexts.IDeploymentContextFactory>();
+            contextFactory.GetContext().Returns(context);
+
+            var encryptor = Substitute.For<Dorc.PersistentData.IPropertyEncryptor>();
+            var persistentSource = new Dorc.PersistentData.Sources.ConfigValuesPersistentSource(contextFactory, encryptor);
+
+            Assert.IsNull(persistentSource.GetSecureConfigValue("DORC_Deploy_payments_Password"));
+            encryptor.DidNotReceiveWithAnyArgs().DecryptValue(default!);
         }
 
         /// <summary>

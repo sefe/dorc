@@ -22,6 +22,9 @@
     <BaseOutputPath>sql\</BaseOutputPath>
     <OutputPath>sql\$(Configuration)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- MSBuild.Sdk.SqlProj 4.2.0 only lists net8.0/net9.0/net10.0 tool assemblies; clamp
+         BundledNETCoreAppTargetFrameworkVersion when building under a .NET 11+ SDK. -->
+    <BundledNETCoreAppTargetFrameworkVersion Condition="'$(BundledNETCoreAppTargetFrameworkVersion)' == '11.0'">10.0</BundledNETCoreAppTargetFrameworkVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|AnyCPU'">
     <TargetDatabase>Deploy.Database</TargetDatabase>
@@ -68,7 +71,7 @@
        highest installed supported Microsoft.NETCore.App runtime so DacpacTool still executes. -->
   <Target Name="SelectSupportedDacpacToolTfm"
           BeforeTargets="ValidateEnvironment"
-          Condition="'$(DacpacToolExe)' == '' And $([MSBuild]::VersionGreaterThan('$(BundledNETCoreAppTargetFrameworkVersion)', '10.0'))">
+          Condition="'$(DacpacToolExe)' == '' And $([MSBuild]::VersionGreaterThanOrEquals('$(BundledNETCoreAppTargetFrameworkVersion)', '10.0'))">
     <ItemGroup>
       <_InstalledNet10Runtimes Include="$(NetCoreRoot)shared/Microsoft.NETCore.App/10.*/Microsoft.NETCore.App.deps.json" />
       <_InstalledNet9Runtimes Include="$(NetCoreRoot)shared/Microsoft.NETCore.App/9.*/Microsoft.NETCore.App.deps.json" />

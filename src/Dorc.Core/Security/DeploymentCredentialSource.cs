@@ -43,7 +43,7 @@ namespace Dorc.Core.Security
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (string.IsNullOrWhiteSpace(identityReference))
+            if (string.IsNullOrEmpty(identityReference))
             {
                 var tierCredential = ResolveTierDefault(tier, cancellationToken);
                 if (tierCredential != null)

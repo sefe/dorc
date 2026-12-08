@@ -59,9 +59,15 @@ namespace Dorc.Core.Security
             var verificationItemId = $"{identityReference}-password";
             var principalLabel = $"{identityReference} deployment principal";
 
-            var principalIdentifier = _vaultReader is Dorc.Core.Secrets.OnePasswordSecretsReader || cancellationToken.CanBeCanceled
-                ? _vaultReader.GetPrincipalIdentifierByItemId(principalItemId, principalLabel, cancellationToken)
-                : _vaultReader.GetPrincipalIdentifierByItemId(principalItemId, principalLabel);
+            var principalIdentifier = _vaultReader is Dorc.Core.Secrets.OnePasswordSecretsReader onePasswordReader
+                ? onePasswordReader.GetPrincipalIdentifierByItemId(
+                    principalItemId,
+                    principalLabel,
+                    allowLegacyCredentialFallback: false,
+                    cancellationToken: cancellationToken)
+                : cancellationToken.CanBeCanceled
+                    ? _vaultReader.GetPrincipalIdentifierByItemId(principalItemId, principalLabel, cancellationToken)
+                    : _vaultReader.GetPrincipalIdentifierByItemId(principalItemId, principalLabel);
 
             if (IsAbsentPrincipalIdentifier(principalIdentifier))
             {

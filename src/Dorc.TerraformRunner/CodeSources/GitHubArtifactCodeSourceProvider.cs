@@ -236,7 +236,8 @@ namespace Dorc.TerraformRunner.CodeSources
         {
             if (allowedArtefactHosts == null || allowedArtefactHosts.Count == 0)
             {
-                return;
+                throw new InvalidOperationException(
+                    $"Refusing to present GitHub token to '{url}': no artefact host allow-list is configured.");
             }
 
             for (var i = 0; i < allowedArtefactHosts.Count; i++)
