@@ -310,6 +310,10 @@ if (workerEnabled)
             client.BaseAddress = new Uri(uri.GetLeftPart(UriPartial.Authority) + "/");
             client.Timeout = TimeSpan.FromSeconds(30);
         })
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+        {
+            AllowAutoRedirect = false
+        })
         .RedactLoggedHeaders(new[] { WorkerKeyDelegatingHandler.HeaderName })
         .AddHttpMessageHandler<WorkerKeyDelegatingHandler>();
 }
