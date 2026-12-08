@@ -16388,8 +16388,7 @@
           },
           "OnPremisesSid": {
             "type": "string",
-            "nullable": true,
-            "deprecated": true
+            "nullable": true
           },
           "PrincipalId": {
             "type": "string",
