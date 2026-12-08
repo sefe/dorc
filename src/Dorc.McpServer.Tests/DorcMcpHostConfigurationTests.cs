@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace Dorc.McpServer.Tests;
 
@@ -190,5 +191,78 @@ public sealed class DorcMcpHostConfigurationTests
         CollectionAssert.Contains(mcpAuthOptsWithScope.ResourceMetadata!.ScopesSupported.ToArray(), "dorc-api-np.manage");
         var authPolicyProvider = webAppBlankPath.Services.GetRequiredService<Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider>();
         Assert.IsNotNull(await authPolicyProvider.GetPolicyAsync(DorcMcpHostConfiguration.McpScopeAuthorizationPolicy));
+
+        // Evaluate McpScopeAuthorizationPolicy directly via IAuthorizationService
+        var authService = webAppBlankPath.Services.GetRequiredService<Microsoft.AspNetCore.Authorization.IAuthorizationService>();
+        var userWithScope = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim("scope", "other.scope dorc-api-np.manage")],
+                "Bearer"));
+        var userWrongScope = new System.Security.Claims.ClaimsPrincipal(
+            new System.Security.Claims.ClaimsIdentity(
+                [new System.Security.Claims.Claim("scope", "other.scope")],
+                "Bearer"));
+        var anonUser = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity());
+
+        Assert.IsTrue((await authService.AuthorizeAsync(userWithScope, null, DorcMcpHostConfiguration.McpScopeAuthorizationPolicy)).Succeeded);
+        Assert.IsFalse((await authService.AuthorizeAsync(userWrongScope, null, DorcMcpHostConfiguration.McpScopeAuthorizationPolicy)).Succeeded);
+        Assert.IsFalse((await authService.AuthorizeAsync(anonUser, null, DorcMcpHostConfiguration.McpScopeAuthorizationPolicy)).Succeeded);
+    }
+
+    [TestMethod]
+    public async Task McpToolSerialization_IncludesPublicFieldsForReleaseInformationApiModel()
+    {
+        var gateway = NSubstitute.Substitute.For<IDorcApiGateway>();
+        gateway.PostAsync<Dorc.ApiModel.DeploymentRequestIds, List<Dorc.ApiModel.ReleaseInformationApiModel>>(
+                "ReleaseInformation",
+                NSubstitute.Arg.Any<Dorc.ApiModel.DeploymentRequestIds>(),
+                NSubstitute.Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Success(new List<Dorc.ApiModel.ReleaseInformationApiModel>
+            {
+                new()
+                {
+                    Project = "Endur",
+                    Build = "2026.04.1",
+                    Components = ["Core", "Web"]
+                }
+            }));
+
+        var services = new ServiceCollection();
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DorcApi:BaseUrl"] = "https://dorc.local",
+                ["DorcMcp:ReadOnly"] = "true"
+            })
+            .Build();
+        DorcMcpHostConfiguration.ConfigureDorcMcpServices(services, config, useHttpTransport: false);
+        services.AddSingleton(gateway);
+
+        using var provider = services.BuildServiceProvider();
+        var tools = provider
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<ModelContextProtocol.Server.McpServerOptions>>()
+            .Value.ToolCollection!;
+        var releaseTool = tools.Single(t => t.ProtocolTool.Name == "dorc_get_release_information");
+
+        var callRequest = new ModelContextProtocol.Server.RequestContext<ModelContextProtocol.Protocol.CallToolRequestParams>(
+            server: Substitute.For<ModelContextProtocol.Server.McpServer>(),
+            new ModelContextProtocol.Protocol.JsonRpcRequest { Method = "tools/call" })
+        {
+            Services = provider,
+            Params = new ModelContextProtocol.Protocol.CallToolRequestParams
+            {
+                Name = "dorc_get_release_information",
+                Arguments = new Dictionary<string, System.Text.Json.JsonElement>
+                {
+                    ["requestIds"] = System.Text.Json.JsonSerializer.SerializeToElement(new[] { 42 })
+                }
+            }
+        };
+
+        var result = await releaseTool.InvokeAsync(callRequest, CancellationToken.None);
+        var text = ((ModelContextProtocol.Protocol.TextContentBlock)result.Content[0]).Text;
+        StringAssert.Contains(text, "\"Project\":\"Endur\"");
+        StringAssert.Contains(text, "\"Build\":\"2026.04.1\"");
+        StringAssert.Contains(text, "\"Components\":[\"Core\",\"Web\"]");
     }
 }

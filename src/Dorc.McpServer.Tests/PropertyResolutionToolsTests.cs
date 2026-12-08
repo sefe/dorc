@@ -148,5 +148,40 @@ public sealed class PropertyResolutionToolsTests
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new List<Response>()));
         Assert.IsTrue((await tools.DeletePropertyValueAsync(10, " AppTimeout ", " DEV ")).Succeeded);
+
+        // Item-level API errors returned with HTTP 200 must surface as Succeeded=false
+        gateway.PostAsync<List<PropertyValueDto>, List<Response>>(
+                "PropertyValues",
+                Arg.Any<List<PropertyValueDto>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Success(new List<Response>
+            {
+                new() { Status = "success" },
+                new() { Status = "error: duplicate property value" }
+            }));
+        var createItemErr = await tools.CreatePropertyValueAsync("AppTimeout", "30", "DEV");
+        Assert.IsFalse(createItemErr.Succeeded);
+        StringAssert.Contains(createItemErr.Error!, "duplicate property value");
+
+        gateway.PutAsync<List<PropertyValueDto>, List<Response>>(
+                "PropertyValues",
+                Arg.Any<List<PropertyValueDto>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Success(new List<Response>
+            {
+                new() { Status = "" }
+            }));
+        var updateItemErr = await tools.UpdatePropertyValueAsync(10, "AppTimeout", "60", "DEV");
+        Assert.IsFalse(updateItemErr.Succeeded);
+        StringAssert.Contains(updateItemErr.Error!, "unknown item error");
+
+        gateway.DeleteAsync<List<PropertyValueDto>, List<Response>>(
+                "PropertyValues",
+                Arg.Any<List<PropertyValueDto>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(McpToolOutcome.Failure<List<Response>>("HTTP 500", 500));
+        var deleteHttpErr = await tools.DeletePropertyValueAsync(10, "AppTimeout", "DEV");
+        Assert.IsFalse(deleteHttpErr.Succeeded);
+        Assert.AreEqual(500, deleteHttpErr.HttpStatusCode);
     }
 }

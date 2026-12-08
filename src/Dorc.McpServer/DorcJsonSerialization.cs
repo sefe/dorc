@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Dorc.McpServer;
 
@@ -13,7 +14,8 @@ public static class DorcJsonSerialization
             PropertyNameCaseInsensitive = true,
             WriteIndented = false,
             IncludeFields = true,
-            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver()
         };
         options.Converters.Add(new JsonStringEnumConverter());
         return options;

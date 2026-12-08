@@ -212,10 +212,11 @@ public sealed class PropertyResolutionTools
         }
 
         var payload = BuildPropertyValuePayload(null, propertyName, value, environmentScope);
-        return await _apiGateway.PostAsync<List<PropertyValueDto>, List<Response>>(
+        var outcome = await _apiGateway.PostAsync<List<PropertyValueDto>, List<Response>>(
             "PropertyValues",
             payload,
             cancellationToken).ConfigureAwait(false);
+        return EvaluateMutationOutcome(outcome, "dorc_create_property_value");
     }
 
     [McpServerTool(Name = "dorc_update_property_value", Destructive = true)]
@@ -240,10 +241,11 @@ public sealed class PropertyResolutionTools
         }
 
         var payload = BuildPropertyValuePayload(propertyValueId, propertyName, value, environmentScope);
-        return await _apiGateway.PutAsync<List<PropertyValueDto>, List<Response>>(
+        var outcome = await _apiGateway.PutAsync<List<PropertyValueDto>, List<Response>>(
             "PropertyValues",
             payload,
             cancellationToken).ConfigureAwait(false);
+        return EvaluateMutationOutcome(outcome, "dorc_update_property_value");
     }
 
     [McpServerTool(Name = "dorc_delete_property_value", Destructive = true)]
@@ -267,10 +269,35 @@ public sealed class PropertyResolutionTools
         }
 
         var payload = BuildPropertyValuePayload(propertyValueId, propertyName, string.Empty, environmentScope);
-        return await _apiGateway.DeleteAsync<List<PropertyValueDto>, List<Response>>(
+        var outcome = await _apiGateway.DeleteAsync<List<PropertyValueDto>, List<Response>>(
             "PropertyValues",
             payload,
             cancellationToken).ConfigureAwait(false);
+        return EvaluateMutationOutcome(outcome, "dorc_delete_property_value");
+    }
+
+    private static McpToolOutcome<List<Response>> EvaluateMutationOutcome(
+        McpToolOutcome<List<Response>> outcome,
+        string operationName)
+    {
+        if (!outcome.Succeeded || outcome.Data is null)
+        {
+            return outcome;
+        }
+
+        var failures = outcome.Data
+            .Where(r => r is null || !string.Equals(r.Status?.Trim(), "success", StringComparison.OrdinalIgnoreCase))
+            .Select(r => string.IsNullOrWhiteSpace(r?.Status) ? "unknown item error" : r.Status.Trim())
+            .ToList();
+
+        if (failures.Count > 0)
+        {
+            return McpToolOutcome.Failure<List<Response>>(
+                $"Operation '{operationName}' reported item-level failure(s): {string.Join("; ", failures)}",
+                outcome.HttpStatusCode);
+        }
+
+        return outcome;
     }
 
     private async Task<string?> ValidatePropertyValueMutationAsync(

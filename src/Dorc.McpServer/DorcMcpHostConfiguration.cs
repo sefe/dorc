@@ -192,18 +192,20 @@ public static class DorcMcpHostConfiguration
             gatewayHttpBuilder.AddHttpMessageHandler<BearerTokenRefreshingHandler>();
         }
 
+        var toolJsonOptions = DorcJsonSerialization.CreateOptions();
+
         var mcpBuilder = services
             .AddMcpServer()
-            .WithTools<DeploymentRequestTools>()
-            .WithTools<ProjectArtifactTools>()
-            .WithTools<EnvironmentCatalogTools>()
-            .WithTools<PropertyResolutionTools>()
-            .WithTools<TerraformCatalogTools>()
-            .WithTools<DaemonOperationsTools>()
-            .WithTools<DeploymentAnalyticsTools>()
-            .WithTools<DeploymentDefinitionTools>()
-            .WithTools<InfrastructureAuditTools>()
-            .WithTools<InfrastructureTopologyTools>();
+            .WithTools<DeploymentRequestTools>(toolJsonOptions)
+            .WithTools<ProjectArtifactTools>(toolJsonOptions)
+            .WithTools<EnvironmentCatalogTools>(toolJsonOptions)
+            .WithTools<PropertyResolutionTools>(toolJsonOptions)
+            .WithTools<TerraformCatalogTools>(toolJsonOptions)
+            .WithTools<DaemonOperationsTools>(toolJsonOptions)
+            .WithTools<DeploymentAnalyticsTools>(toolJsonOptions)
+            .WithTools<DeploymentDefinitionTools>(toolJsonOptions)
+            .WithTools<InfrastructureAuditTools>(toolJsonOptions)
+            .WithTools<InfrastructureTopologyTools>(toolJsonOptions);
 
         if (useHttpTransport)
         {
