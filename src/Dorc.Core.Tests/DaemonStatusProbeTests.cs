@@ -137,6 +137,8 @@ namespace Dorc.Core.Tests
         {
             var environment = new EnvironmentApiModel { EnvironmentId = 7, EnvironmentName = "TestEnv", EnvironmentIsProd = false };
             _environments.GetEnvironment("TestEnv", Arg.Any<ClaimsPrincipal>()).Returns(environment);
+            _servers.GetServersForEnvId(7).Returns(new[] { new ServerApiModel { ServerId = 1, Name = "SRV01" } });
+            _daemons.GetDaemonsForServer(1).Returns(new[] { new DaemonApiModel { Id = 1, Name = "DorcMonitor" } });
             _configValues.GetConfigValue("DORC_NonProdDeployUsername").Returns("svc_deploy");
             _configValues.GetConfigValue("DORC_NonProdDeployPassword").Returns("pw");
 
