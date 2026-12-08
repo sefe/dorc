@@ -11,7 +11,9 @@
  * Do not edit the class manually.
  */
 
-import type { DaemonStatusApiModel } from './DaemonStatusApiModel';
+import type {
+    DaemonStatusApiModel,
+} from './';
 
 /**
  * @export
@@ -37,16 +39,15 @@ export interface DiscoverDaemonsResult {
      * @type {Array<string>}
      * @memberof DiscoverDaemonsResult
      */
-    Errors?: Array<string>;
+    Errors?: Array<string> | null;
     /**
      * @type {boolean}
      * @memberof DiscoverDaemonsResult
      */
     Success?: boolean;
     /**
-     * List of discovered daemon statuses to display in UI
      * @type {Array<DaemonStatusApiModel>}
      * @memberof DiscoverDaemonsResult
      */
-    DiscoveredDaemons?: Array<DaemonStatusApiModel>;
+    DiscoveredDaemons?: Array<DaemonStatusApiModel> | null;
 }
