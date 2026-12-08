@@ -1,10 +1,8 @@
+import { comboBoxRenderer } from '@vaadin/combo-box/lit';
 import { css, LitElement } from 'lit';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/combo-box';
-import { GridColumn } from '@vaadin/grid/vaadin-grid-column';
-import { GridItemModel } from '@vaadin/grid';
-import '@polymer/paper-dialog';
 import { ComboBox } from '@vaadin/combo-box';
 import '@vaadin/text-field';
 import { customElement, property } from 'lit/decorators.js';
@@ -17,12 +15,21 @@ import {
 import {
   ApiBoolResult,
   DatabaseApiModel,
+  DatabaseType,
   GroupApiModel
 } from '../apis/dorc-api';
+import { Notification } from '@vaadin/notification';
+import './tags-input';
+import { TagsInput } from './tags-input';
+import { normaliseTags } from '../helpers/tag-parser';
+import { MAX_TAG_LENGTH } from '../helpers/tag-limits';
+import '@vaadin/button';
+import '@vaadin/vertical-layout';
+import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { databaseTypes } from '../helpers/database-type';
 
 @customElement('add-edit-database')
 export class AddEditDatabase extends LitElement {
-
   private readonly maxFieldLength = 50;
 
   @property({ type: Object })
@@ -38,7 +45,8 @@ export class AddEditDatabase extends LitElement {
     this._database = JSON.parse(JSON.stringify(value));
 
     this.DatabaseName = this._database.Name ?? '';
-    this.DatabaseType = this._database.Type ?? '';
+    this.databaseType = this._database.DatabaseType ?? DatabaseType.SqlServer;
+    this.DatabaseTags = normaliseTags(this._database.Tags);
     this.DbServerName = this._database.ServerName ?? '';
     this.AdGroup = this._database.AdGroup ?? '';
     this.ArrayName = this._database.ArrayName ?? '';
@@ -47,14 +55,20 @@ export class AddEditDatabase extends LitElement {
     this.ErrorMessage = '';
     this.infoMessage = '';
 
-    const adGroupCombo = this.shadowRoot?.getElementById('active-dir-groups') as ComboBox;
+    const adGroupCombo = this.shadowRoot?.getElementById(
+      'active-dir-groups'
+    ) as ComboBox;
     if (adGroupCombo) {
-      const group = this.groups.find(t => t.GroupName === this._database.AdGroup);
+      const group = this.groups.find(
+        t => t.GroupName === this._database.AdGroup
+      );
       if (group !== undefined) adGroupCombo.selectedItem = group;
       else adGroupCombo.selectedItem = undefined;
     }
 
-    console.log(`Database instance: ${this.DbServerName} name: ${this.DatabaseName}`);
+    console.log(
+      `Database instance: ${this.DbServerName} name: ${this.DatabaseName}`
+    );
     this.requestUpdate('srv', oldVal);
   }
 
@@ -64,7 +78,10 @@ export class AddEditDatabase extends LitElement {
   public DatabaseName = '';
 
   @property({ type: String })
-  public DatabaseType = '';
+  public databaseType = DatabaseType.SqlServer;
+
+  @property({ type: Array })
+  public DatabaseTags: string[] = [];
 
   @property({ type: String })
   public DbServerName = '';
@@ -77,31 +94,26 @@ export class AddEditDatabase extends LitElement {
 
   private isNameValid = false;
 
-  @property({ type: Boolean })
-  private canSubmit = false;
+  @property({ type: Boolean }) canSubmit = false;
 
   @property() ErrorMessage = '';
 
-  @property({ type: Array })
-  private groups: GroupApiModel[] = [];
+  @property({ type: Array }) groups: GroupApiModel[] = [];
 
   private adGroupsMap: Map<number | undefined, GroupApiModel> | undefined;
 
-  @property({ type: String })
-  private infoMessage: any;
+  @property({ type: String }) infoMessage: any;
 
-  @property({ type: Boolean })
-  private attach = false;
+  @property({ type: Boolean }) attach = false;
 
   private dbId = 0;
 
-  @property({ type: Number })
-  private envId = 0;
+  @property({ type: Number }) envId = 0;
 
   constructor() {
     super();
 
-    const api = new RefDataGroupsApi();
+    const api = new RefDataGroupsApi(dorcApiConfiguration);
     api.refDataGroupsGet().subscribe(
       (data: GroupApiModel[]) => {
         this.setADGroups(data);
@@ -123,14 +135,20 @@ export class AddEditDatabase extends LitElement {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 500px;
+        width: 100%;
+        max-width: 500px;
+      }
+      .block + tags-input {
+        margin-top: var(--lumo-space-s);
       }
     `;
   }
 
   render() {
     return html`
-      <div style="padding: 10px; width:500px">
+      <div
+        style="padding: var(--lumo-space-s); width: 100%; max-width: 500px; box-sizing: border-box;"
+      >
         <vaadin-vertical-layout>
           <vaadin-text-field
             class="block"
@@ -139,29 +157,36 @@ export class AddEditDatabase extends LitElement {
             title="Maximum length: ${this.maxFieldLength} symbols"
             pattern="^[a-zA-Z0-9_]{1,128}?$"
             required
-            auto-validate
             @input="${this._dbNameValueChanged}"
             .value="${this.DatabaseName}"
           ></vaadin-text-field>
-          <vaadin-text-field
+          <vaadin-combo-box
+            id="database-type"
             class="block"
-            label="Application Tag"
-            maxlength="${this.maxFieldLength}"
-            title="Maximum length: ${this.maxFieldLength} symbols"
-            pattern="^[a-zA-Z0-9&.\\- ]+$"
+            label="Database Engine"
+            item-value-path="value"
+            item-label-path="label"
+            .items="${databaseTypes}"
+            .value="${this.databaseType}"
+            @value-changed="${this._databaseTypeChanged}"
             required
-            auto-validate
-            @input="${this._dbTypeValueChanged}"
-            .value="${this.DatabaseType}"
-          ></vaadin-text-field>
+          ></vaadin-combo-box>
+          <tags-input
+            id="db-tags"
+            class="block"
+            label="Tags"
+            pattern="^[a-zA-Z0-9&amp;.\\- ]+$"
+            .tags="${this.DatabaseTags}"
+            @tags-changed="${this._dbTagsChanged}"
+          ></tags-input>
           <vaadin-text-field
             class="block"
-            pattern="^[a-zA-Z0-9_\\-]{1,128}(\\\\[a-zA-Z0-9_\\-]{1,128})?$"
+            pattern="^[a-zA-Z0-9_\\-]{1,128}([\\/\\\\][a-zA-Z0-9_\\-]{1,128})?$"
             label="Instance"
+            helper-text="For Aiven, use project/service. For Cosmos DB, use the account name."
             maxlength="${this.maxFieldLength}"
             title="Maximum length: ${this.maxFieldLength} symbols"
             required
-            auto-validate
             @input="${this._sqlServerValueChanged}"
             .value="${this.DbServerName}"
           ></vaadin-text-field>
@@ -171,7 +196,6 @@ export class AddEditDatabase extends LitElement {
             maxlength="${this.maxFieldLength}"
             title="Maximum length: ${this.maxFieldLength} symbols"
             @input="${this._dbaArrayNameValueChanged}"
-            auto-validate
             .value="${this.ArrayName}"
           ></vaadin-text-field>
           <vaadin-combo-box
@@ -182,8 +206,7 @@ export class AddEditDatabase extends LitElement {
             item-label-path="GroupName"
             @value-changed="${this.setSelectedADGroup}"
             .items="${this.groups}"
-            filter-property="GroupName"
-            .renderer="${this._boundADGroupsRenderer}"
+            ${comboBoxRenderer(this._boundADGroupsRenderer, [])}
             placeholder="Select Permission"
             style="width: 300px"
             helper-text="(Advanced: Use 'OTHER' if not applicable/unknown)"
@@ -196,8 +219,12 @@ export class AddEditDatabase extends LitElement {
           >Save</vaadin-button
         >
         <vaadin-button @click="${this._reset}">Clear</vaadin-button>
-        <paper-item style="color: darkred">${this.infoMessage}</paper-item>
-        <div style="color: #FF3131">${this.ErrorMessage}</div>
+        <div class="info-message" style="color: var(--lumo-error-text-color)">
+          ${this.infoMessage}
+        </div>
+        <div style="color: var(--lumo-error-text-color)">
+          ${this.ErrorMessage}
+        </div>
       </div>
     `;
   }
@@ -210,14 +237,10 @@ export class AddEditDatabase extends LitElement {
     }
   }
 
-  _boundADGroupsRenderer(
-    root: HTMLElement,
-    _column: GridColumn,
-    model: GridItemModel<GroupApiModel>
-  ) {
-    // only render the checkbox once, to avoid re-creating during subsequent calls
-    const groupApiModel = model.item as GroupApiModel;
-    root.innerHTML = `<paper-item>${groupApiModel.GroupName}</paper-item>`;
+  // Was a <paper-item>, which no longer resolves to anything since Polymer
+  // was removed; the combo-box styles its own items.
+  _boundADGroupsRenderer(group: GroupApiModel) {
+    return html`<div>${group.GroupName}</div>`;
   }
 
   _reset() {
@@ -228,7 +251,8 @@ export class AddEditDatabase extends LitElement {
     if (activeDirectoryGroups) activeDirectoryGroups.clear();
 
     this.DatabaseName = '';
-    this.DatabaseType = '';
+    this.databaseType = DatabaseType.SqlServer;
+    this.DatabaseTags = [];
     this.DbServerName = '';
     this.ArrayName = '';
     this.AdGroup = '';
@@ -239,39 +263,58 @@ export class AddEditDatabase extends LitElement {
   }
 
   saveDatabase() {
-    if (this._database.Id !== undefined && this._database.Id > 0) {
-      const api = new RefDataDatabasesApi();
-      api.refDataDatabasesPut({
-        id: this._database.Id ?? 0,
-        databaseApiModel: {
-          Id: this._database.Id,
-          ServerName: this.DbServerName,
-          Name: this.DatabaseName,
-          Type: this.DatabaseType,
-          AdGroup: this.AdGroup,
-          ArrayName: this.ArrayName
-        }
-      })
-      .subscribe({
-        next: (data: DatabaseApiModel) => {
-          this.fireDatabaseChangedEvent(data);
-          this._reset();
-        },
-        error: (err: any) => {
-          console.error(err.response);
-          this.ErrorMessage = err.response;
-        },
-        complete: () => console.log('done adding DB')
-      });
+    // Read the chips at save time and enforce the per-tag limit the API and the
+    // Tag column both apply, so the UI never submits what would 400.
+    const tagsInput = this.shadowRoot?.getElementById(
+      'db-tags'
+    ) as TagsInput | null;
+    if (tagsInput?.tagify !== undefined) {
+      this.DatabaseTags = normaliseTags(tagsInput.tags);
     }
-    else {
-      const api = new RefDataDatabasesApi();
+    const overLong = this.DatabaseTags.filter(t => t.length > MAX_TAG_LENGTH);
+    if (overLong.length > 0) {
+      Notification.show(
+        `Each tag must be at most ${MAX_TAG_LENGTH} characters (too long: '${overLong[0]}')`,
+        { theme: 'error', position: 'bottom-start', duration: 5000 }
+      );
+      return;
+    }
+
+    if (this._database.Id !== undefined && this._database.Id > 0) {
+      const api = new RefDataDatabasesApi(dorcApiConfiguration);
+      api
+        .refDataDatabasesPut({
+          id: this._database.Id ?? 0,
+          databaseApiModel: {
+            Id: this._database.Id,
+            ServerName: this.DbServerName,
+            DatabaseType: this.databaseType,
+            Name: this.DatabaseName,
+            Tags: this.DatabaseTags,
+            AdGroup: this.AdGroup,
+            ArrayName: this.ArrayName
+          }
+        })
+        .subscribe({
+          next: (data: DatabaseApiModel) => {
+            this.fireDatabaseChangedEvent(data);
+            this._reset();
+          },
+          error: (err: any) => {
+            console.error(err.response);
+            this.ErrorMessage = err.response;
+          },
+          complete: () => console.log('done adding DB')
+        });
+    } else {
+      const api = new RefDataDatabasesApi(dorcApiConfiguration);
       api
         .refDataDatabasesPost({
           databaseApiModel: {
             ServerName: this.DbServerName,
+            DatabaseType: this.databaseType,
             Name: this.DatabaseName,
-            Type: this.DatabaseType,
+            Tags: this.DatabaseTags,
             AdGroup: this.AdGroup,
             ArrayName: this.ArrayName
           }
@@ -310,8 +353,20 @@ export class AddEditDatabase extends LitElement {
     this.checkDBExists();
   }
 
-  _dbTypeValueChanged(data: any) {
-    this.DatabaseType = data.currentTarget.value.trim();
+  private _databaseTypeChanged(event: CustomEvent<{ value: string }>) {
+    const selected = databaseTypes.find(
+      type => type.value === event.detail.value
+    );
+    if (selected) {
+      this.databaseType = selected.value;
+      this.checkDBExists();
+    } else {
+      (event.currentTarget as ComboBox).value = this.databaseType;
+    }
+  }
+
+  _dbTagsChanged(e: CustomEvent) {
+    this.DatabaseTags = normaliseTags(e.detail.tags);
     this.checkDBExists();
   }
 
@@ -334,7 +389,7 @@ export class AddEditDatabase extends LitElement {
     if (id > 0) {
       if (this.attach) {
         this.dbId = id;
-        const api = new RefDataEnvironmentsDetailsApi();
+        const api = new RefDataEnvironmentsDetailsApi(dorcApiConfiguration);
         api
           .refDataEnvironmentsDetailsPut({
             action: 'attach',
@@ -394,7 +449,7 @@ export class AddEditDatabase extends LitElement {
   }
 
   private checkDBExists() {
-    const api = new RefDataDatabasesApi();
+    const api = new RefDataDatabasesApi(dorcApiConfiguration);
     api
       .refDataDatabasesGet({
         name: this.DatabaseName,
@@ -431,29 +486,35 @@ export class AddEditDatabase extends LitElement {
     return /\s/g.test(s);
   }
 
-
   private checkDbValid(dbs: DatabaseApiModel[]) {
     const foundDatabase = dbs?.[0];
-        
+
     if (
       foundDatabase &&
       foundDatabase.Id === this._database.Id &&
-      this.checkDatabaseComplete({ServerName: this.DbServerName, Name: this.DatabaseName, Type: this.DatabaseType, AdGroup: this.AdGroup})
+      this.checkDatabaseComplete({
+        ServerName: this.DbServerName,
+        Name: this.DatabaseName,
+        Tags: this.DatabaseTags,
+        AdGroup: this.AdGroup
+      })
     ) {
       this.isNameValid = true;
       this.infoMessage = '';
-
     } else if (foundDatabase && foundDatabase.Id !== this._database.Id) {
       this.isNameValid = false;
       this.infoMessage = 'Database already exists';
-
     } else if (
       !foundDatabase &&
-      this.checkDatabaseComplete({ServerName: this.DbServerName, Name: this.DatabaseName, Type: this.DatabaseType, AdGroup: this.AdGroup})
+      this.checkDatabaseComplete({
+        ServerName: this.DbServerName,
+        Name: this.DatabaseName,
+        Tags: this.DatabaseTags,
+        AdGroup: this.AdGroup
+      })
     ) {
       this.isNameValid = true;
       this.infoMessage = '';
-
     } else {
       this.isNameValid = false;
       // Clear the "Database already exists" message if the database doesn't exist
@@ -466,33 +527,26 @@ export class AddEditDatabase extends LitElement {
     console.log(`isNameValid: ${this.isNameValid}`);
   }
 
-  checkDatabaseComplete(db: DatabaseApiModel){
+  checkDatabaseComplete(db: DatabaseApiModel) {
     let nameValid = false;
     let instanceValid = false;
-    let typeValid = false;
+    let tagsValid = false;
 
-    if (
-    db.Name &&
-    db.Name?.length > 0 &&
-    !this.hasWhiteSpace(db.Name ?? ''))
-    {
+    if (db.Name && db.Name?.length > 0 && !this.hasWhiteSpace(db.Name ?? '')) {
       nameValid = true;
     }
     if (
       db.ServerName &&
       db.ServerName?.length > 0 &&
-      !this.hasWhiteSpace(db.ServerName ?? ''))
-    {
+      !this.hasWhiteSpace(db.ServerName ?? '')
+    ) {
       instanceValid = true;
     }
-    if (
-      db.Type &&
-      db.Type?.length > 0)
-    {
-      typeValid = true;
+    if (db.Tags && db.Tags?.length > 0) {
+      tagsValid = true;
     }
 
-    return nameValid && instanceValid && typeValid;
+    return nameValid && instanceValid && tagsValid;
   }
 
   getEmptyDatabase(): DatabaseApiModel {
@@ -500,9 +554,9 @@ export class AddEditDatabase extends LitElement {
       ArrayName: '',
       Name: '',
       AdGroup: '',
-      Type: '',
+      Tags: [],
       EnvironmentNames: [],
-      Id : 0,
+      Id: 0,
       UserEditable: false
     };
   }

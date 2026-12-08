@@ -13,6 +13,10 @@ namespace Dorc.PersistentData.Contexts
     {
         DatabaseFacade Database { get; }
         ChangeTracker ChangeTracker { get; }
+        DbSet<DeploymentDefinitionChange> DeploymentDefinitionChanges { get; set; }
+        DbSet<DeploymentDefinitionRevision> DeploymentDefinitionRevisions { get; set; }
+        DbSet<DeploymentRequestDefinition> DeploymentRequestDefinitions { get; set; }
+        DbSet<PowerShellExecutionReceipt> PowerShellExecutionReceipts { get; set; }
         DbSet<Component> Components { get; set; }
         DbSet<Script> Scripts { get; set; }
         DbSet<Property> Properties { get; set; }
@@ -22,21 +26,42 @@ namespace Dorc.PersistentData.Contexts
         DbSet<DeploymentRequestProcess> DeploymentRequestProcesses { get; set; }
         DbSet<DeploymentRequest> DeploymentRequests { get; set; }
         DbSet<DeploymentResult> DeploymentResults { get; set; }
+        DbSet<TerraformPlanApproval> TerraformPlanApprovals { get; set; }
+        DbSet<TerraformDeploymentReceipt> TerraformDeploymentReceipts { get; set; }
+        DbSet<CatalogSubmission> CatalogSubmissions { get; set; }
+        DbSet<CatalogEnvironmentInputs> CatalogEnvironmentInputs { get; set; }
+        DbSet<CatalogRequestInputs> CatalogRequestInputs { get; set; }
+        DbSet<CatalogModuleUpgrade> CatalogModuleUpgrades { get; set; }
+        DbSet<TerraformDeploymentOutcome> TerraformDeploymentOutcomes { get; set; }
+        DbSet<TerraformInventoryProvenance> TerraformInventoryProvenance { get; set; }
+        DbSet<DeploymentRequestAttempt> DeploymentRequestAttempts { get; set; }
+        DbSet<DeploymentResultAttempt> DeploymentResultAttempts { get; set; }
         DbSet<Environment> Environments { get; set; }
         DbSet<AccessControl> AccessControls { get; set; }
         DbSet<EnvironmentComponentStatus> EnvironmentComponentStatuses { get; set; }
         DbSet<ConfigValue> ConfigValues { get; set; }
         DbSet<Audit> Audits { get; set; }
         DbSet<AuditProperty> AuditProperties { get; set; }
+        DbSet<AuditScript> AuditScripts { get; set; }
         DbSet<PropertyValueFilter> PropertyValueFilters { get; set; }
         DbSet<RefDataAudit> RefDataAudits { get; set; }
         DbSet<RefDataAuditAction> RefDataAuditActions { get; set; }
+        DbSet<DaemonAudit> DaemonAudits { get; set; }
+        DbSet<Container> Containers { get; set; }
+        DbSet<CloudResource> CloudResources { get; set; }
+        DbSet<ApiRegistration> ApiRegistrations { get; set; }
+        DbSet<ContainerAudit> ContainerAudits { get; set; }
+        DbSet<CloudResourceAudit> CloudResourceAudits { get; set; }
+        DbSet<ApiRegistrationAudit> ApiRegistrationAudits { get; set; }
+        DbSet<DaemonObservation> DaemonObservations { get; set; }
+        DbSet<ServerAudit> ServerAudits { get; set; }
+        DbSet<DatabaseAudit> DatabaseAudits { get; set; }
         DbSet<AdGroup> AdGroups { get; set; }
         DbSet<Database> Databases { get; set; }
         DbSet<EnvironmentHistory> EnvironmentHistories { get; set; }
         DbSet<Permission> Permissions { get; set; }
         DbSet<Server> Servers { get; set; }
-        DbSet<Daemon> Services { get; set; }
+        DbSet<Daemon> Daemons { get; set; }
         DbSet<User> Users { get; set; }
         DbSet<EnvironmentUser> EnvironmentUsers { get; set; }
         DbSet<SqlPort> SqlPorts { get; set; }
@@ -49,6 +74,11 @@ namespace Dorc.PersistentData.Contexts
         DbSet<AnalyticsTimePattern> AnalyticsTimePattern { get; set; }
         DbSet<AnalyticsComponentUsage> AnalyticsComponentUsage { get; set; }
         DbSet<AnalyticsDuration> AnalyticsDuration { get; set; }
+        DbSet<AnalyticsMonthlyOutcome> AnalyticsMonthlyOutcome { get; set; }
+        DbSet<AnalyticsEnvironmentWait> AnalyticsEnvironmentWait { get; set; }
+        DbSet<AnalyticsProjectDuration> AnalyticsProjectDuration { get; set; }
+        DbSet<AnalyticsComponentReliability> AnalyticsComponentReliability { get; set; }
+        DbSet<AnalyticsRecoveryTime> AnalyticsRecoveryTime { get; set; }
         DbSet<BundledRequests> BundledRequests { get; set; }
 
         int SaveChanges();

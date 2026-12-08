@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Configuration;
 
 namespace Dorc.Core.Configuration
 {
@@ -107,6 +107,11 @@ namespace Dorc.Core.Configuration
             return _configuration.GetSection("AppSettings")["AadSecret"];
         }
 
+        public string? GetGitHubToken()
+        {
+            return _configuration.GetSection("AppSettings")["GitHubToken"];
+        }
+
         public string? GetIdentityServerClientId()
         {
             return _configuration.GetSection("AppSettings")["IdentityServerClientId"];
@@ -170,6 +175,48 @@ namespace Dorc.Core.Configuration
         {
             var value = _configuration.GetSection("AppSettings")["PauseDeploymentEnabled"];
             return bool.TryParse(value, out bool enabled) && enabled;
+        }
+
+        public bool? GetTerraformSeparateApproverRequired()
+        {
+            var value = _configuration.GetSection("AppSettings")["TerraformSeparateApproverRequired"];
+
+            // Intentionally not the "TryParse(...) && enabled" pattern used above. That
+            // resolves an absent key to false; for this setting an absent key must mean
+            // "enabled for production", so absence is reported as null and the decision is
+            // left to the caller, which knows the request's tier.
+            return bool.TryParse(value, out bool required) ? required : null;
+        }
+
+        public bool GetIsProduction()
+        {
+            var value = _configuration.GetSection("AppSettings")["IsProduction"];
+            return bool.TryParse(value, out bool isProduction) && isProduction;
+        }
+
+        public string? GetRefDataApiUrl()
+        {
+            return _configuration.GetSection("AppSettings")["RefDataApiUrl"];
+        }
+
+        public string? GetRunnerLogPath()
+        {
+            return _configuration.GetSection("AppSettings")["RunnerLogPath"];
+        }
+
+        public string? GetDotNetFrameworkDeploymentRunnerPath()
+        {
+            return _configuration.GetSection("AppSettings")["DotNetFrameworkDeploymentRunnerPath"];
+        }
+
+        public string? GetDotNetCoreDeploymentRunnerPath()
+        {
+            return _configuration.GetSection("AppSettings")["DotNetCoreDeploymentRunnerPath"];
+        }
+
+        public string? GetTerraformDeploymentRunnerPath()
+        {
+            return _configuration.GetSection("AppSettings")["TerraformDeploymentRunnerPath"];
         }
         #endregion
     }

@@ -9,6 +9,7 @@
         public static string DeploymentLogDir => "DeploymentLogDir";
         public static string BuildNumber => "BuildNumber";
         public static string EnvOwner => "EnvOwner";
+        public static string EnvOwnerEmails => "EnvOwnerEmails";
 
         // Need the config value to be inserted here
         public static string AllServers => "AllServers";
@@ -28,6 +29,14 @@
         public static string DbName => "DbName_";
         public static string ServerNames => "ServerNames_";
         public static string RefDataApiUrl => "RefDataApiUrl";
+
+        // Environment component collections (emitted only when items are attached)
+        public static string EnvironmentContainers => "EnvironmentContainers";
+        public static string EnvironmentCloudResources => "EnvironmentCloudResources";
+        public static string EnvironmentApiRegistrations => "EnvironmentApiRegistrations";
+        public static string ContainerNames => "ContainerNames_";
+        public static string CloudResourceNames => "CloudResourceNames_";
+        public static string ApiRegistrationNames => "ApiRegistrationNames_";
 
     }
 }

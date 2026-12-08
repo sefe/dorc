@@ -1,4 +1,5 @@
 using Dorc.ApiModel;
+using Dorc.AzureDevOps.Client;
 using Dorc.Runner.Logger;
 using Microsoft.Extensions.Logging;
 using Org.OpenAPITools.Api;
@@ -79,7 +80,8 @@ namespace Dorc.TerraformRunner.CodeSources
                 AccessToken = scriptGroup.AzureBearerToken
             };
 
-            var artifactsApi = new ArtifactsApi(config);
+            var apiClient = AzureDevOpsApiClientFactory.Create(config.BasePath);
+            var artifactsApi = new ArtifactsApi(apiClient, apiClient, config);
             var apiVersion = "6.0";
 
             foreach (var projName in projectNames)
@@ -207,7 +209,7 @@ namespace Dorc.TerraformRunner.CodeSources
             {
                 // Copy entire directory
                 _logger.FileLogger.LogInformation($"Copying directory from {sourcePath} to {workingDir}");
-                await DirectoryHelper.CopyDirectoryAsync(sourcePath, workingDir, cancellationToken);
+                await DirectoryTreeCopy.CopyAsync(sourcePath, workingDir, cancellationToken);
             }
             else
             {
@@ -215,7 +217,7 @@ namespace Dorc.TerraformRunner.CodeSources
                 if (sourcePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 {
                     _logger.FileLogger.LogInformation($"Extracting ZIP file from {sourcePath} to {workingDir}");
-                    ZipFile.ExtractToDirectory(sourcePath, workingDir, true);
+                    new ZipArchiveExtractor(ZipArchiveExtractionOptions.Default).Extract(sourcePath, workingDir, cancellationToken);
                 }
                 else
                 {
@@ -251,7 +253,7 @@ namespace Dorc.TerraformRunner.CodeSources
             var contentType = response.Content.Headers.ContentType?.MediaType;
             if (contentType == "application/zip" || downloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                var tempZipFile = Path.Combine(Path.GetTempPath(), $"artifact-{Guid.NewGuid()}.zip");
+                var tempZipFile = Path.Join(DorcProgramData.Root, $"artifact-{Guid.NewGuid()}.zip");
                 try
                 {
                     using (var fileStream = File.Create(tempZipFile))
@@ -259,7 +261,7 @@ namespace Dorc.TerraformRunner.CodeSources
                         await response.Content.CopyToAsync(fileStream, cancellationToken);
                     }
 
-                    ZipFile.ExtractToDirectory(tempZipFile, workingDir, true);
+                    new ZipArchiveExtractor(ZipArchiveExtractionOptions.Default).Extract(tempZipFile, workingDir, cancellationToken);
 
                     return true;
                 }

@@ -4,19 +4,18 @@ import '@vaadin/dialog';
 import '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/icons/vaadin-icons';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import '@vaadin/notification';
 import '@vaadin/text-area';
 import '@vaadin/text-field';
 import '@vaadin/vertical-layout';
 import '@vaadin/horizontal-layout';
-import { css, LitElement, render } from 'lit';
+import { css, LitElement } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
-import {
-  NotificationOpenedChangedEvent,
-  NotificationRenderer
-} from '@vaadin/notification';
+import { NotificationOpenedChangedEvent } from '@vaadin/notification';
+import { notificationRenderer } from '@vaadin/notification/lit';
 
 @customElement('success-notification')
 export class SuccessNotification extends LitElement {
@@ -24,7 +23,7 @@ export class SuccessNotification extends LitElement {
   private notificationOpened = false;
 
   @property({ type: String })
-  private successMessage = '';
+  successMessage = '';
 
   static get styles() {
     return css``;
@@ -41,28 +40,23 @@ export class SuccessNotification extends LitElement {
         @opened-changed="${(e: NotificationOpenedChangedEvent) => {
           this.notificationOpened = e.detail.value;
         }}"
-        .renderer="${this.successNotificationRenderer}"
+        ${notificationRenderer(this.successNotificationRenderer, [this.successMessage])}
       ></vaadin-notification>
     `;
   }
 
-  successNotificationRenderer: NotificationRenderer = root => {
-    render(
-      html`
-        <vaadin-horizontal-layout theme="spacing" style="align-items: start;">
-          <div>${this.successMessage}</div>
-          <vaadin-button
-            theme="tertiary-inline"
-            @click="${() => (this.notificationOpened = false)}"
-            aria-label="Close"
-          >
-            <vaadin-icon icon="lumo:cross"></vaadin-icon>
-          </vaadin-button>
-        </vaadin-horizontal-layout>
-      `,
-      root
-    );
-  };
+  private readonly successNotificationRenderer = () => html`
+    <vaadin-horizontal-layout theme="spacing" style="align-items: start;">
+      <div>${this.successMessage}</div>
+      <vaadin-button
+        theme="tertiary-inline"
+        @click="${() => (this.notificationOpened = false)}"
+        aria-label="Close"
+      >
+        <vaadin-icon icon="dorc:close"></vaadin-icon>
+      </vaadin-button>
+    </vaadin-horizontal-layout>
+  `;
 
   public open() {
     this.notificationOpened = true;

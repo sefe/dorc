@@ -25,9 +25,13 @@ namespace Dorc.PersistentData.Model
 
         public string Status { get; set; }
 
+        public Guid? TerraformBackendRetiredByChangeId { get; set; }
+
         public ICollection<DeploymentResult>? DeploymentResults { get; set; }
 
         public ICollection<DeploymentRequestProcess>? DeploymentRequestProcesses { get; set; }
+
+        public ICollection<DeploymentRequestAttempt>? DeploymentRequestAttempts { get; set; }
 
         public string? Log { get; set; }
 
@@ -43,6 +47,7 @@ namespace Dorc.PersistentData.Model
         [StringLength(128)] public string? CancelledBy { get; set; }
 
         public DateTimeOffset? CancelledTime { get; set; }
+        [StringLength(256)] public string? EnvironmentOwnerEmail { get; set; }
 
 
         public string DropLocation

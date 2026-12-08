@@ -18,6 +18,9 @@ namespace Dorc.Api.Controllers
     [SupportedOSPlatform("windows")]
     public sealed class AccessControlController : ControllerBase
     {
+        private const int AC_ALLOW_READ_SECRETS = 2;
+        private const int AC_ALLOW_OWNER = 4;
+
         private readonly IAccessControlPersistentSource _accessControlPersistentSource;
         private readonly IActiveDirectorySearcher _adSearcher;
         private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
@@ -55,6 +58,13 @@ namespace Dorc.Api.Controllers
                                    _securityPrivilegesChecker.CanModifyEnvironment(User, accessControlName) ||
                                   accessControlType == AccessControlType.Project &&
                                    _securityPrivilegesChecker.CanModifyProject(User, accessControlName);
+
+            output.UserIsOwner = accessControlType == AccessControlType.Environment &&
+                                  _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, accessControlName) ||
+                                 accessControlType == AccessControlType.Project &&
+                                  _securityPrivilegesChecker.IsProjectOwnerOrAdmin(User, accessControlName);
+
+            output.UserCanReadSecrets = accessControlType == AccessControlType.Environment && output.UserIsOwner;
 
             return StatusCode(StatusCodes.Status200OK, output);
         }
@@ -103,35 +113,154 @@ namespace Dorc.Api.Controllers
                 accessControl.Type == AccessControlType.Project &&
                  _securityPrivilegesChecker.CanModifyProject(User, accessControl.Name))
             {
-                // For environments, ensure at least one owner remains
-                if (accessControl.Type == AccessControlType.Environment)
+                // Resolve the target object from its Name (which is what we authorized against)
+                // and ignore any client-supplied ObjectId. Otherwise a caller could pass the Name
+                // of an object they own together with the ObjectId of an object they do not, and
+                // have the ACL writes land on the latter (IDOR / privilege escalation).
+                var authorizedObject = accessControl.Type == AccessControlType.Environment
+                    ? _accessControlPersistentSource.GetSecurableObjects<Environment>(User, accessControl.Name).FirstOrDefault()
+                    : _accessControlPersistentSource.GetSecurableObjects<Project>(User, accessControl.Name).FirstOrDefault();
+                if (authorizedObject == null)
                 {
-                    var currentOwners = _accessControlPersistentSource.GetAccessControls(accessControl.ObjectId)
-                        .Where(p => (p.Allow & 4) != 0) // Check for Owner flag (4)
-                        .ToList();
-                    
-                    var newOwners = accessControl.Privileges
-                        .Where(p => (p.Allow & 4) != 0)
-                        .ToList();
+                    return StatusCode(StatusCodes.Status400BadRequest,
+                        "Unable to locate access control element!");
+                }
+                accessControl.ObjectId = authorizedObject.ObjectId;
 
-                    // If we're removing all owners, prevent the update
-                    if (currentOwners.Any() && !newOwners.Any())
+                var requestingUserIsOwner = accessControl.Type == AccessControlType.Environment
+                    ? _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, accessControl.Name)
+                    : _securityPrivilegesChecker.IsProjectOwnerOrAdmin(User, accessControl.Name);
+
+                // Only an Environment Owner or Admin can grant or revoke ReadSecrets
+                var requestingUserCanReadSecrets = accessControl.Type == AccessControlType.Environment &&
+                                                   requestingUserIsOwner;
+
+                if (accessControl.Privileges == null)
+                {
+                    return StatusCode(StatusCodes.Status400BadRequest,
+                        "Privileges list is required.");
+                }
+
+                var existingAccessControls = _accessControlPersistentSource.GetAccessControls(accessControl.ObjectId).ToList();
+                var existingPrivileges = existingAccessControls.ToDictionary(p => p.Id);
+
+                // Validate all incoming privilege entries:
+                // 1. Reject negative IDs, duplicate positive IDs, or IDs that do not belong to this object (prevents cross-object ACL IDOR)
+                // 2. Reject in-place Sid/Pid mutations on existing ACL rows (prevents principal-swap escalation)
+                var seenPositiveIds = new HashSet<int>();
+                foreach (var privilege in accessControl.Privileges)
+                {
+                    if (privilege.Id < 0)
                     {
                         return StatusCode(StatusCodes.Status400BadRequest,
-                            "Cannot remove all owners from an environment. At least one owner must remain.");
+                            "Invalid access control entry ID.");
+                    }
+
+                    if (privilege.Id > 0)
+                    {
+                        if (!seenPositiveIds.Add(privilege.Id))
+                        {
+                            return StatusCode(StatusCodes.Status400BadRequest,
+                                $"Duplicate access control entry ID {privilege.Id} in request.");
+                        }
+
+                        if (!existingPrivileges.TryGetValue(privilege.Id, out var existingEntry))
+                        {
+                            return StatusCode(StatusCodes.Status400BadRequest,
+                                $"Access control entry ID {privilege.Id} does not belong to '{accessControl.Name}'.");
+                        }
+
+                        var existingSid = existingEntry.Sid ?? string.Empty;
+                        var incomingSid = privilege.Sid ?? string.Empty;
+                        var existingPid = existingEntry.Pid ?? string.Empty;
+                        var incomingPid = privilege.Pid ?? string.Empty;
+
+                        if (!string.Equals(existingSid, incomingSid, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(existingPid, incomingPid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return StatusCode(StatusCodes.Status400BadRequest,
+                                "Changing the principal (Sid/Pid) of an existing access control entry is not allowed.");
+                        }
                     }
                 }
 
-                var existingIds = _accessControlPersistentSource.GetAccessControls(accessControl.ObjectId).Select(p => p.Id)
-                    .ToArray();
-                var newIds = accessControl.Privileges.Select(p => p.Id).ToArray();
-                
-                foreach (var existingId in existingIds)
+                var newIds = accessControl.Privileges.Where(p => p.Id > 0).Select(p => p.Id).ToHashSet();
+                var deletedEntries = existingAccessControls.Where(e => !newIds.Contains(e.Id)).ToList();
+
+                // Only an Owner or Admin can add, modify, or remove Deny bits
+                if (!requestingUserIsOwner)
                 {
-                    if (!newIds.Contains(existingId))
+                    foreach (var privilege in accessControl.Privileges)
                     {
-                        _accessControlPersistentSource.DeleteAccessControl(existingId, accessControl.ObjectId, User);
+                        var previousDeny = privilege.Id > 0 ? existingPrivileges[privilege.Id].Deny : 0;
+                        if (privilege.Deny != previousDeny)
+                        {
+                            return StatusCode(StatusCodes.Status403Forbidden,
+                                "Only an Owner or Admin can grant or modify Deny access controls.");
+                        }
                     }
+
+                    if (deletedEntries.Any(e => e.Deny != 0))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden,
+                            "Only an Owner or Admin can remove Deny access controls.");
+                    }
+                }
+
+                if (!requestingUserCanReadSecrets)
+                {
+                    foreach (var privilege in accessControl.Privileges)
+                    {
+                        var existing = privilege.Id > 0 ? existingPrivileges[privilege.Id] : null;
+                        var hasReadSecrets = (privilege.Allow & AC_ALLOW_READ_SECRETS) != 0;
+                        var hadReadSecretsBefore = existing != null && (existing.Allow & AC_ALLOW_READ_SECRETS) != 0;
+
+                        if (accessControl.Type == AccessControlType.Environment && hasReadSecrets != hadReadSecretsBefore ||
+                            accessControl.Type == AccessControlType.Project && hasReadSecrets && !hadReadSecretsBefore)
+                        {
+                            return StatusCode(StatusCodes.Status403Forbidden,
+                                "You do not have permission to grant or revoke Read Secrets access.");
+                        }
+                    }
+
+                    if (accessControl.Type == AccessControlType.Environment &&
+                        deletedEntries.Any(e => (e.Allow & AC_ALLOW_READ_SECRETS) != 0))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden,
+                            "You do not have permission to revoke Read Secrets access.");
+                    }
+                }
+
+                var currentOwners = existingAccessControls
+                    .Where(p => (p.Allow & AC_ALLOW_OWNER) != 0)
+                    .ToList();
+                var newOwners = accessControl.Privileges
+                    .Where(p => (p.Allow & AC_ALLOW_OWNER) != 0)
+                    .ToList();
+
+                // For environments, ensure at least one owner remains
+                if (accessControl.Type == AccessControlType.Environment && currentOwners.Any() && !newOwners.Any())
+                {
+                    return StatusCode(StatusCodes.Status400BadRequest,
+                        "Cannot remove all owners from an environment. At least one owner must remain.");
+                }
+
+                // Only an existing Owner or Admin may grant or revoke Owner access
+                if (!requestingUserIsOwner)
+                {
+                    var currentOwnerIds = currentOwners.Select(o => o.Id).OrderBy(id => id).ToList();
+                    var newOwnerIds = newOwners.Select(o => o.Id).OrderBy(id => id).ToList();
+                    var hasNewUnpersistedOwner = newOwners.Any(o => o.Id <= 0);
+                    if (hasNewUnpersistedOwner || !currentOwnerIds.SequenceEqual(newOwnerIds))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden,
+                            "Only an Owner or Admin can grant or revoke Owner access.");
+                    }
+                }
+
+                foreach (var deletedEntry in deletedEntries)
+                {
+                    _accessControlPersistentSource.DeleteAccessControl(deletedEntry.Id, accessControl.ObjectId, User);
                 }
 
                 foreach (var accessControlPrivilege in accessControl.Privileges)

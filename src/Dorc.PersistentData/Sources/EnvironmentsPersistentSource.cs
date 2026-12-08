@@ -3,8 +3,10 @@ using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using System;
 using System.Security.Claims;
 using System.Security.Principal;
 using System.Xml;
@@ -16,6 +18,31 @@ namespace Dorc.PersistentData.Sources
 {
     public class EnvironmentsPersistentSource : IEnvironmentsPersistentSource
     {
+        /// <summary>
+        /// Deleting an environment touches every table that references it, and the property value
+        /// cleanup has to scan PropertyValueFilter because its Value column is NVARCHAR(MAX) and so
+        /// cannot be indexed. On a large installation that legitimately takes longer than the 60
+        /// second default configured on <see cref="DeploymentContext"/>, and aborting half way round
+        /// leaves the environment undeleted.
+        /// </summary>
+        private const int DeleteEnvironmentCommandTimeoutSeconds = 120;
+
+        /// <summary>
+        /// Removes the environment scoped property values in a single pass over PropertyValueFilter:
+        /// the ids of the property values to remove are captured by the same statement that deletes
+        /// the filters, rather than scanning once to read them, scanning again to delete the filters
+        /// and then sending the ids back to the server as parameters.
+        /// </summary>
+        private static readonly string DeleteEnvironmentPropertyValuesSql = @"
+DECLARE @DeletedPropertyValues TABLE ([Id] BIGINT NOT NULL);
+
+DELETE FROM [deploy].[PropertyValueFilter]
+OUTPUT deleted.[PropertyValueId] INTO @DeletedPropertyValues ([Id])
+WHERE [Value] COLLATE " + DeploymentContext.CaseInsensitiveCollation + @" = @environmentName;
+
+DELETE FROM [deploy].[PropertyValue]
+WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
+
         private readonly IDeploymentContextFactory contextFactory;
         private readonly ISecurityObjectFilter objectFilter;
         private readonly IRolePrivilegesChecker _rolePrivilegesChecker;
@@ -125,6 +152,23 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
+        public List<string> GetEnvironmentOwnerIds(int envId)
+        {
+            using (var context = contextFactory.GetContext())
+            {
+                var env = EnvironmentUnifier.GetEnvironment(context, envId);
+
+                if (env == null) return [];
+
+                var permissions = _accessControlPersistentSource.GetAccessControls(env.ObjectId);
+                return permissions
+                    .Where(p => p.Allow.HasAccessLevel(AccessLevel.Owner))
+                    .Select(p => p.Pid ?? p.Sid)
+                    .Where(id => !string.IsNullOrEmpty(id))
+                    .ToList()!;
+            }
+        }
+
         public bool IsEnvironmentOwner(string envName, ClaimsPrincipal user)
         {
             using (var context = contextFactory.GetContext())
@@ -133,14 +177,30 @@ namespace Dorc.PersistentData.Sources
                 if (env == null) return false;
 
                 var permissions = _accessControlPersistentSource.GetAccessControls(env.ObjectId);
-                var ownerAccess = permissions.FirstOrDefault(p => p.Allow.HasAccessLevel(AccessLevel.Owner));
+                if (!permissions.Any(p => p.Allow.HasAccessLevel(AccessLevel.Owner)))
+                    return false;
 
+                var userSids = _claimsPrincipalReader.GetSidsForUser(user) ?? [];
                 string userId = _claimsPrincipalReader.GetUserId(user);
                 string userlogin = _claimsPrincipalReader.GetUserLogin(user);
+                // Direct OID from token, unaffected by IsUseAdSidsForAccessControl config
+                string userOid = user.FindFirst("oid")?.Value ?? string.Empty;
 
-                return ownerAccess?.Pid == userId || // 1. oauth user, permission was added via oauth with pid
-                    ownerAccess?.Sid == userId ||    // 2. winauth user, permission  was added via AD with sid (compatibility with WinAuth)
-                    ownerAccess?.Sid == userlogin;   // 3. oauth user, permission was added via AD and sid was set as loginId (migration from old AD users)
+                bool MatchesPrincipal(AccessControlApiModel ac) =>
+                    (!string.IsNullOrEmpty(ac.Pid) && (
+                        ac.Pid == userId ||      // 1. oauth user, permission was added via oauth with pid
+                        ac.Pid == userOid ||     // 2. oauth user, GetUserId returned AD SID due to config, but Pid stores OID
+                        userSids.Contains(ac.Pid))) || // 3. AD/Entra group or principal OID/SID from GetSidsForUser
+                    (!string.IsNullOrEmpty(ac.Sid) && (
+                        ac.Sid == userId ||      // 4. winauth user, permission was added via AD with sid
+                        ac.Sid == userlogin ||   // 5. oauth user, permission was added via AD and sid was set as loginId
+                        userSids.Contains(ac.Sid)));   // 6. AD group SID from GetSidsForUser
+
+                var matchingControls = permissions.Where(MatchesPrincipal).ToList();
+                if (matchingControls.Any(ac => ac.Deny != 0))
+                    return false;
+
+                return matchingControls.Any(ac => ac.Allow.HasAccessLevel(AccessLevel.Owner));
             }
         }
 
@@ -157,9 +217,10 @@ namespace Dorc.PersistentData.Sources
                 var existingAccessControl = getOwnerAccessControl(envDetail);
 
                 string userFullDomainName = _claimsPrincipalReader.GetUserFullDomainName(updatedBy);
-                EnvironmentHistoryPersistentSource.AddHistory(envDetail, string.Empty,
+                EnvironmentHistoryPersistentSource.AddHistoryAction(envDetail, existingAccessControl?.Name,
+                    user.DisplayName, userFullDomainName, "Env Owner Update",
                     "Owner Updated to " + user.DisplayName + " from " + existingAccessControl?.Name,
-                    userFullDomainName, "Env Owner Update", context);
+                    context);
 
                 if (existingAccessControl != null)
                 {
@@ -221,10 +282,10 @@ namespace Dorc.PersistentData.Sources
                     server.Environments.Add(envDetail);
 
                     string username = _claimsPrincipalReader.GetUserName(user);
-                    EnvironmentHistoryPersistentSource.AddHistory(envDetail, string.Empty,
-                        "Server " + server.Name + " attached to environment ",
-                        username, "Attach Server To Env", context);
-
+                    EnvironmentHistoryPersistentSource.AddHistoryAction(envDetail, string.Empty,
+                        string.Empty, username, "Attach Server To Env",
+                        "Server " + server.Name + " attached to environment",
+                        context);
                     context.SaveChanges();
                     return GetEnvironment(envId, user);
                 }
@@ -252,10 +313,10 @@ namespace Dorc.PersistentData.Sources
                     server.Environments.Remove(envDetail);
 
                     string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    EnvironmentHistoryPersistentSource.AddHistory(envDetail, string.Empty,
-                        "Server " + server.Name + " detached from environment ",
-                        username, "Detach Server From Env", context);
-
+                    EnvironmentHistoryPersistentSource.AddHistoryAction(envDetail, string.Empty,
+                        string.Empty, username, "Detach Server From Env",
+                        "Server " + server.Name + " detached from environment",
+                        context);
                     context.SaveChanges();
                     return GetEnvironment(envId, user);
                 }
@@ -279,10 +340,10 @@ namespace Dorc.PersistentData.Sources
 
                 string username = _claimsPrincipalReader.GetUserFullDomainName(user);
                 envDetail.Databases.Add(db);
-                EnvironmentHistoryPersistentSource.AddHistory(envDetail, string.Empty,
-                    "Database " + db.ServerName + ":" + db.Name + " attached to environment ",
-                    username, "Attach Database To Env", context);
-
+                EnvironmentHistoryPersistentSource.AddHistoryAction(envDetail, string.Empty,
+                    string.Empty, username, "Attach Database To Env",
+                    "Database " + db.ServerName + ":" + db.Name + " attached to environment",
+                    context);
                 context.SaveChanges();
                 return GetEnvironment(envId, user);
             }
@@ -303,10 +364,10 @@ namespace Dorc.PersistentData.Sources
 
                 db.Environments.Remove(envToRemove);
                 string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                EnvironmentHistoryPersistentSource.AddHistory(envDetail, string.Empty,
-                    "Database " + db.ServerName + ":" + db.Name + " detached from environment ",
-                    username, "Detach Database From Env", context);
-
+                EnvironmentHistoryPersistentSource.AddHistoryAction(envDetail, string.Empty,
+                    string.Empty, username, "Detach Database From Env",
+                    "Database " + db.ServerName + ":" + db.Name + " detached from environment",
+                    context);
                 context.SaveChanges();
                 return GetEnvironment(envId, user);
             }
@@ -344,29 +405,27 @@ namespace Dorc.PersistentData.Sources
                     into accessControlEnvironments
                 from allAccessControlEnvironments in accessControlEnvironments.DefaultIfEmpty()
                 where project.Name == projectName
-                let isDelegate =
-                    (from env in context.Environments
-                     where env.Name == environment.Name && environment.Users.Select(u => u.LoginId).Contains(username)
-                     select environment.Name).Any()
                 let permissions = (from env in context.Environments
                                    join ac in context.AccessControls on env.ObjectId equals ac.ObjectId
-                                   where env.Name == environment.Name && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid)) &&
-                                 ac.Allow != 0
-                                   select ac.Allow).ToList()
-                let hasPermission = permissions.Any(a => (a & (int)accessLevel) != 0)
-                let isOwner = permissions.Any(a => (a & (int)AccessLevel.Owner) != 0)
+                                   where env.Name == environment.Name && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid))
+                                   select new { ac.Allow, ac.Deny }).ToList()
+                let hasDeny = permissions.Any(a => a.Deny != 0)
+                let hasPermission = !hasDeny && permissions.Any(a =>
+                    accessLevel == AccessLevel.ReadSecrets
+                        ? (a.Allow & (int)AccessLevel.ReadSecrets) != 0
+                        : (a.Allow & (int)(accessLevel | AccessLevel.Owner)) != 0)
+                let isOwner = !hasDeny && permissions.Any(a => (a.Allow & (int)AccessLevel.Owner) != 0)
                 select new EnvironmentData
                 {
                     Environment = environment,
-                    UserEditable = isOwner || hasPermission || isDelegate || isAdmin,
-                    IsDelegate = isDelegate,
+                    UserEditable = isOwner || hasPermission || isAdmin,
                     IsModify = hasPermission,
                     IsOwner = isOwner,
                 });
 
             var environmentData = output.ToList().DistinctBy(e => e.Environment.Id);
 
-            if (isAdmin)
+            if (isAdmin && accessLevel != AccessLevel.ReadSecrets)
                 return environmentData;
 
             return environmentData.Where(e =>
@@ -389,19 +448,23 @@ namespace Dorc.PersistentData.Sources
             if (string.IsNullOrEmpty(environmentName))
                 return null;
 
-            string username = _claimsPrincipalReader.GetUserLogin(user);
             var userSids = _claimsPrincipalReader.GetSidsForUser(user);
 
             using (var context = contextFactory.GetContext())
             {
                 var environment = EnvironmentUnifier.GetEnvironmentWithParentChild(context, environmentName);
+                if (environment == null)
+                    return null;
+
                 var result = MapToEnvironmentApiModel(environment);
 
                 var envPermissions = context.AccessControls
                     .Where(ac => ac.ObjectId == environment.ObjectId && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid)))
                     .ToList();
 
-                var isOwner = envPermissions
+                var hasDeny = envPermissions.Any(ac => ac.Deny != 0);
+
+                var isOwner = !hasDeny && envPermissions
                     .Any(ac => ac.Allow.HasAccessLevel(AccessLevel.Owner));
 
                 result.IsOwner = isOwner;
@@ -412,29 +475,29 @@ namespace Dorc.PersistentData.Sources
                 }
                 else
                 {
-                    var isDelegate = context.Environments
-                        .Where(env => env.Name == environment.Name && env.Users.Select(u => u.LoginId).Contains(username))
-                        .Select(env => env.Name).Any();
-
-                    var isModify = envPermissions
+                    var isModify = !hasDeny && envPermissions
                         .Any(p => (p.Allow & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0);
 
-                    var userEditable = isOwner || isModify || isDelegate;
-                    result.UserEditable = userEditable;
-
+                    result.UserEditable = isOwner || isModify;
                 }
                 return result;
             }
         }
 
-        public EnvironmentApiModel GetEnvironment(int environmentId, ClaimsPrincipal user)
+        public EnvironmentApiModel? GetEnvironment(int environmentId, ClaimsPrincipal user)
         {
             using (var context = contextFactory.GetContext())
             {
                 var environment = EnvironmentUnifier.GetFullEnvironment(context, environmentId);
+                if (environment == null)
+                    return null;
 
-                return MapToEnvironmentApiModel(environment, objectFilter.HasPrivilege(environment, user, AccessLevel.Write),
-                    IsEnvironmentOwner(environment.Name, user));
+                var isOwner = IsEnvironmentOwner(environment.Name, user);
+                var isEditable = _rolePrivilegesChecker.IsAdmin(user) ||
+                                 objectFilter.HasPrivilege(environment, user, AccessLevel.Write | AccessLevel.Owner) ||
+                                 isOwner;
+
+                return MapToEnvironmentApiModel(environment, isEditable, isOwner);
             }
         }
 
@@ -456,19 +519,36 @@ namespace Dorc.PersistentData.Sources
                     .Select(o => new
                     {
                         ComponentName = o.Component.Name,
+                        ComponentId = o.Component.Id,
                         RequestDetailsXml = o.DeploymentRequest.RequestDetails,
                         o.UpdateDate,
                         o.Status,
                         o.DeploymentRequest.Id
-                    });
+                    }).ToList();
+                var requestIds = request.Select(b => b.Id).Distinct().ToList();
+                var latestResultIds = context.DeploymentResults
+                    .Where(r => requestIds.Contains(r.DeploymentRequest.Id))
+                    .GroupBy(r => new { RequestId = r.DeploymentRequest.Id, ComponentId = r.Component.Id })
+                    .Select(g => new { g.Key.RequestId, g.Key.ComponentId, ResultId = g.Max(r => r.Id) })
+                    .ToDictionary(x => (x.RequestId, x.ComponentId), x => (int?)x.ResultId);
+                var evidenceByKey = DeploymentSourceEvidence.ReadMany(context, request.Select(b =>
+                    new DeploymentSourceEvidence.Key(b.Id, b.ComponentId, latestResultIds.GetValueOrDefault((b.Id, b.ComponentId)))));
                 foreach (var build in request)
                     try
                     {
+                        var evidence = evidenceByKey.GetValueOrDefault(new DeploymentSourceEvidence.Key(
+                            build.Id, build.ComponentId, latestResultIds.GetValueOrDefault((build.Id, build.ComponentId))));
                         result.Add(new EnvironmentContentBuildsApiModel
                         {
+                            ComponentId = build.ComponentId,
+                            ProjectId = evidence?.ProjectId,
+                            DefinitionRevision = evidence?.Revision,
+                            SourceRevisionLabel = evidence?.Label,
                             State = build.Status,
                             UpdateDate = build.UpdateDate.DateTime.ToString("o"),
-                            ComponentName = build.ComponentName,
+                            ComponentName = !string.IsNullOrEmpty(evidence?.ComponentName)
+                                ? evidence.ComponentName
+                                : build.ComponentName,
                             RequestBuildNum = xPathToString(build.RequestDetailsXml),
                             RequestId = build.Id
                         });
@@ -487,8 +567,19 @@ namespace Dorc.PersistentData.Sources
             {
                 var environmentComponentStatus = context.EnvironmentComponentStatuses.Include(e => e.Environment)
                     .Include(cs => cs.Component)
-                    .Include(c => c.DeploymentRequest).Where(e => e.Environment.Id == environmentId);
-                return environmentComponentStatus.ToList().Select(MapToEnvironmentComponentStatusModel).ToList();
+                    .Include(c => c.DeploymentRequest)
+                    .Where(e => e.Environment.Id == environmentId)
+                    .ToList();
+                var requestIds = environmentComponentStatus.Select(s => s.DeploymentRequest.Id).Distinct().ToList();
+                var pinnedNames = requestIds.Count == 0
+                    ? new Dictionary<(int RequestId, int ComponentId), string>()
+                    : context.DeploymentRequestDefinitions.AsNoTracking()
+                        .Where(d => requestIds.Contains(d.DeploymentRequestId))
+                        .ToDictionary(d => (d.DeploymentRequestId, d.ComponentId), d => d.ComponentName);
+                return environmentComponentStatus
+                    .Select(s => MapToEnvironmentComponentStatusModel(
+                        s, pinnedNames.GetValueOrDefault((s.DeploymentRequest.Id, s.Component.Id))))
+                    .ToList();
             }
         }
 
@@ -517,11 +608,18 @@ namespace Dorc.PersistentData.Sources
                         ObjectId = Guid.NewGuid()
                     };
 
-                    MapToEnvironment(env, e);
+                    string username = _claimsPrincipalReader.GetUserFullDomainName(user);
+                    string fallbackOwnerId = _claimsPrincipalReader.GetUserId(user);
+                    string fallbackOwnerName = _claimsPrincipalReader.GetUserLogin(user);
+                    if (string.IsNullOrWhiteSpace(fallbackOwnerName))
+                    {
+                        fallbackOwnerName = username;
+                    }
+
+                    MapToEnvironment(env, e, isNewEnvironment: true, fallbackOwnerName, fallbackOwnerId);
 
                     context.Environments.Add(e);
 
-                    string username = _claimsPrincipalReader.GetUserFullDomainName(user);
                     EnvironmentHistoryPersistentSource.AddHistory(e, string.Empty,
                         "Environment created",
                         username, "Create Environment", context);
@@ -535,15 +633,19 @@ namespace Dorc.PersistentData.Sources
 
         public EnvironmentApiModel UpdateEnvironment(EnvironmentApiModel env, IPrincipal user)
         {
+            if (string.IsNullOrWhiteSpace(env.EnvironmentName))
+            {
+                throw new ArgumentException("EnvironmentName not set");
+            }
+
             using (var context = contextFactory.GetContext())
             {
                 var environment = EnvironmentUnifier.GetFullEnvironment(context, env.EnvironmentId);
                 if (env.EnvironmentName != environment.Name)
                 {
                     string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    EnvironmentHistoryPersistentSource.AddHistory(environment, string.Empty,
-                        "Environment Name Updated to " + env.EnvironmentName + " from " + environment.Name,
-                        username, "Env Name Update", context);
+                    EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.Name,
+                        env.EnvironmentName, username, "Env Name Update", "Environment Name Updated to " + env.EnvironmentName + " from " + environment.Name, context);
 
                     // Need to also update the env properties
                     propertyValuesPersistentSource.ReassignPropertyValues(context, environment, env.EnvironmentName);
@@ -551,16 +653,14 @@ namespace Dorc.PersistentData.Sources
                 if (env.EnvironmentSecure != environment.Secure)
                 {
                     string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    EnvironmentHistoryPersistentSource.AddHistory(environment, string.Empty,
-                        "EnvironmentSecure Updated to " + env.EnvironmentSecure + " from " + environment.Secure,
-                        username, "Env Secure Update", context);
+                    EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.Secure.ToString(),
+                        env.EnvironmentSecure.ToString(), username, "Env Secure Update", "Environment IsSecure Updated to " + env.EnvironmentSecure + " from " + environment.Secure, context);
                 }
                 if (env.EnvironmentIsProd != environment.IsProd)
                 {
                     string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    EnvironmentHistoryPersistentSource.AddHistory(environment, string.Empty,
-                        "Environment IsProd Updated to " + env.EnvironmentIsProd + " from " + environment.IsProd,
-                        username, "Env IsProd Update", context);
+                    EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.IsProd.ToString(),
+                        env.EnvironmentIsProd.ToString(), username, "Env IsProd Update", "Environment IsProd Updated to " + env.EnvironmentIsProd + " from " + environment.IsProd, context);
                 }
 
                 MapToEnvironment(env, environment);
@@ -575,23 +675,24 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = contextFactory.GetContext())
             {
+                context.Database.SetCommandTimeout(DeleteEnvironmentCommandTimeoutSeconds);
+
                 // Use the execution strategy to wrap the transaction
                 var strategy = context.Database.CreateExecutionStrategy();
 
                 return strategy.Execute(() =>
                 {
+                    // The execution strategy replays this delegate after a transient failure. The
+                    // previous attempt was rolled back in the database but its entities are still
+                    // tracked, so start from a clean slate to avoid replaying them - a retained
+                    // deletion history entry would otherwise be written once per attempt.
+                    context.ChangeTracker.Clear();
+
                     using (var transaction = context.Database.BeginTransaction())
                     {
                         try
                         {
                             var environment = context.Environments
-                                .Include(e => e.AccessControls)
-                                .Include(e => e.Databases)
-                                .Include(e => e.ComponentStatus)
-                                .Include(e => e.Histories)
-                                .Include(e => e.Projects)
-                                .Include(e => e.Servers)
-                                .Include(e => e.Users)
                                 .SingleOrDefault(e =>
                                     EF.Functions.Collate(e.Name, DeploymentContext.CaseInsensitiveCollation)
                                     == EF.Functions.Collate(env.EnvironmentName, DeploymentContext.CaseInsensitiveCollation));
@@ -599,41 +700,45 @@ namespace Dorc.PersistentData.Sources
                             if (environment == null)
                                 return false;
 
-                            if (!objectFilter.HasPrivilege(environment, principal, AccessLevel.Write))
+                            if (!(principal is ClaimsPrincipal claimsPrincipal && IsEnvironmentOwner(environment.Name, claimsPrincipal)) &&
+                                !objectFilter.HasPrivilege(environment, principal, AccessLevel.Owner) &&
+                                !_rolePrivilegesChecker.IsAdmin(principal))
                                 throw new UnauthorizedAccessException($"User does not have permission to delete environment '{environment.Name}'");
 
                             var username = _claimsPrincipalReader.GetUserFullDomainName(principal);
                             var environmentDetails = $"Environment ID: {environment.Id}, Name: {environment.Name}, Secure: {environment.Secure}, IsProd: {environment.IsProd}";
                             EnvironmentHistoryPersistentSource.AddDeletionHistory(environmentDetails, username, "DELETION", context);
 
-                            var propertyValueIds = context.PropertyValueFilters
-                                .Where(pvf => pvf.Value.Equals(environment.Name))
-                                .Select(pvf => pvf.PropertyValue.Id)
-                                .ToList();
+                            context.Database.ExecuteSqlRaw(DeleteEnvironmentPropertyValuesSql,
+                                new SqlParameter("environmentName", environment.Name));
 
-                            context.PropertyValueFilters
-                                .Where(pvf => pvf.Value.Equals(environment.Name))
+                            context.AccessControls
+                                .Where(ac => ac.ObjectId == environment.ObjectId)
                                 .ExecuteDelete();
 
-                            context.PropertyValues
-                                .Where(pv => propertyValueIds.Contains(pv.Id))
+                            context.Database.ExecuteSqlInterpolated(
+                                $"DELETE FROM [deploy].[EnvironmentDatabase] WHERE [EnvId] = {environment.Id}");
+
+                            context.Database.ExecuteSqlInterpolated(
+                                $"DELETE FROM [deploy].[EnvironmentServer] WHERE [EnvId] = {environment.Id}");
+
+                            context.Database.ExecuteSqlInterpolated(
+                                $"DELETE FROM [deploy].[ProjectEnvironment] WHERE [EnvironmentId] = {environment.Id}");
+
+                            context.EnvironmentComponentStatuses
+                                .Where(ecs => EF.Property<int>(ecs, "EnvironmentId") == environment.Id)
                                 .ExecuteDelete();
 
-                            environment.AccessControls.Clear();
-                            environment.Databases.Clear();
-                            environment.Servers.Clear();
-                            environment.Users.Clear();
-                            environment.Projects.Clear();
+                            context.Database.ExecuteSqlInterpolated(
+                                $"DELETE FROM [deploy].[EnvironmentContainer] WHERE [EnvId] = {environment.Id}");
 
-                            // Environment histories will be preserved automatically by the database foreign key constraint
-                            // The EnvId will be set to NULL when the environment is deleted, preserving audit trail
-                            environment.Histories.Clear();
+                            context.Database.ExecuteSqlInterpolated(
+                                $"DELETE FROM [deploy].[EnvironmentCloudResource] WHERE [EnvId] = {environment.Id}");
 
-                            foreach (var ecs in environment.ComponentStatus.ToList())
-                            {
-                                context.EnvironmentComponentStatuses.Remove(ecs);
-                            }
-                            environment.ComponentStatus.Clear();
+                            context.Database.ExecuteSqlInterpolated(
+                                $"DELETE FROM [deploy].[EnvironmentApiRegistration] WHERE [EnvId] = {environment.Id}");
+
+                            DetachChildEnvironments(environment, username, context);
 
                             context.Environments.Remove(environment);
 
@@ -641,7 +746,7 @@ namespace Dorc.PersistentData.Sources
 
                             transaction.Commit();
 
-                            logger.LogInformation($"Environment '{environment.Name}' deleted successfully by {_claimsPrincipalReader.GetUserLogin(principal)}");
+                            logger.LogInformation("Environment '{EnvironmentName}' (Id: {EnvironmentId}) deleted successfully", environment.Name, environment.Id);
 
                             return true;
                         }
@@ -657,6 +762,40 @@ namespace Dorc.PersistentData.Sources
                     }
                 });
             }
+        }
+
+        /// <summary>
+        /// Releases the environments grouped under the one being deleted. They are children of it,
+        /// not owned by it, so they survive the delete as environments in their own right - and
+        /// until they are released the Environment.ParentId self reference refuses the delete
+        /// outright, so a parent environment could not be deleted at all.
+        /// </summary>
+        private void DetachChildEnvironments(Environment environment, string username, IDeploymentContext context)
+        {
+            var childEnvironmentIds = context.Environments
+                .Where(e => e.ParentId == environment.Id)
+                .Select(e => e.Id)
+                .ToList();
+
+            if (!childEnvironmentIds.Any())
+                return;
+
+            foreach (var childEnvironmentId in childEnvironmentIds)
+            {
+                EnvironmentHistoryPersistentSource.AddHistoryAction(childEnvironmentId, environment.Name, string.Empty,
+                    username, "Detach Child Environment",
+                    $"Child environment detached because its parent environment {environment.Name} was deleted.",
+                    context);
+            }
+
+            DateTime? detachedAt = DateTime.Now;
+            context.Environments
+                .Where(e => childEnvironmentIds.Contains(e.Id))
+                .ExecuteUpdate(setters => setters
+                    .SetProperty(e => e.ParentId, (int?)null)
+                    .SetProperty(e => e.LastUpdate, detachedAt));
+
+            logger.LogInformation($"Detached {childEnvironmentIds.Count} child environment(s) from '{environment.Name}' before deleting it");
         }
 
         public bool EnvironmentIsProd(string envName)
@@ -713,21 +852,17 @@ namespace Dorc.PersistentData.Sources
                           join ac in context.AccessControls on environment.ObjectId equals ac.ObjectId into
                               accessControlEnvironments
                           from allAccessControlEnvironments in accessControlEnvironments.DefaultIfEmpty()
-                          let isDelegate =
-                              (from env in context.Environments
-                               where env.Name == environment.Name && env.Users.Select(u => u.LoginId).Contains(username)
-                               select env.Name).Any()
                           let permissions = (from env in context.Environments
                                              join ac in context.AccessControls on env.ObjectId equals ac.ObjectId
                                              where env.Name == environment.Name && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid))
-                                             select ac.Allow).ToList()
-                          let isModify = permissions.Any(p => (p & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0)
-                          let isOwner = permissions.Any(a => (a & (int)AccessLevel.Owner) != 0)
+                                             select new { ac.Allow, ac.Deny }).ToList()
+                          let hasDeny = permissions.Any(p => p.Deny != 0)
+                          let isModify = !hasDeny && permissions.Any(p => (p.Allow & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0)
+                          let isOwner = !hasDeny && permissions.Any(a => (a.Allow & (int)AccessLevel.Owner) != 0)
                           select new EnvironmentData
                           {
                               Environment = environment,
-                              UserEditable = isOwner || isModify || isDelegate,
-                              IsDelegate = isDelegate,
+                              UserEditable = isOwner || isModify,
                               IsModify = isModify,
                               IsOwner = isOwner
                           });
@@ -745,11 +880,11 @@ namespace Dorc.PersistentData.Sources
         }
 
         private static EnvironmentComponentStatusModel MapToEnvironmentComponentStatusModel(
-            EnvironmentComponentStatus s)
+            EnvironmentComponentStatus s, string? pinnedComponentName = null)
         {
             return new EnvironmentComponentStatusModel
             {
-                Component = s.Component.Name,
+                Component = !string.IsNullOrEmpty(pinnedComponentName) ? pinnedComponentName : s.Component.Name,
                 Status = s.Status,
                 UpdateDate = s.UpdateDate,
                 BuildNumber = s.DeploymentRequest.BuildNumber,
@@ -764,38 +899,55 @@ namespace Dorc.PersistentData.Sources
         /// </summary>
         /// <param name="env">model to set values from</param>
         /// <param name="e">model to set values to. DTO for DB</param>
-        private static void MapToEnvironment(EnvironmentApiModel env, Environment e)
+        private static void MapToEnvironment(
+            EnvironmentApiModel env,
+            Environment e,
+            bool isNewEnvironment = false,
+            string? fallbackOwnerName = null,
+            string? fallbackOwnerId = null)
         {
             e.Name = env.EnvironmentName;
             e.Secure = env.EnvironmentSecure;
             e.IsProd = env.EnvironmentIsProd;
 
-            e.Name = env.EnvironmentName;
-            e.Description = env.Details.Description;
-            e.FileShare = env.Details.FileShare;
-            e.LastUpdate = !string.IsNullOrEmpty(env.Details.LastUpdated)
-                ? DateTime.Parse(env.Details.LastUpdated)
-                : DateTime.Now;
-            e.ThinClientServer = env.Details.ThinClient;
-            e.RestoredFromBackup = env.Details.RestoredFromSourceDb;
-            e.EnvNote = env.Details.Notes;
-            e.ParentId = env.ParentId;
+            if (env.Details != null)
+            {
+                e.Description = env.Details.Description;
+                e.FileShare = env.Details.FileShare;
+                e.LastUpdate = !string.IsNullOrEmpty(env.Details.LastUpdated)
+                    ? DateTime.Parse(env.Details.LastUpdated)
+                    : DateTime.Now;
+                e.ThinClientServer = env.Details.ThinClient;
+                e.RestoredFromBackup = env.Details.RestoredFromSourceDb;
+                e.EnvNote = env.Details.Notes;
+            }
+            else
+            {
+                e.LastUpdate = DateTime.Now;
+            }
 
             var ownerAccess = e.AccessControls.FirstOrDefault(ac => ac.Allow.HasAccessLevel(AccessLevel.Owner));
 
             // for new environment we have to add owner access control, for old env ownership is not changing via update method
-            if (ownerAccess == null)
+            if (isNewEnvironment && ownerAccess == null)
             {
+                var ownerId = !string.IsNullOrWhiteSpace(env.Details?.EnvironmentOwnerId)
+                    ? env.Details.EnvironmentOwnerId
+                    : fallbackOwnerId;
+                var ownerName = !string.IsNullOrWhiteSpace(env.Details?.EnvironmentOwner)
+                    ? env.Details.EnvironmentOwner
+                    : fallbackOwnerName;
+
                 // TODO: remove this together with supporting AD and Sids
-                bool isSid = !string.IsNullOrEmpty(env.Details.EnvironmentOwnerId) &&
-                env.Details.EnvironmentOwnerId.StartsWith("S-1-5-");
+                bool isSid = !string.IsNullOrEmpty(ownerId) &&
+                    ownerId.StartsWith("S-1-5-");
 
                 e.AccessControls.Add(new AccessControl
                 {
                     ObjectId = e.ObjectId,
-                    Name = env.Details.EnvironmentOwner,
-                    Pid = isSid ? null : env.Details.EnvironmentOwnerId,
-                    Sid = isSid ? env.Details.EnvironmentOwnerId : null,
+                    Name = ownerName,
+                    Pid = isSid ? null : ownerId,
+                    Sid = isSid ? ownerId : null,
                     Allow = (int)AccessLevel.Owner
                 });
             }
@@ -917,15 +1069,16 @@ namespace Dorc.PersistentData.Sources
                     .ThenInclude(p => p.Environments)
                     .Where(e => e.Id == id)
                     .SelectMany(e => e.Projects.SelectMany(p => p.Environments)) // Get all environments from all related projects
-                    .Where(e => e.Id != id && e.ParentId == null); // Exclude the parent and all children
+                    .Where(e => e.Id != id && e.ParentId == null && !e.ChildEnvironments.Any()); // Exclude the parent, children, and environments that already have children
 
                 var filteredByAccessLevelEnvs = allRelatedEnvs
-                    .Join(context.AccessControls, // Join with AccessControls to filter by user access
-                          environment => environment.ObjectId,
-                          ac => ac.ObjectId,
-                          (environment, ac) => new { environment, ac })
-                    .Where(joined => (EF.Constant(userSids).Contains(joined.ac.Sid) || joined.ac.Pid != null && EF.Constant(userSids).Contains(joined.ac.Pid)) && (joined.ac.Allow & (int)accessLevelRequired) != 0)
-                    .Select(joined => joined.environment);
+                    .Where(environment =>
+                        !environment.AccessControls.Any(ac =>
+                            (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid)) &&
+                            ac.Deny != 0) &&
+                        environment.AccessControls.Any(ac =>
+                            (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid)) &&
+                            (ac.Allow & (int)accessLevelRequired) != 0));
 
                 var mappedEnvironments = _rolePrivilegesChecker.IsAdmin(user) ? allRelatedEnvs.ToList() : filteredByAccessLevelEnvs.ToList();
 
@@ -972,10 +1125,15 @@ namespace Dorc.PersistentData.Sources
                         throw new ArgumentException($"Not allowed to have more than 1 level of environment hierarchy. Environment {parentEnv.Name} is already a child ");
                     }
 
+                    if (childEnv.ChildEnvironments?.Any() == true || context.Environments.Any(e => e.ParentId == childEnvId))
+                    {
+                        throw new ArgumentException($"Not allowed to have more than 1 level of environment hierarchy. Environment {childEnv.Name} cannot have both parent and children.");
+                    }
+
                     childEnv.ParentId = parentEnvId;
-                    EnvironmentHistoryPersistentSource.AddHistory(childEnv, string.Empty,
-                        "Attached as a child to parent environment " + parentEnv.Name,
-                        username, "Attach Child Environment", context);
+                    EnvironmentHistoryPersistentSource.AddHistoryAction(childEnv, string.Empty,
+                        string.Empty, username, "Attach Child Environment", "Attached as a child to parent environment " + parentEnv.Name, context);
+
                 }
                 else
                 {
@@ -986,9 +1144,8 @@ namespace Dorc.PersistentData.Sources
                     }
 
                     childEnv.ParentId = null;
-                    EnvironmentHistoryPersistentSource.AddHistory(childEnv, string.Empty,
-                        "Child environment detached from its parent.",
-                        username, "Detach Child Environment", context);
+                    EnvironmentHistoryPersistentSource.AddHistoryAction(childEnv, string.Empty,
+                         string.Empty, username, "Detach Child Environment", "Child environment detached from its parent.", context);
                 }
 
                 context.SaveChanges();
@@ -1016,11 +1173,25 @@ namespace Dorc.PersistentData.Sources
                             .Include(e => e.Servers)
                             .Include(e => e.Databases)
                             .Include(e => e.Projects)
+                            .Include(e => e.Containers)
+                            .Include(e => e.CloudResources)
+                            .Include(e => e.ApiRegistrations)
                             .SingleOrDefault(e => e.Id == request.SourceEnvironmentId);
 
                         if (sourceEnv == null)
                         {
                             throw new ArgumentException($"Source environment with ID {request.SourceEnvironmentId} not found.");
+                        }
+
+                        var copiesInfrastructureMappings = request.CopyServerMappings ||
+                                                           request.CopyDatabaseMappings ||
+                                                           request.CopyContainerMappings ||
+                                                           request.CopyCloudResourceMappings ||
+                                                           request.CopyApiRegistrationMappings;
+                        if (sourceEnv.IsProd && copiesInfrastructureMappings && !_rolePrivilegesChecker.IsAdmin(user))
+                        {
+                            throw new UnauthorizedAccessException(
+                                "Only Admins can copy infrastructure mappings (servers, databases, containers, cloud resources, or API registrations) from a Production environment.");
                         }
 
                         // Check if target environment already exists
@@ -1123,17 +1294,31 @@ namespace Dorc.PersistentData.Sources
                             }
                         }
 
+                        if (request.CopyContainerMappings)
+                            foreach (var container in sourceEnv.Containers)
+                                newEnv.Containers.Add(container);
+
+                        if (request.CopyCloudResourceMappings)
+                            foreach (var resource in sourceEnv.CloudResources)
+                                newEnv.CloudResources.Add(resource);
+
+                        if (request.CopyApiRegistrationMappings)
+                            foreach (var registration in sourceEnv.ApiRegistrations)
+                                newEnv.ApiRegistrations.Add(registration);
+
                         // Add history record
-                        EnvironmentHistoryPersistentSource.AddHistory(newEnv, string.Empty,
+                        EnvironmentHistoryPersistentSource.AddHistoryAction(newEnv, string.Empty,
+                            string.Empty, username, "Clone Environment",
                             $"Environment cloned from {sourceEnv.Name} (ID: {sourceEnv.Id})",
-                            username, "Clone Environment", context);
+                            context);
 
                         context.SaveChanges();
 
                         // Copy property values if requested
                         if (request.CopyPropertyValues)
                         {
-                            CopyPropertyValues(context, sourceEnv.Name, request.NewEnvironmentName, username);
+                            var canReadSourceSecrets = objectFilter.HasPrivilege(sourceEnv, user, AccessLevel.ReadSecrets);
+                            CopyPropertyValues(context, sourceEnv.Name, request.NewEnvironmentName, username, canReadSourceSecrets);
                         }
 
                         context.SaveChanges();
@@ -1163,7 +1348,7 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
-        private void CopyPropertyValues(IDeploymentContext context, string sourceEnvName, string destEnvName, string username)
+        private void CopyPropertyValues(IDeploymentContext context, string sourceEnvName, string destEnvName, string username, bool canReadSourceSecrets)
         {
             // Get the environment property filter (ID = 1 is typically "environment")
             var envPropertyFilter = context.PropertyFilters.Find(1);
@@ -1185,6 +1370,11 @@ namespace Dorc.PersistentData.Sources
             foreach (var sourcePvf in sourcePropertyValues)
             {
                 if (sourcePvf.PropertyValue?.Property == null)
+                {
+                    continue;
+                }
+
+                if (sourcePvf.PropertyValue.Property.Secure && !canReadSourceSecrets)
                 {
                     continue;
                 }

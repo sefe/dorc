@@ -6,10 +6,11 @@ namespace Dorc.PersistentData.Model
     public class RefDataAudit
     {
         public int RefDataAuditId { get; set; }
+        public Guid? ChangeId { get; set; }
 
-        public int ProjectId { get; set; }
+        public int? ProjectId { get; set; }
 
-        public virtual Project Project { get; set; } = null!;
+        public virtual Project? Project { get; set; }
 
         public int RefDataAuditActionId { get; set; }
 

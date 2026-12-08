@@ -51,9 +51,27 @@ namespace Dorc.Monitor
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            if (deploymentResult.Status != DeploymentResultStatus.Pending.ToString() &&
+                !(component.ComponentType == ComponentType.Terraform &&
+                  deploymentResult.Status == DeploymentResultStatus.Confirmed.ToString()))
+                throw new InvalidOperationException(
+                    $"Component '{component.ComponentName}' cannot be dispatched in status '{deploymentResult.Status}'.");
+
+            var terraformOperation = deploymentResult.Status == DeploymentResultStatus.Confirmed.ToString()
+                ? TerraformRunnerOperations.ApplyPlan : TerraformRunnerOperations.CreatePlan;
+            if (component.ComponentType == ComponentType.Terraform &&
+                !requestsPersistentSource.UpdateResultStatus(
+                    deploymentResult,
+                    DeploymentResultStatus.Running,
+                    terraformOperation == TerraformRunnerOperations.ApplyPlan
+                        ? DeploymentResultStatus.Confirmed : DeploymentResultStatus.Pending))
+                throw new InvalidOperationException(
+                    $"Terraform component '{component.ComponentName}' changed status before dispatch.");
+
             _logger.LogInformation($"Deploying component with the name '{component.ComponentName}' and id '{component.ComponentId}' of type '{component.ComponentType}' (Enum Value: {(int)component.ComponentType}).");
 
             var deploymentResultStatus = DeploymentResultStatus.StatusNotSet;
+            var preserveRunningStatusOnInterruption = false;
             StringBuilder componentResultLogBuilder = new StringBuilder();
 
             try
@@ -67,20 +85,13 @@ namespace Dorc.Monitor
                     case ComponentType.Terraform:
                         _logger.LogInformation($"Processing Terraform component '{component.ComponentName}' - routing to TerraformDispatcher.");
 
-                        TerraformRunnerOperations terreformOperation = TerraformRunnerOperations.None;
-                        if (deploymentResult.Status.Equals(DeploymentResultStatus.Pending.Value))
-                            terreformOperation = TerraformRunnerOperations.CreatePlan;
-                        else if (deploymentResult.Status.Equals(DeploymentResultStatus.Confirmed.Value))
-                            terreformOperation = TerraformRunnerOperations.ApplyPlan;
-
-                        requestsPersistentSource.UpdateResultStatus(
-                            deploymentResult!,
-                            DeploymentResultStatus.Running);
+                        var terreformOperation = terraformOperation;
 
                         eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                         {
                             Status = DeploymentResultStatus.Running.ToString()
-                        });
+                        }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
+                            "fire-and-forget publish failed for result"), TaskContinuationOptions.OnlyOnFaulted);
 
                         isSuccessful = terraformDispatcher.Dispatch(
                             component,
@@ -118,10 +129,12 @@ namespace Dorc.Monitor
                         eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                         {
                             Status = DeploymentResultStatus.Running.ToString()
-                        });
+                        }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
+                            "fire-and-forget publish failed for result"), TaskContinuationOptions.OnlyOnFaulted);
 
                         // Handle PowerShell components
-                        var script = GetScripts(component.ComponentId);
+                        var script = requestsPersistentSource.GetSubmittedScript(requestId,
+                            component.ComponentId ?? throw new InvalidOperationException("Component ID is missing."));
 
                         if (isProductionEnvironment && script.NonProdOnly)
                         {
@@ -141,7 +154,8 @@ namespace Dorc.Monitor
                             eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                             {
                                 Status = deploymentResultStatus.ToString()
-                            });
+                            }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
+                                "fire-and-forget publish failed for result"), TaskContinuationOptions.OnlyOnFaulted);
 
                             componentsPersistentSource.SaveEnvComponentStatus(
                                 environmentId,
@@ -181,8 +195,19 @@ namespace Dorc.Monitor
 
             catch (OperationCanceledException)
             {
-                deploymentResultStatus = DeploymentResultStatus.Cancelled;
-                _logger.LogInformation($"Processing of the component '{component.ComponentName}' is cancelled.");
+                if (IsUserRequestedCancellation(requestId))
+                {
+                    deploymentResultStatus = DeploymentResultStatus.Cancelled;
+                    _logger.LogInformation($"Processing of the component '{component.ComponentName}' is cancelled.");
+                }
+                else
+                {
+                    preserveRunningStatusOnInterruption = true;
+                    _logger.LogWarning(
+                        "Processing of the component '{ComponentName}' was interrupted while request {RequestId} is still Running (monitor shutdown or lock loss); keeping component status Running for recovery.",
+                        component.ComponentName,
+                        requestId);
+                }
                 throw;
             }
             catch (Exception)
@@ -193,35 +218,62 @@ namespace Dorc.Monitor
             }
             finally
             {
-                deploymentResult.Log = componentResultLogBuilder.ToString();
-                requestsPersistentSource.UpdateResultStatus(
-                    deploymentResult,
-                    deploymentResultStatus);
-
-                componentsPersistentSource.SaveEnvComponentStatus(
-                    environmentId,
-                    component,
-                    deploymentResultStatus.ToString(),
-                    requestId);
-
-                eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                if (preserveRunningStatusOnInterruption)
                 {
-                    Status = deploymentResultStatus.ToString()
-                });
+                    if (componentResultLogBuilder.Length > 0)
+                    {
+                        deploymentResult.Log = componentResultLogBuilder.ToString();
+                        requestsPersistentSource.UpdateResultLog(deploymentResult, deploymentResult.Log);
+                    }
+                }
+                else
+                {
+                    deploymentResult.Log = componentResultLogBuilder.ToString();
+                    if (componentResultLogBuilder.Length > 0)
+                    {
+                        requestsPersistentSource.UpdateResultLog(deploymentResult, deploymentResult.Log);
+                    }
+                    requestsPersistentSource.UpdateResultStatus(
+                        deploymentResult,
+                        deploymentResultStatus);
+
+                    componentsPersistentSource.SaveEnvComponentStatus(
+                        environmentId,
+                        component,
+                        deploymentResultStatus.ToString(),
+                        requestId);
+
+                    eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                    {
+                        Status = deploymentResultStatus.ToString()
+                    }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
+                        "fire-and-forget publish failed for result"), TaskContinuationOptions.OnlyOnFaulted);
+                }
             }
 
             return deploymentResultStatus != DeploymentResultStatus.Failed;
         }
 
-        private ScriptApiModel GetScripts(
-            int? enabledComponentId)
+        private bool IsUserRequestedCancellation(int requestId)
         {
-            if (!enabledComponentId.HasValue)
+            try
             {
-                throw new InvalidOperationException("Component ID is not specified.");
-            }
+                var currentStatus = requestsPersistentSource.GetRequest(requestId)?.Status
+                    ?? requestsPersistentSource.GetRequestStatus(requestId)?.Status;
 
-            return componentsPersistentSource.GetScripts(enabledComponentId.Value);
+                // Default to true only when no request status is wired (e.g. unit tests) or when explicitly Cancelling/Cancelled/Abandoned
+                if (string.IsNullOrEmpty(currentStatus))
+                {
+                    return true;
+                }
+
+                return !string.Equals(currentStatus, DeploymentRequestStatus.Running.ToString(), StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                _logger.LogWarning(ex, "Failed to check request {RequestId} status during component cancellation.", requestId);
+                return false;
+            }
         }
     }
 }

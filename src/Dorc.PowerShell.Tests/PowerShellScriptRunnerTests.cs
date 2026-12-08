@@ -1,4 +1,6 @@
 using System.Management.Automation;
+using System.Text.Json;
+using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.PowerShell;
 using Dorc.Runner.Logger;
@@ -12,6 +14,35 @@ namespace Dorc.PowerShell.Tests;
 [TestClass]
 public class PowerShellScriptRunnerTests
 {
+    private static ScriptGroup PrepareEvidenceContract(string evidenceDirectory, string scriptFile)
+    {
+        const int requestId = 10;
+        const int resultId = 20;
+        const string revision = "test-revision";
+
+        Directory.CreateDirectory(evidenceDirectory);
+        File.WriteAllText(
+            Path.Combine(evidenceDirectory, "0.json"),
+            JsonSerializer.Serialize(new PowerShellEvidence
+            {
+                RequestId = requestId,
+                ResultId = resultId,
+                ScriptOrdinal = 0,
+                DefinitionRevision = revision,
+                Phase = "Allocated",
+                SourcePath = scriptFile
+            }));
+
+        return new ScriptGroup
+        {
+            DefinitionRequestId = requestId,
+            DeployResultId = resultId,
+            DefinitionRevision = revision,
+            PowerShellEvidenceDirectory = evidenceDirectory,
+            PowerShellVersionNumber = "7"
+        };
+    }
+
     [TestMethod]
     public void Run_ScriptWithWriteProgress_LogsStatusDescriptionWithoutThrowing()
     {
@@ -20,11 +51,13 @@ public class PowerShellScriptRunnerTests
         var mockFileLogger = Substitute.For<ILogger>();
         mockLogger.FileLogger.Returns(mockFileLogger);
 
-        var runner = new PowerShellScriptRunner(mockLogger);
-
-        var scriptFile = Path.Combine(Path.GetTempPath(), $"test_progress_{Guid.NewGuid():N}.ps1");
+        var workDir = Path.Combine(Path.GetTempPath(), $"ps_runner_test_{Guid.NewGuid():N}");
+        var scriptFile = Path.Combine(workDir, "test_progress.ps1");
         try
         {
+            var contract = PrepareEvidenceContract(Path.Combine(workDir, "evidence"), scriptFile);
+            var runner = new PowerShellScriptRunner(mockLogger, contract);
+
             // Script that emits progress records — this caused InvalidCastException before the fix
             File.WriteAllText(scriptFile, @"
 Write-Progress -Activity 'Testing' -Status 'Step 1' -PercentComplete 50
@@ -47,8 +80,8 @@ Write-Output 'Done'
         }
         finally
         {
-            if (File.Exists(scriptFile))
-                File.Delete(scriptFile);
+            if (Directory.Exists(workDir))
+                Directory.Delete(workDir, true);
         }
     }
 
@@ -60,11 +93,13 @@ Write-Output 'Done'
         var mockFileLogger = Substitute.For<ILogger>();
         mockLogger.FileLogger.Returns(mockFileLogger);
 
-        var runner = new PowerShellScriptRunner(mockLogger);
-
-        var scriptFile = Path.Combine(Path.GetTempPath(), $"test_allstreams_{Guid.NewGuid():N}.ps1");
+        var workDir = Path.Combine(Path.GetTempPath(), $"ps_runner_test_{Guid.NewGuid():N}");
+        var scriptFile = Path.Combine(workDir, "test_allstreams.ps1");
         try
         {
+            var contract = PrepareEvidenceContract(Path.Combine(workDir, "evidence"), scriptFile);
+            var runner = new PowerShellScriptRunner(mockLogger, contract);
+
             File.WriteAllText(scriptFile, @"
 Write-Progress -Activity 'ProgressTest' -Status 'InProgress' -PercentComplete 25
 Write-Information 'InfoMessage' -InformationAction Continue
@@ -88,11 +123,12 @@ Write-Output 'OutputMessage'
             mockLogger.Received().Warning("[PS] WarningMessage");
             mockLogger.Received().Debug("[PS] VerboseMessage");
             mockLogger.Received().Debug("[PS] DebugMessage");
+            mockLogger.DidNotReceive().Error(Arg.Any<string>());
         }
         finally
         {
-            if (File.Exists(scriptFile))
-                File.Delete(scriptFile);
+            if (Directory.Exists(workDir))
+                Directory.Delete(workDir, true);
         }
     }
 

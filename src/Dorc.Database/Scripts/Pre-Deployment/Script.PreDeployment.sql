@@ -1,11 +1,15 @@
-﻿/*
- Pre-Deployment Script Template							
+/*
+ Pre-Deployment Script Template
 --------------------------------------------------------------------------------------
- This file contains SQL statements that will be executed before the build script.	
- Use SQLCMD syntax to include a file in the pre-deployment script.			
- Example:      :r .\myfile.sql								
- Use SQLCMD syntax to reference a variable in the pre-deployment script.		
- Example:      :setvar TableName MyTable							
-               SELECT * FROM [$(TableName)]					
+ This file contains SQL statements that will be executed before the build script.
+ Use SQLCMD syntax to include a file in the pre-deployment script.
+ Example:      :r .\myfile.sql
+ Use SQLCMD syntax to reference a variable in the pre-deployment script.
+ Example:      :setvar TableName MyTable
+               SELECT * FROM [$(TableName)]
 --------------------------------------------------------------------------------------
 */
+:r ./GuardTagLengthsBeforeMigration.sql
+:r ./StashDatabaseIdentityValue.sql
+:r ./StageServicesForMigration.sql
+:r ./AddCancelledFieldsToArchiveDeploymentRequests.sql

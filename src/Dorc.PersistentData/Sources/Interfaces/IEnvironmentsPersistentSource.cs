@@ -12,6 +12,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         EnvironmentApiModel GetEnvironment(string environmentName, IPrincipal user);
         bool EnvironmentExists(string rowEnvironment);
         string GetEnvironmentOwnerId(int envId);
+        List<string> GetEnvironmentOwnerIds(int envId);
         bool SetEnvironmentOwner(IPrincipal updatedBy, int envId, UserElementApiModel user);
         EnvironmentApiModel AttachServerToEnv(int envId, int serverId, ClaimsPrincipal user);
         EnvironmentApiModel DetachServerFromEnv(int envId, int serverId, ClaimsPrincipal user);
@@ -20,7 +21,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         Environment GetSecurityObject(string environmentName);
         EnvironmentApiModel CreateEnvironment(EnvironmentApiModel env, ClaimsPrincipal principal);
         IEnumerable<EnvironmentApiModel> GetEnvironments(IPrincipal user);
-        EnvironmentApiModel GetEnvironment(int environmentId, ClaimsPrincipal user);
+        EnvironmentApiModel? GetEnvironment(int environmentId, ClaimsPrincipal user);
         IEnumerable<EnvironmentComponentStatusModel> GetEnvironmentComponentStatuses(int environmentId);
         IEnumerable<EnvironmentContentBuildsApiModel> GetEnvironmentComponentStatuses(string environmentName,
             DateTime cutoffDate);

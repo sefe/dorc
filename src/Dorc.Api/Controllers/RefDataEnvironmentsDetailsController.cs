@@ -1,6 +1,9 @@
-﻿using Dorc.Api.Interfaces;
+﻿using System.Text.Json;
+using Dorc.Api.Interfaces;
 using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
+using Dorc.PersistentData;
+using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -18,19 +21,31 @@ namespace Dorc.Api.Controllers
         private readonly IDatabasesPersistentSource databasesPersistentSource;
         private readonly IEnvironmentsPersistentSource environmentsPersistentSource;
         private readonly ISecurityPrivilegesChecker securityService;
+        private readonly IServersAuditPersistentSource _serversAuditPersistentSource;
+        private readonly IDatabasesAuditPersistentSource _databasesAuditPersistentSource;
+        private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly IRolePrivilegesChecker _rolePrivilegesChecker;
 
         public RefDataEnvironmentsDetailsController(
             IApiServices apiServices,
             IServersPersistentSource serversPersistentSource,
             IDatabasesPersistentSource databasesPersistentSource,
             IEnvironmentsPersistentSource environmentsPersistentSource,
-            ISecurityPrivilegesChecker securityService)
+            ISecurityPrivilegesChecker securityService,
+            IServersAuditPersistentSource serversAuditPersistentSource,
+            IDatabasesAuditPersistentSource databasesAuditPersistentSource,
+            IClaimsPrincipalReader claimsPrincipalReader,
+            IRolePrivilegesChecker rolePrivilegesChecker)
         {
             this.securityService = securityService;
             this.environmentsPersistentSource = environmentsPersistentSource;
             this.databasesPersistentSource = databasesPersistentSource;
             this.serversPersistentSource = serversPersistentSource;
             this.apiServices = apiServices;
+            _serversAuditPersistentSource = serversAuditPersistentSource;
+            _databasesAuditPersistentSource = databasesAuditPersistentSource;
+            _claimsPrincipalReader = claimsPrincipalReader;
+            _rolePrivilegesChecker = rolePrivilegesChecker;
         }
 
         /// <summary>
@@ -127,14 +142,20 @@ namespace Dorc.Api.Controllers
             [FromQuery] string component)
         {
             var environment = environmentsPersistentSource.GetEnvironment(envId, User);
-            if (environment == null || !securityService.CanModifyEnvironment(User, environment.EnvironmentName))
+            if (environment == null || !securityService.IsEnvironmentOwnerOrAdmin(User, environment.EnvironmentName))
                 return new ApiBoolResult
-                { Result = false, Message = "User doesn't have \"Modify\" permission for this action!" };
+                { Result = false, Message = "Only an Environment Owner or Admin can attach or detach servers and databases!" };
 
             try
             {
                 var env = apiServices.ChangeEnvComponent<EnvironmentApiModel>(envId, componentId, action, component, User);
-                return env.EnvironmentId > 0 ? new ApiBoolResult { Result = true } : new ApiBoolResult { Result = false };
+                if (env.EnvironmentId > 0)
+                {
+                    WriteComponentAudit(envId, componentId, action, component, environment.EnvironmentName);
+                    return new ApiBoolResult { Result = true };
+                }
+
+                return new ApiBoolResult { Result = false };
             }
             catch (Exception ex)
             {
@@ -165,10 +186,63 @@ namespace Dorc.Api.Controllers
             if (childEnvironment == null)
                 return new ApiBoolResult { Result = false, Message = "Environment not found." };
 
-            if (!securityService.CanModifyEnvironment(User, childEnvironment.EnvironmentName))
+            if (!securityService.IsEnvironmentOwnerOrAdmin(User, childEnvironment.EnvironmentName))
             {
                 return new ApiBoolResult
-                { Result = false, Message = "User doesn't have \"Modify\" permission for this action!" };
+                { Result = false, Message = $"Only an Owner of '{childEnvironment.EnvironmentName}' or an Admin can change its parent environment!" };
+            }
+
+            if (childEnvironment.EnvironmentIsProd && !_rolePrivilegesChecker.IsAdmin(User))
+            {
+                return new ApiBoolResult
+                { Result = false, Message = "Only Admins can attach or detach Production environments in a hierarchy!" };
+            }
+
+            if (childEnvironment.ParentId.HasValue && childEnvironment.ParentId != parentEnvId)
+            {
+                var existingParent = environmentsPersistentSource.GetEnvironment(childEnvironment.ParentId.Value, User);
+                if (existingParent != null)
+                {
+                    if (!securityService.IsEnvironmentOwnerOrAdmin(User, existingParent.EnvironmentName))
+                    {
+                        return new ApiBoolResult
+                        { Result = false, Message = $"Only an Owner of parent environment '{existingParent.EnvironmentName}' or an Admin can detach a child environment from it!" };
+                    }
+
+                    if (existingParent.EnvironmentIsProd && !_rolePrivilegesChecker.IsAdmin(User))
+                    {
+                        return new ApiBoolResult
+                        { Result = false, Message = "Only Admins can attach or detach Production environments in a hierarchy!" };
+                    }
+                }
+            }
+
+            if (parentEnvId.HasValue)
+            {
+                var parentEnvironment = environmentsPersistentSource.GetEnvironment(parentEnvId.Value, User);
+                if (parentEnvironment == null)
+                {
+                    return new ApiBoolResult { Result = false, Message = "Parent environment not found." };
+                }
+
+                if (!securityService.IsEnvironmentOwnerOrAdmin(User, parentEnvironment.EnvironmentName))
+                {
+                    return new ApiBoolResult
+                    { Result = false, Message = $"Only an Owner of parent environment '{parentEnvironment.EnvironmentName}' or an Admin can attach a child environment to it!" };
+                }
+
+                if (parentEnvironment.EnvironmentIsProd && !_rolePrivilegesChecker.IsAdmin(User))
+                {
+                    return new ApiBoolResult
+                    { Result = false, Message = "Only Admins can attach or detach Production environments in a hierarchy!" };
+                }
+
+                if ((parentEnvironment.EnvironmentIsProd || parentEnvironment.EnvironmentSecure) &&
+                    !securityService.CanReadSecrets(User, parentEnvironment.EnvironmentName))
+                {
+                    return new ApiBoolResult
+                    { Result = false, Message = $"Attaching a child environment to parent '{parentEnvironment.EnvironmentName}' requires Read Secrets permission on the parent environment!" };
+                }
             }
 
             try
@@ -180,6 +254,31 @@ namespace Dorc.Api.Controllers
             catch (Exception ex)
             {
                 return new ApiBoolResult { Result = false, Message = ex.Message };
+            }
+        }
+
+        private void WriteComponentAudit(int envId, int componentId, string action, string component, string environmentName)
+        {
+            var username = _claimsPrincipalReader.GetUserFullDomainName(User);
+            var actionType = string.Equals(action, "attach", StringComparison.OrdinalIgnoreCase)
+                ? ActionType.Attach
+                : ActionType.Detach;
+
+            var payload = JsonSerializer.Serialize(
+                new { EnvironmentId = envId, EnvironmentName = environmentName, ComponentId = componentId },
+                new JsonSerializerOptions { WriteIndented = true });
+
+            var fromValue = actionType == ActionType.Detach ? payload : null;
+            var toValue = actionType == ActionType.Attach ? payload : null;
+
+            switch (component.ToLowerInvariant())
+            {
+                case "server":
+                    _serversAuditPersistentSource.InsertServerAudit(username, actionType, componentId, fromValue, toValue);
+                    break;
+                case "database":
+                    _databasesAuditPersistentSource.InsertDatabaseAudit(username, actionType, componentId, fromValue, toValue);
+                    break;
             }
         }
     }

@@ -26,7 +26,7 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = _contextFactory.GetContext())
             {
-                var first = context.Users.First(u => u.LanId.Equals(lanId));
+                var first = context.Users.FirstOrDefault(u => u.LanId.Equals(lanId));
                 return MapToUserApiModel(first);
             }
         }
@@ -35,22 +35,14 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = _contextFactory.GetContext())
             {
+                if (context.Users.Any(u => u.LanId == user.LanId && u.LoginType == user.LoginType && u.LanIdType == user.LanIdType))
+                {
+                    throw new ArgumentException($"User with LanId '{user.LanId}' already exists.");
+                }
+
                 context.Users.Add(MapToUser(user));
                 context.SaveChanges();
                 return MapToUserApiModel(context.Users.First(u => u.LanId == user.LanId));
-            }
-        }
-
-        public IEnumerable<UserApiModel> GetEnvironmentUsers(int envId)
-        {
-            using (var context = _contextFactory.GetContext())
-            {
-                var env = EnvironmentUnifier.GetEnvironment(context, envId);
-
-                var result = context.Users
-                    .Where(e => e.Environments.Any(en => en.Id == env.Id))
-                    .Select(u => u);
-                return result.ToList().Select(MapToUserApiModel).ToList();
             }
         }
 
@@ -66,12 +58,15 @@ namespace Dorc.PersistentData.Sources
                 {
                     case UserAccountType.Endur:
                         {
+                            // Tag membership over the semicolon-separated Tags list —
+                            // the EF-translatable delimiter-wrap pattern (DatabaseTagMatch).
                             var result = from user in context.Users
                                          from eu in context.EnvironmentUsers
                                          from env in context.Environments
                                          from db in context.Databases
                                          where env.Id == environmentDetail.Id &&
-                                               db.Environments.Any(e => e.Id == environmentDetail.Id) && db.Type == "Endur" &&
+                                               db.Environments.Any(e => e.Id == environmentDetail.Id) &&
+                                               db.TagLinks.Any(t => t.Tag == "Endur") &&
                                                eu.DbId == db.Id && user.Id == eu.UserId
                                          select user;
                             var users = result.ToList();
@@ -80,27 +75,9 @@ namespace Dorc.PersistentData.Sources
                         }
                     default:
                         {
-                            return GetEnvironmentUsers(envId);
+                            return new List<UserApiModel>();
                         }
                 }
-            }
-        }
-
-        public bool IsDelegatedUser(int envId, IPrincipal user)
-        {
-            using (var context = _contextFactory.GetContext())
-            {
-                var env = EnvironmentUnifier.GetEnvironment(context, envId);
-
-                var users = context.Users
-                    .Where(e => e.Environments.Any(en => en.Id == env.Id))
-                    .Select(u => u);
-
-                string username = _claimsPrincipalReader.GetUserLogin(user);
-
-                return users.Any(user =>
-                    EF.Functions.Collate(user.LanId, DeploymentContext.CaseInsensitiveCollation)
-                    == EF.Functions.Collate(username, DeploymentContext.CaseInsensitiveCollation));
             }
         }
 
@@ -108,12 +85,18 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = _contextFactory.GetContext())
             {
-                var dbUsers = context.Databases.Include(d => d.EnvironmentUsers).First(d => d.Id == databaseId).EnvironmentUsers;
+                var db = context.Databases.Include(d => d.EnvironmentUsers).FirstOrDefault(d => d.Id == databaseId);
+                if (db == null)
+                {
+                    return new List<UserApiModel>();
+                }
+
+                var dbUsers = db.EnvironmentUsers;
                 var users = new List<User>();
                 foreach (var databaseUser in dbUsers)
                 {
                     var user = context.Users.Find(databaseUser.UserId);
-                    if (!users.Contains(user))
+                    if (user != null && !users.Contains(user))
                         users.Add(user);
                 }
 
@@ -158,69 +141,6 @@ namespace Dorc.PersistentData.Sources
                     .OrderBy(u => u.DisplayName);
 
                 return result.Select(MapToUserApiModel).ToList();
-            }
-        }
-
-        public IEnumerable<UserApiModel> GetUnallocatedUsers(string envName)
-        {
-            using (var context = _contextFactory.GetContext())
-            {
-                var environmentDetails = context.Environments.Include(e => e.Users)
-                    .First(ed => ed.Name.Equals(envName));
-
-                var delegatedUsers = environmentDetails.Users.Select(u => u.Id).ToList();
-
-                var users = from user in context.Users
-                            where user.LoginType == "ENDUR" && user.LanIdType == "USER" && !delegatedUsers.Contains(user.Id)
-                            orderby user.DisplayName
-                            select user;
-
-                return users.ToList().Select(MapToUserApiModel).ToList();
-            }
-        }
-
-        public UserApiModel AddDelegatedUser(int userId, string envName, IPrincipal principal)
-        {
-            using (var context = _contextFactory.GetContext())
-            {
-                var environmentDetails = context.Environments.Include(e => e.Users)
-                    .First(ed => ed.Name.Equals(envName));
-
-                var user = context.Users.FirstOrDefault(u => u.Id == userId);
-                if (user == null)
-                    return null;
-
-                environmentDetails.Users.Add(user);
-
-                var username = _claimsPrincipalReader.GetUserFullDomainName(principal);
-                EnvironmentHistoryPersistentSource.AddHistory(environmentDetails, string.Empty,
-                    "Adding Delegated user " + user.DisplayName,
-                    username, "Add Delegated User", context);
-
-                context.SaveChanges();
-                return MapToUserApiModel(user);
-            }
-        }
-
-        public bool DeleteDelegatedUser(int userId, string envName, IPrincipal principal)
-        {
-            using (var context = _contextFactory.GetContext())
-            {
-                var environmentDetails = context.Environments.Include(e => e.Users)
-                    .First(ed => ed.Name.Equals(envName));
-
-                var user = environmentDetails.Users.FirstOrDefault(u => u.Id == userId);
-                if (user == null)
-                    return false;
-
-                string username = _claimsPrincipalReader.GetUserFullDomainName(principal);
-                EnvironmentHistoryPersistentSource.AddHistory(environmentDetails, string.Empty,
-                    "Removing Delegated user " + user.DisplayName,
-                    username, "Remove Delegated User", context);
-
-                environmentDetails.Users.Remove(user);
-                context.SaveChanges();
-                return true;
             }
         }
 

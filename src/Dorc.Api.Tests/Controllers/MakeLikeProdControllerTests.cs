@@ -20,7 +20,7 @@ namespace Dorc.Api.Tests.Controllers
     public class MakeLikeProdControllerTests
     {
         private ILogger<MakeLikeProdController> _logger;
-        private IDeployLibrary _deployLibrary;
+        private IDeploymentRequestSubmitter _requestSubmitter;
         private IEnvironmentsPersistentSource _environmentsPersistentSource;
         private ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private IEnvBackups _envBackups;
@@ -30,6 +30,7 @@ namespace Dorc.Api.Tests.Controllers
         private IProjectsPersistentSource _projectsPersistentSource;
         private IClaimsPrincipalReader _claimsPrincipalReader;
         private IRequestsPersistentSource _requestsPersistentSource;
+        private IRequestService _requestService;
         private MakeLikeProdController _controller;
         private ClaimsPrincipal _user;
 
@@ -37,7 +38,7 @@ namespace Dorc.Api.Tests.Controllers
         public void Setup()
         {
             _logger = Substitute.For<ILogger<MakeLikeProdController>>();
-            _deployLibrary = Substitute.For<IDeployLibrary>();
+            _requestSubmitter = Substitute.For<IDeploymentRequestSubmitter>();
             _environmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
             _securityPrivilegesChecker = Substitute.For<ISecurityPrivilegesChecker>();
             _envBackups = Substitute.For<IEnvBackups>();
@@ -47,10 +48,11 @@ namespace Dorc.Api.Tests.Controllers
             _projectsPersistentSource = Substitute.For<IProjectsPersistentSource>();
             _claimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
             _requestsPersistentSource = Substitute.For<IRequestsPersistentSource>();
+            _requestService = Substitute.For<IRequestService>();
 
             _controller = new MakeLikeProdController(
                 _logger,
-                _deployLibrary,
+                _requestSubmitter,
                 _environmentsPersistentSource,
                 _securityPrivilegesChecker,
                 _envBackups,
@@ -59,7 +61,8 @@ namespace Dorc.Api.Tests.Controllers
                 _bundledRequestVariableLoader,
                 _projectsPersistentSource,
                 _claimsPrincipalReader,
-                _requestsPersistentSource)
+                _requestsPersistentSource,
+                _requestService)
             {
                 ControllerContext = new ControllerContext()
                 {
@@ -110,9 +113,8 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _deployLibrary.SubmitRequest(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), 
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12345);
+            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
 
@@ -120,8 +122,53 @@ namespace Dorc.Api.Tests.Controllers
             var result = _controller.Put(mlpRequest);
 
             // Assert
+            _requestService.Received(1).CreateRequest(
+                Arg.Is<RequestDto>(request =>
+                    request.Project == "TestProject" &&
+                    request.Environment == targetEnv &&
+                    request.BuildUrl == "http://build.url"),
+                _user);
+            _requestSubmitter.DidNotReceiveWithAnyArgs().SubmitRequest(
+                default!, default!, default!, default!, default!, default!, default!);
             _variableResolver.Received(1).SetPropertyValue("StartingRequestId", "12345");
             _variableResolver.Received(1).SetPropertyValue("AllRequestIds", "12345");
+        }
+
+        [TestMethod]
+        public void Put_MarksAllRequestDerivedVariablesAsRequestSupplied()
+        {
+            var request = new MakeLikeProdRequest
+            {
+                TargetEnv = "TestEnv",
+                DataBackup = "Live Snap",
+                BundleName = "TestBundle",
+                BundleProperties = new List<RequestProperty>
+                {
+                    new() { PropertyName = "RequestedProperty", PropertyValue = "request value" }
+                }
+            };
+
+            _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, request.TargetEnv).Returns(true);
+            _environmentsPersistentSource.GetEnvironment(request.TargetEnv)
+                .Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
+            _bundledRequestsPersistentSource.GetRequestsForBundle(request.BundleName)
+                .Returns(Array.Empty<BundledRequestsApiModel>());
+            _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
+
+            _controller.Put(request);
+
+            _variableResolver.Received(1)
+                .SetRequestSuppliedPropertyValue("DataBackup", request.DataBackup);
+            _variableResolver.Received(1)
+                .SetRequestSuppliedPropertyValue("TargetEnvironmentName", request.TargetEnv);
+            _variableResolver.Received(1)
+                .SetRequestSuppliedPropertyValue("RequestedProperty", "request value");
+            _variableResolver.DidNotReceive()
+                .SetPropertyValue("DataBackup", Arg.Any<string>());
+            _variableResolver.DidNotReceive()
+                .SetPropertyValue("TargetEnvironmentName", Arg.Any<string>());
+            _variableResolver.DidNotReceive()
+                .SetPropertyValue("RequestedProperty", Arg.Any<string>());
         }
 
         [TestMethod]
@@ -190,17 +237,19 @@ namespace Dorc.Api.Tests.Controllers
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
             
             // First job request returns 12345
-            _deployLibrary.SubmitRequest("TestProject1", Arg.Any<string>(), Arg.Any<string>(), 
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12345);
+            _requestService.CreateRequest(
+                    Arg.Is<RequestDto>(request => request.Project == "TestProject1"),
+                    Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12345 });
             
             // Second job request returns 12346
-            _deployLibrary.SubmitRequest("TestProject2", Arg.Any<string>(), Arg.Any<string>(), 
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12346);
+            _requestService.CreateRequest(
+                    Arg.Is<RequestDto>(request => request.Project == "TestProject2"),
+                    Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12346 });
             
             // CopyEnvBuild returns two request IDs
-            _deployLibrary.CopyEnvBuildWithComponentIds(Arg.Any<string>(), Arg.Any<string>(), 
+            _requestSubmitter.CopyEnvBuildWithComponentIds(Arg.Any<string>(), Arg.Any<string>(), 
                 Arg.Any<string>(), Arg.Any<int[]>(), Arg.Any<ClaimsPrincipal>())
                 .Returns(new List<int> { 12347, 12348 });
             
@@ -297,9 +346,8 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _deployLibrary.SubmitRequest(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12345);
+            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             // Return the literal $AllRequestIds$ since it's not resolved yet
             _variableResolver.GetPropertyValue("NotifyRequestIds").Returns(new VariableValue { Value = "$AllRequestIds$", Type = typeof(string) });
@@ -366,9 +414,8 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _deployLibrary.SubmitRequest(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12345);
+            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
 
@@ -457,12 +504,14 @@ namespace Dorc.Api.Tests.Controllers
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
 
-            _deployLibrary.SubmitRequest("TestProject1", Arg.Any<string>(), Arg.Any<string>(),
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12345);
-            _deployLibrary.SubmitRequest("TestProject2", Arg.Any<string>(), Arg.Any<string>(),
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12346);
+            _requestService.CreateRequest(
+                    Arg.Is<RequestDto>(request => request.Project == "TestProject1"),
+                    Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12345 });
+            _requestService.CreateRequest(
+                    Arg.Is<RequestDto>(request => request.Project == "TestProject2"),
+                    Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12346 });
 
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
@@ -540,9 +589,8 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _deployLibrary.SubmitRequest(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(),
-                Arg.Any<string>(), Arg.Any<List<string>>(), Arg.Any<List<RequestProperty>>(), Arg.Any<ClaimsPrincipal>())
-                .Returns(12345);
+            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
 
@@ -559,6 +607,176 @@ namespace Dorc.Api.Tests.Controllers
             // Assert
             // Verify that UpdateRequestDetails was NOT called since AllRequestIds property already exists
             _requestsPersistentSource.DidNotReceive().UpdateRequestDetails(Arg.Any<int>(), Arg.Any<string>());
+        }
+
+        [TestMethod]
+        public void Put_Returns403WithEnvironmentAndOwner_WhenUserHasNeitherWriteNorOwner()
+        {
+            var mlpRequest = new MakeLikeProdRequest
+            {
+                TargetEnv = "Endur DV 10",
+                DataBackup = "Live Snap",
+                BundleName = "EndurMLPMini",
+                BundleProperties = new List<RequestProperty>()
+            };
+
+            _environmentsPersistentSource.GetEnvironment("Endur DV 10")
+                .Returns(new EnvironmentApiModel
+                {
+                    EnvironmentName = "Endur DV 10",
+                    EnvironmentIsProd = false,
+                    Details = new EnvironmentDetailsApiModel
+                    {
+                        EnvironmentOwner = "Jane Doe"
+                    }
+                });
+            _securityPrivilegesChecker.CanModifyEnvironment(_user, "Endur DV 10").Returns(false);
+            _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "Endur DV 10").Returns(false);
+
+            var result = _controller.Put(mlpRequest) as ObjectResult;
+
+            Assert.IsNotNull(result);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, result.StatusCode);
+            Assert.AreEqual(
+                "You do not have Write or Owner permission on environment 'Endur DV 10' (current owner: Jane Doe). Only an Environment Writer, Owner, or DOrc Admin can queue a Bundle Request.",
+                result.Value);
+        }
+
+        [TestMethod]
+        public void Put_AllowsBundleRequest_WhenUserHasWriteOnNonProdEnvironment()
+        {
+            var mlpRequest = new MakeLikeProdRequest
+            {
+                TargetEnv = "Endur DV 10",
+                DataBackup = "Live Snap",
+                BundleName = "EndurMLPMini",
+                BundleProperties = new List<RequestProperty>()
+            };
+
+            _environmentsPersistentSource.GetEnvironment("Endur DV 10")
+                .Returns(new EnvironmentApiModel
+                {
+                    EnvironmentName = "Endur DV 10",
+                    EnvironmentIsProd = false
+                });
+            _securityPrivilegesChecker.CanModifyEnvironment(_user, "Endur DV 10").Returns(true);
+            _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "Endur DV 10").Returns(false);
+            _bundledRequestsPersistentSource.GetRequestsForBundle("EndurMLPMini").Returns(new List<BundledRequestsApiModel>());
+            _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
+
+            var result = _controller.Put(mlpRequest) as OkObjectResult;
+
+            Assert.IsNotNull(result);
+            Assert.AreEqual(StatusCodes.Status200OK, result.StatusCode);
+        }
+
+        [TestMethod]
+        public void Put_Returns403_WhenTargetEnvironmentIsProduction()
+        {
+            var mlpRequest = new MakeLikeProdRequest
+            {
+                TargetEnv = "Endur PROD",
+                DataBackup = "Live Snap",
+                BundleName = "EndurMLPMini",
+                BundleProperties = new List<RequestProperty>()
+            };
+
+            _environmentsPersistentSource.GetEnvironment("Endur PROD")
+                .Returns(new EnvironmentApiModel
+                {
+                    EnvironmentName = "Endur PROD",
+                    EnvironmentIsProd = true
+                });
+            _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "Endur PROD").Returns(true);
+
+            var result = _controller.Put(mlpRequest) as ObjectResult;
+
+            Assert.IsNotNull(result);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, result.StatusCode);
+            Assert.AreEqual(
+                "Bundle Requests cannot be run against production environment 'Endur PROD'.",
+                result.Value);
+        }
+
+        [TestMethod]
+        public void Put_ValidatesInputsTargetEnvNullPropertiesAndFailedCreateRequest()
+        {
+            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(null!)).StatusCode);
+            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(new MakeLikeProdRequest { TargetEnv = "", BundleName = "B1" })).StatusCode);
+            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(new MakeLikeProdRequest { TargetEnv = "Env1", BundleName = " " })).StatusCode);
+
+            _environmentsPersistentSource.GetEnvironment("MissingEnv").Returns((EnvironmentApiModel)null!);
+            _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "MissingEnv").Returns(true);
+            Assert.AreEqual(404, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(new MakeLikeProdRequest { TargetEnv = "MissingEnv", BundleName = "B1" })).StatusCode);
+
+            _environmentsPersistentSource.GetEnvironment("Env1").Returns(new EnvironmentApiModel { EnvironmentName = "Env1", EnvironmentIsProd = false });
+            _securityPrivilegesChecker.CanModifyEnvironment(_user, "Env1").Returns(true);
+            _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
+
+            var jobWithoutProps = new RequestDto
+            {
+                Project = "TestProj",
+                BuildUrl = "http://build.url",
+                Components = new List<string> { "Comp1" },
+                RequestProperties = null!
+            };
+            var copyWithoutComps = new CopyEnvBuildRequest
+            {
+                SourceEnvironmentName = "SrcEnv",
+                ProjectName = "TestProj",
+                Components = null!
+            };
+
+            // When CreateRequest returns null or Id <= 0, Put returns 500 InternalServerError
+            _bundledRequestsPersistentSource.GetRequestsForBundle("FailBundle").Returns(new List<BundledRequestsApiModel>
+            {
+                new BundledRequestsApiModel
+                {
+                    Type = BundledRequestType.JobRequest,
+                    Request = System.Text.Json.JsonSerializer.Serialize(jobWithoutProps),
+                    Sequence = 1
+                }
+            });
+            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 0, Status = "Failed to submit" });
+
+            var failResult = _controller.Put(new MakeLikeProdRequest
+            {
+                TargetEnv = "Env1",
+                BundleName = "FailBundle",
+                BundleProperties = null!
+            });
+            Assert.AreEqual(StatusCodes.Status500InternalServerError, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)failResult).StatusCode);
+
+            // When CreateRequest succeeds and CopyEnvBuild has null Components, CopyEnvBuildAllComponents is invoked
+            _bundledRequestsPersistentSource.GetRequestsForBundle("CopyAllBundle").Returns(new List<BundledRequestsApiModel>
+            {
+                new BundledRequestsApiModel
+                {
+                    Type = BundledRequestType.JobRequest,
+                    Request = System.Text.Json.JsonSerializer.Serialize(jobWithoutProps),
+                    Sequence = 1
+                },
+                new BundledRequestsApiModel
+                {
+                    Type = BundledRequestType.CopyEnvBuild,
+                    Request = System.Text.Json.JsonSerializer.Serialize(copyWithoutComps),
+                    Sequence = 2
+                }
+            });
+            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+                .Returns(new RequestStatusDto { Id = 9001, Status = "Pending" });
+            _requestSubmitter.CopyEnvBuildAllComponents("SrcEnv", "Env1", "TestProj", _user)
+                .Returns(new List<int> { 9002 });
+
+            var okResult = _controller.Put(new MakeLikeProdRequest
+            {
+                TargetEnv = "Env1",
+                BundleName = "CopyAllBundle",
+                BundleProperties = null!
+            });
+            Assert.IsInstanceOfType<OkObjectResult>(okResult);
+            _requestSubmitter.Received(1).CopyEnvBuildAllComponents("SrcEnv", "Env1", "TestProj", _user);
         }
     }
 }

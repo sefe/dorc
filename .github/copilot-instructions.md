@@ -100,8 +100,9 @@ The API (`Dorc.Api`) requires several configurations to run:
 ## Common Tasks
 
 ### Generate API Clients
+- **Both clients**: `cd src/dorc-web && npm run api-gen` (CI runs this and fails on any diff — never hand-edit generated files)
 - **DOrc API**: `cd src/dorc-web && npm run dorc-api-gen`
-- **Azure DevOps API**: Uses OpenAPI generator with build.json spec
+- **Azure DevOps API (C#)**: `cd src/dorc-web && npm run ado-build-csharp-gen`
 
 ### Code Quality
 - **Lint Web UI**: ESLint runs automatically during build
@@ -136,6 +137,12 @@ The API (`Dorc.Api`) requires several configurations to run:
 - Requires external dependencies: SQL Server database, OpenSearch cluster
 - **Development setup requires proper configuration files** - API will not start without valid settings
 - Configuration templates available in `src/install-scripts/`
+
+### Web UI Icon System (`src/dorc-web/src/icons/dorc-icons.ts`)
+- **Single canonical iconset**: All UI icons come from `<vaadin-iconset name="dorc" size="24">` registered in `src/dorc-web/src/icons/dorc-icons.ts` (`DORC_ICON_NAMES` / `DorcIconId` / `dorcIcon()`).
+- **Never introduce alternate iconsets, Polymer elements, or inline SVGs**: Do not import `@vaadin/icons`, `@polymer/*`, or Line Awesome; do not use `vaadin:*`, `lumo:*`, `brand:*`, `la:*`, `<paper-*>`, or `<iron-*>`; and do not embed `<svg>` or `<vaadin-iconset>` inside components.
+- **Explicit registration & theming**: Components rendering `<vaadin-icon icon="dorc:...">` must have a runtime `import '@vaadin/icon';` (not `import type`) and color icons via `currentColor` or `--dorc-*` / `--lumo-*` CSS custom properties (never hardcoded hex or named CSS colors). Icon-only `<vaadin-button theme="icon ...">` triggers must provide `aria-label` (plus `title` where appropriate) and mark inner decorative `<vaadin-icon aria-hidden="true">`.
+- **Guardrail verification**: `npm run audit:icons` (also run automatically inside `npm run audit:renderers` and `npm run build`) validates all `dorc:*` references, Polymer/legacy element bans, imports, SVG hygiene, and orphan-free registry parity.
 
 ## Repository Outputs
 

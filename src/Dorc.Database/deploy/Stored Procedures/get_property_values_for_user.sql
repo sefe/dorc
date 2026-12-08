@@ -20,30 +20,45 @@ BEGIN
             ELSE NULL 
         END AS PropertyValueFilterId,
         CASE
-            WHEN e1.Owner = @username THEN 1
-            ELSE 0
-        END AS IsOwner,
-        CASE
-            WHEN EXISTS (
+            WHEN (e1.Owner = @username AND NOT EXISTS (
+                SELECT 1
+                FROM deploy.AccessControl acDeny
+                INNER JOIN STRING_SPLIT(@sidList, ';') denySids ON (denySids.value = acDeny.Sid OR denySids.value = acDeny.Pid)
+                WHERE acDeny.ObjectId = e1.ObjectId AND acDeny.[Deny] != 0
+            )) OR EXISTS (
                 SELECT e.Id
                 FROM deploy.environment e
-                INNER JOIN deploy.Environment ed ON e.Name = ed.Name
-                INNER JOIN deploy.EnvironmentDelegatedUser edm ON edm.EnvID = ed.ID
-                INNER JOIN dbo.USERS u ON u.User_ID = edm.UserID
-                WHERE e.Name = ISNULL(@env, e1.Name)  -- Use @env if provided, otherwise use e1.Name
-                  AND u.Login_ID = @username
+                INNER JOIN deploy.AccessControl ac ON ac.ObjectId = e.ObjectId
+                INNER JOIN STRING_SPLIT(@sidList, ';') sids ON (sids.value = ac.Sid OR sids.value = ac.Pid)
+                WHERE e.Name = e1.Name
+                  AND (ac.[Allow] & 4) != 0
+                  AND ac.[Deny] = 0
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM deploy.AccessControl acDeny
+                      INNER JOIN STRING_SPLIT(@sidList, ';') denySids ON (denySids.value = acDeny.Sid OR denySids.value = acDeny.Pid)
+                      WHERE acDeny.ObjectId = e.ObjectId AND acDeny.[Deny] != 0
+                  )
             ) THEN 1
             ELSE 0
-        END AS IsDelegate,
+        END AS IsOwner,
+        0 AS IsDelegate,
         CASE
             WHEN EXISTS (
                 SELECT e.Id
                 FROM deploy.environment e
                 INNER JOIN deploy.Environment ed ON e.Name = ed.Name
                 INNER JOIN deploy.AccessControl ac ON ac.ObjectId = e.ObjectId
-                INNER JOIN STRING_SPLIT(@sidList, ';') sids ON sids.value = ac.Sid
-                WHERE e.Name = ISNULL(@env, e1.Name)  -- Use @env if provided, otherwise use e1.Name
-                  AND (ac.Allow & 1) != 0
+                INNER JOIN STRING_SPLIT(@sidList, ';') sids ON (sids.value = ac.Sid OR sids.value = ac.Pid)
+                WHERE e.Name = e1.Name
+                  AND ((ac.[Allow] & 1) != 0 OR (ac.[Allow] & 4) != 0)
+                  AND ac.[Deny] = 0
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM deploy.AccessControl acDeny
+                      INNER JOIN STRING_SPLIT(@sidList, ';') denySids ON (denySids.value = acDeny.Sid OR denySids.value = acDeny.Pid)
+                      WHERE acDeny.ObjectId = e.ObjectId AND acDeny.[Deny] != 0
+                  )
             ) THEN 1
             ELSE 0
         END AS IsPermissioned,

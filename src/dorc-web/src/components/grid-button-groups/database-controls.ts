@@ -1,15 +1,20 @@
+import { confirmPrompt } from '../confirm-prompt';
 import { css, LitElement } from 'lit';
 import '@vaadin/button';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import { customElement, property } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import { styleMap } from 'lit/directives/style-map.js';
-import '../../icons/iron-icons.js';
-import '@vaadin/vaadin-lumo-styles/icons.js';
-import { ApiBoolResult, DatabaseApiModel, RefDataDatabasesApi } from '../../apis/dorc-api';
+import '../../icons/dorc-icons.js';
+import {
+  ApiBoolResult,
+  DatabaseApiModel,
+  RefDataDatabasesApi
+} from '../../apis/dorc-api';
 import { ErrorNotification } from '../notifications/error-notification';
 import { retrieveErrorMessage } from '../../helpers/errorMessage-retriever.js';
+import '@vaadin/tooltip';
+import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
 
 @customElement('database-controls')
 export class DatabaseControls extends LitElement {
@@ -18,10 +23,16 @@ export class DatabaseControls extends LitElement {
   @property({ type: Number })
   envId = 0;
 
-  @property({ type: Boolean }) private readonly = true;
+  @property({ type: Boolean }) readonly = true;
 
   static get styles() {
     return css`
+      :host {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: var(--lumo-space-xs);
+      }
       vaadin-button {
         padding: 0px;
         margin: 0px;
@@ -31,50 +42,80 @@ export class DatabaseControls extends LitElement {
 
   render() {
     const unlinkStyles = {
-      color: this.readonly ? 'grey' : '#FF3131'
+      color: this.readonly
+        ? 'var(--dorc-text-secondary)'
+        : 'var(--dorc-error-color)'
     };
     const editStyles = {
-      color: this.readonly ? 'grey' : 'cornflowerblue'
+      color: this.readonly
+        ? 'var(--dorc-text-secondary)'
+        : 'var(--dorc-link-color)'
     };
     return html`
       <vaadin-button
-        title="Edit Database Details"
+        aria-label="Edit Database Details"
         theme="icon"
         @click="${this.editDatabase}"
         ?disabled="${this.readonly}"
       >
+        <vaadin-tooltip
+          slot="tooltip"
+          text="Edit Database Details"
+        ></vaadin-tooltip>
         <vaadin-icon
-          icon="lumo:edit"
+          icon="dorc:edit"
           style=${styleMap(editStyles)}
         ></vaadin-icon>
       </vaadin-button>
 
       <vaadin-button
-        title="Delete database"
+        aria-label="Edit Database Tags"
+        theme="icon"
+        @click="${this.manageDatabaseTags}"
+        ?disabled="${this.readonly}"
+      >
+        <vaadin-tooltip
+          slot="tooltip"
+          text="Edit Database Tags"
+        ></vaadin-tooltip>
+        <vaadin-icon
+          icon="dorc:tags"
+          style=${styleMap(editStyles)}
+        ></vaadin-icon>
+      </vaadin-button>
+
+      <vaadin-button
+        aria-label="Delete database"
         theme="icon"
         @click="${this.deleteDatabase}"
         ?disabled="${this.readonly}"
       >
+        <vaadin-tooltip slot="tooltip" text="Delete database"></vaadin-tooltip>
         <vaadin-icon
-          icon="icons:delete"
+          icon="dorc:trash"
           style=${styleMap(unlinkStyles)}
         ></vaadin-icon>
       </vaadin-button>
     `;
   }
 
-  deleteDatabase() {
-    const answer = confirm(`Delete database ${this.databaseDetails?.Name}?`);
-    if (answer && this.databaseDetails?.Id) {
-      const api = new RefDataDatabasesApi();
+  async deleteDatabase() {
+    // Snapshot before awaiting: this control sits in a recycled grid cell, so
+    // `this.databaseDetails` can belong to a different row by the time the user answers.
+    const database = this.databaseDetails;
+    const answer = await confirmPrompt(`Delete database ${database?.Name}?`);
+    if (answer && database?.Id) {
+      const api = new RefDataDatabasesApi(dorcApiConfiguration);
       api
         .refDataDatabasesDelete({
-          databaseId: this.databaseDetails.Id
+          databaseId: database.Id
         })
         .subscribe({
           next: (result: ApiBoolResult) => {
             if (result.Result === true) {
-              const database = this.databaseDetails;
+              // The snapshot, not a fresh read: the cell can be recycled
+              // during the network round trip, and the delete itself
+              // refreshes the grid.
               const event = new CustomEvent('database-deleted', {
                 composed: true,
                 bubbles: true,
@@ -94,14 +135,16 @@ export class DatabaseControls extends LitElement {
           error: (err: any) => {
             console.error(err);
             const notification = new ErrorNotification();
-            const errorMessage = retrieveErrorMessage(err, 'Failed to delete database');
-            
+            const errorMessage = retrieveErrorMessage(
+              err,
+              'Failed to delete database'
+            );
+
             notification.setAttribute('errorMessage', errorMessage);
             this.shadowRoot?.appendChild(notification);
             notification.open();
           },
-          complete: () =>
-            console.log(`Deleted Database ${this.databaseDetails?.Name}`)
+          complete: () => console.log(`Deleted Database ${database?.Name}`)
         });
     }
   }
@@ -115,5 +158,17 @@ export class DatabaseControls extends LitElement {
       }
     });
     this.dispatchEvent(event);
+  }
+
+  private manageDatabaseTags() {
+    this.dispatchEvent(
+      new CustomEvent('manage-database-tags', {
+        bubbles: true,
+        composed: true,
+        detail: {
+          database: this.databaseDetails
+        }
+      })
+    );
   }
 }

@@ -13,11 +13,12 @@
 
 import type { Observable } from 'rxjs';
 import type { AjaxResponse } from 'rxjs/ajax';
-import { BaseAPI } from '../runtime';
+import { BaseAPI, throwIfNullOrUndefined, encodeURI } from '../runtime';
 import type { OperationOpts, HttpHeaders, HttpQuery } from '../runtime';
 import type {
     DeployArtefactDto,
     DeployComponentDto,
+    DeploymentRequestAttemptApiModel,
     RequestDto,
     RequestStatusDto,
 } from '../models';
@@ -30,6 +31,12 @@ export interface RequestBuildsGetRequest {
     projectId?: number;
     environment?: string;
     buildDefinitionName?: string;
+}
+
+export interface RequestBundleComponentsGetRequest {
+    projectId?: number;
+    buildDefinitionName?: string;
+    buildUrl?: string;
 }
 
 export interface RequestCancelPutRequest {
@@ -45,11 +52,28 @@ export interface RequestGetRequest {
     id?: number;
 }
 
+export interface RequestPausePutRequest {
+    requestId?: number;
+}
+
 export interface RequestPostRequest {
     requestDto?: RequestDto;
 }
 
+export interface RequestRequestIdAttemptsGetRequest {
+    requestId: number;
+}
+
+export interface RequestRequestIdAttemptsLogGetRequest {
+    requestId: number;
+    deploymentResultId?: number;
+}
+
 export interface RequestRestartPostRequest {
+    requestId?: number;
+}
+
+export interface RequestResumePutRequest {
     requestId?: number;
 }
 
@@ -64,6 +88,16 @@ export class RequestApi extends BaseAPI {
     requestBuildDefinitionsGet({ projectId }: RequestBuildDefinitionsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<DeployArtefactDto>>>
     requestBuildDefinitionsGet({ projectId }: RequestBuildDefinitionsGetRequest, opts?: OperationOpts): Observable<Array<DeployArtefactDto> | AjaxResponse<Array<DeployArtefactDto>>> {
 
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         const query: HttpQuery = {};
 
         if (projectId != null) { query['projectId'] = projectId; }
@@ -71,6 +105,7 @@ export class RequestApi extends BaseAPI {
         return this.request<Array<DeployArtefactDto>>({
             url: '/Request/BuildDefinitions',
             method: 'GET',
+            headers,
             query,
         }, opts?.responseOpts);
     };
@@ -81,6 +116,16 @@ export class RequestApi extends BaseAPI {
     requestBuildsGet({ projectId, environment, buildDefinitionName }: RequestBuildsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<DeployArtefactDto>>>
     requestBuildsGet({ projectId, environment, buildDefinitionName }: RequestBuildsGetRequest, opts?: OperationOpts): Observable<Array<DeployArtefactDto> | AjaxResponse<Array<DeployArtefactDto>>> {
 
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         const query: HttpQuery = {};
 
         if (projectId != null) { query['projectId'] = projectId; }
@@ -90,6 +135,37 @@ export class RequestApi extends BaseAPI {
         return this.request<Array<DeployArtefactDto>>({
             url: '/Request/Builds',
             method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    requestBundleComponentsGet({ projectId, buildDefinitionName, buildUrl }: RequestBundleComponentsGetRequest): Observable<Array<string>>
+    requestBundleComponentsGet({ projectId, buildDefinitionName, buildUrl }: RequestBundleComponentsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<string>>>
+    requestBundleComponentsGet({ projectId, buildDefinitionName, buildUrl }: RequestBundleComponentsGetRequest, opts?: OperationOpts): Observable<Array<string> | AjaxResponse<Array<string>>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (projectId != null) { query['projectId'] = projectId; }
+        if (buildDefinitionName != null) { query['buildDefinitionName'] = buildDefinitionName; }
+        if (buildUrl != null) { query['buildUrl'] = buildUrl; }
+
+        return this.request<Array<string>>({
+            url: '/Request/BundleComponents',
+            method: 'GET',
+            headers,
             query,
         }, opts?.responseOpts);
     };
@@ -100,6 +176,16 @@ export class RequestApi extends BaseAPI {
     requestCancelPut({ requestId }: RequestCancelPutRequest, opts?: OperationOpts): Observable<AjaxResponse<RequestStatusDto>>
     requestCancelPut({ requestId }: RequestCancelPutRequest, opts?: OperationOpts): Observable<RequestStatusDto | AjaxResponse<RequestStatusDto>> {
 
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         const query: HttpQuery = {};
 
         if (requestId != null) { query['requestId'] = requestId; }
@@ -107,6 +193,7 @@ export class RequestApi extends BaseAPI {
         return this.request<RequestStatusDto>({
             url: '/Request/cancel',
             method: 'PUT',
+            headers,
             query,
         }, opts?.responseOpts);
     };
@@ -117,6 +204,16 @@ export class RequestApi extends BaseAPI {
     requestComponentsGet({ projectId, parentId }: RequestComponentsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<DeployComponentDto>>>
     requestComponentsGet({ projectId, parentId }: RequestComponentsGetRequest, opts?: OperationOpts): Observable<Array<DeployComponentDto> | AjaxResponse<Array<DeployComponentDto>>> {
 
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         const query: HttpQuery = {};
 
         if (projectId != null) { query['projectId'] = projectId; }
@@ -125,6 +222,7 @@ export class RequestApi extends BaseAPI {
         return this.request<Array<DeployComponentDto>>({
             url: '/Request/Components',
             method: 'GET',
+            headers,
             query,
         }, opts?.responseOpts);
     };
@@ -135,6 +233,16 @@ export class RequestApi extends BaseAPI {
     requestGet({ id }: RequestGetRequest, opts?: OperationOpts): Observable<AjaxResponse<RequestStatusDto>>
     requestGet({ id }: RequestGetRequest, opts?: OperationOpts): Observable<RequestStatusDto | AjaxResponse<RequestStatusDto>> {
 
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
         const query: HttpQuery = {};
 
         if (id != null) { query['id'] = id; }
@@ -142,6 +250,35 @@ export class RequestApi extends BaseAPI {
         return this.request<RequestStatusDto>({
             url: '/Request',
             method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    requestPausePut({ requestId }: RequestPausePutRequest): Observable<RequestStatusDto>
+    requestPausePut({ requestId }: RequestPausePutRequest, opts?: OperationOpts): Observable<AjaxResponse<RequestStatusDto>>
+    requestPausePut({ requestId }: RequestPausePutRequest, opts?: OperationOpts): Observable<RequestStatusDto | AjaxResponse<RequestStatusDto>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (requestId != null) { query['requestId'] = requestId; }
+
+        return this.request<RequestStatusDto>({
+            url: '/Request/pause',
+            method: 'PUT',
+            headers,
             query,
         }, opts?.responseOpts);
     };
@@ -154,6 +291,13 @@ export class RequestApi extends BaseAPI {
 
         const headers: HttpHeaders = {
             'Content-Type': 'application/json',
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
         };
 
         return this.request<RequestStatusDto>({
@@ -166,9 +310,72 @@ export class RequestApi extends BaseAPI {
 
     /**
      */
+    requestRequestIdAttemptsGet({ requestId }: RequestRequestIdAttemptsGetRequest): Observable<Array<DeploymentRequestAttemptApiModel>>
+    requestRequestIdAttemptsGet({ requestId }: RequestRequestIdAttemptsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<DeploymentRequestAttemptApiModel>>>
+    requestRequestIdAttemptsGet({ requestId }: RequestRequestIdAttemptsGetRequest, opts?: OperationOpts): Observable<Array<DeploymentRequestAttemptApiModel> | AjaxResponse<Array<DeploymentRequestAttemptApiModel>>> {
+        throwIfNullOrUndefined(requestId, 'requestId', 'requestRequestIdAttemptsGet');
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        return this.request<Array<DeploymentRequestAttemptApiModel>>({
+            url: '/Request/{requestId}/attempts'.replace('{requestId}', encodeURI(requestId)),
+            method: 'GET',
+            headers,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    requestRequestIdAttemptsLogGet({ requestId, deploymentResultId }: RequestRequestIdAttemptsLogGetRequest): Observable<string>
+    requestRequestIdAttemptsLogGet({ requestId, deploymentResultId }: RequestRequestIdAttemptsLogGetRequest, opts?: OperationOpts): Observable<AjaxResponse<string>>
+    requestRequestIdAttemptsLogGet({ requestId, deploymentResultId }: RequestRequestIdAttemptsLogGetRequest, opts?: OperationOpts): Observable<string | AjaxResponse<string>> {
+        throwIfNullOrUndefined(requestId, 'requestId', 'requestRequestIdAttemptsLogGet');
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (deploymentResultId != null) { query['deploymentResultId'] = deploymentResultId; }
+
+        return this.request<string>({
+            url: '/Request/{requestId}/attempts/log'.replace('{requestId}', encodeURI(requestId)),
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
     requestRestartPost({ requestId }: RequestRestartPostRequest): Observable<RequestStatusDto>
     requestRestartPost({ requestId }: RequestRestartPostRequest, opts?: OperationOpts): Observable<AjaxResponse<RequestStatusDto>>
     requestRestartPost({ requestId }: RequestRestartPostRequest, opts?: OperationOpts): Observable<RequestStatusDto | AjaxResponse<RequestStatusDto>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
 
         const query: HttpQuery = {};
 
@@ -177,6 +384,35 @@ export class RequestApi extends BaseAPI {
         return this.request<RequestStatusDto>({
             url: '/Request/restart',
             method: 'POST',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    requestResumePut({ requestId }: RequestResumePutRequest): Observable<RequestStatusDto>
+    requestResumePut({ requestId }: RequestResumePutRequest, opts?: OperationOpts): Observable<AjaxResponse<RequestStatusDto>>
+    requestResumePut({ requestId }: RequestResumePutRequest, opts?: OperationOpts): Observable<RequestStatusDto | AjaxResponse<RequestStatusDto>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (requestId != null) { query['requestId'] = requestId; }
+
+        return this.request<RequestStatusDto>({
+            url: '/Request/resume',
+            method: 'PUT',
+            headers,
             query,
         }, opts?.responseOpts);
     };
