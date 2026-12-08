@@ -43,7 +43,7 @@ namespace Dorc.Core.VariableResolution
                     continue;
                 }
 
-                // Standard $TokenName$ with allowed token characters [A-Za-z0-9_.-]+
+                // Standard $TokenName$ with allowed token characters [A-Za-z0-9_.&-]+
                 var nextDollar = FindClosingPropertyTokenDollar(value, i + 1);
                 if (nextDollar > i + 1)
                 {

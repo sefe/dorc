@@ -7,11 +7,11 @@ DOrc resolves variable placeholders in deployment variables, bundle manifests, a
 Every variable name and token identifier must match:
 
 ```text
-^[A-Za-z0-9_.-]+$
+^[A-Za-z0-9_.&-]+$
 ```
 
-- **Allowed characters**: ASCII letters (`A-Z`, `a-z`), digits (`0-9`), underscore (`_`), dot (`.`), and hyphen (`-`).
-- **Forbidden characters**: whitespace (spaces, tabs), newlines (`\r`, `\n`), control characters, `$`, slashes (`/` or `\`), and punctuation outside `_`, `.`, `-`.
+- **Allowed characters**: ASCII letters (`A-Z`, `a-z`), digits (`0-9`), underscore (`_`), dot (`.`), hyphen (`-`), and ampersand (`&`).
+- **Forbidden characters**: whitespace (spaces, tabs), newlines (`\r`, `\n`), control characters, `$`, slashes (`/` or `\`), and punctuation outside `_`, `.`, `-`, `&`.
 - **Maximum length (user-defined variables)**: `64` characters (matching `[deploy].[Property].[Name] NVARCHAR(64)`).
 
 ## 2. Token Delimiters & Profiles
@@ -40,7 +40,7 @@ Example: `\\$ServerNames_App$\E$\Apps\$AppName$` parses `$ServerNames_App$` and 
 
 ## 5. Invalid / Unclosed Tokens
 
-Any `$` that is not `$$`, not a Windows admin share, and does not open a valid `$[A-Za-z0-9_.-]+$` token is rejected:
+Any `$` that is not `$$`, not a Windows admin share, and does not open a valid `$[A-Za-z0-9_.&-]+$` token is rejected:
 
 - **Backend (`PropertyParser.Parse`)**: throws `InvalidOperationException`.
 - **Frontend (`parseVariableTokens`)**: emits an `unclosed-token` segment so the UI can highlight the syntax error inline.

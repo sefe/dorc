@@ -24,6 +24,14 @@
     ]
   },
   {
+    "name": "variable-with-ampersand",
+    "input": "$DbName_I&R_ODS$",
+    "throwsInCSharp": false,
+    "tokens": [
+      { "kind": "variable", "value": "DbName_I&R_ODS" }
+    ]
+  },
+  {
     "name": "prefix-and-suffix",
     "input": "https://$HostName$/api/$ApiVersion$",
     "throwsInCSharp": false,

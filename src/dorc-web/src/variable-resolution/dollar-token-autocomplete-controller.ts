@@ -14,7 +14,7 @@ export interface DollarTokenAutocompleteItem {
   collisionDiagnostic?: string;
 }
 
-const IDENTIFIER_CHAR_PATTERN = /^[A-Za-z0-9_.-]$/;
+const IDENTIFIER_CHAR_PATTERN = /^[A-Za-z0-9_.&-]$/;
 
 /**
  * Finds the active `$Identifier` token span surrounding the caret.
@@ -54,7 +54,10 @@ export function findDollarTokenSpanAtCaret(
 
   // Require at least one identifier character immediately after `$`
   const afterOpen = openIdx + 1;
-  if (afterOpen >= value.length || !IDENTIFIER_CHAR_PATTERN.test(value[afterOpen])) {
+  if (
+    afterOpen >= value.length ||
+    !IDENTIFIER_CHAR_PATTERN.test(value[afterOpen])
+  ) {
     return null;
   }
 
@@ -85,7 +88,8 @@ export function replaceDollarTokenSpan(
   selectedVariableName: string
 ): { nextValue: string; nextCaret: number } {
   const inserted = `$${selectedVariableName}$`;
-  const nextValue = value.slice(0, span.start) + inserted + value.slice(span.end);
+  const nextValue =
+    value.slice(0, span.start) + inserted + value.slice(span.end);
   return {
     nextValue,
     nextCaret: span.start + inserted.length
@@ -159,7 +163,11 @@ export class DollarTokenAutocompleteController implements ReactiveController {
   }
 
   close(): void {
-    if (!this.open && this.activeIndex === -1 && this.suggestions.length === 0) {
+    if (
+      !this.open &&
+      this.activeIndex === -1 &&
+      this.suggestions.length === 0
+    ) {
       return;
     }
     this.open = false;
@@ -170,7 +178,11 @@ export class DollarTokenAutocompleteController implements ReactiveController {
   }
 
   get activeOptionId(): string | undefined {
-    if (!this.open || this.activeIndex < 0 || this.activeIndex >= this.suggestions.length) {
+    if (
+      !this.open ||
+      this.activeIndex < 0 ||
+      this.activeIndex >= this.suggestions.length
+    ) {
       return undefined;
     }
     return `${this.listboxId}-opt-${this.activeIndex}`;
@@ -186,7 +198,11 @@ export class DollarTokenAutocompleteController implements ReactiveController {
   handleKeyDown(
     event: KeyboardEvent,
     currentValue: string,
-    onAccept: (nextValue: string, nextCaret: number, item: DollarTokenAutocompleteItem) => void
+    onAccept: (
+      nextValue: string,
+      nextCaret: number,
+      item: DollarTokenAutocompleteItem
+    ) => void
   ): boolean {
     if (!this.open) {
       return false;
@@ -250,7 +266,11 @@ export class DollarTokenAutocompleteController implements ReactiveController {
   selectAt(
     index: number,
     currentValue: string,
-    onAccept: (nextValue: string, nextCaret: number, item: DollarTokenAutocompleteItem) => void
+    onAccept: (
+      nextValue: string,
+      nextCaret: number,
+      item: DollarTokenAutocompleteItem
+    ) => void
   ): boolean {
     if (
       !this.open ||

@@ -67,9 +67,9 @@ describe('Shared C#/TS variable token parser parity', () => {
   it('validates canonical DOrc variable names across all edge cases', () => {
     expect(validateVariableName('')).to.include('Variable Name');
     expect(validateVariableName('   ')).to.include('Variable Name');
-    expect(validateVariableName('A'.repeat(MAX_VARIABLE_NAME_LENGTH + 1))).to.include(
-      String(MAX_VARIABLE_NAME_LENGTH)
-    );
+    expect(
+      validateVariableName('A'.repeat(MAX_VARIABLE_NAME_LENGTH + 1))
+    ).to.include(String(MAX_VARIABLE_NAME_LENGTH));
     expect(validateVariableName('Has Space')).to.include('may only contain');
     expect(validateVariableName('Has$Dollar')).to.include('may only contain');
     expect(validateVariableName('Has/Slash')).to.include('may only contain');
@@ -77,7 +77,10 @@ describe('Shared C#/TS variable token parser parity', () => {
 
     expect(validateVariableName('A')).to.equal(null);
     expect(validateVariableName('_Valid_Name.v1-beta')).to.equal(null);
-    expect(validateVariableName('A'.repeat(MAX_VARIABLE_NAME_LENGTH))).to.equal(null);
+    expect(validateVariableName('DbName_I&R_ODS')).to.equal(null);
+    expect(validateVariableName('A'.repeat(MAX_VARIABLE_NAME_LENGTH))).to.equal(
+      null
+    );
   });
 });
 
@@ -114,7 +117,9 @@ describe('DollarTokenAutocompleteController', () => {
       end: 12,
       query: 'Ho'
     });
-    expect(findDollarTokenSpanAtCaret('https://$HostName$/api', 12)).to.deep.equal({
+    expect(
+      findDollarTokenSpanAtCaret('https://$HostName$/api', 12)
+    ).to.deep.equal({
       start: 8,
       end: 18,
       query: 'Hos'
@@ -165,8 +170,15 @@ describe('DollarTokenAutocompleteController', () => {
     ]);
 
     // Enter without explicit selection must NOT accept
-    const accepted: Array<{ nextValue: string; nextCaret: number; name: string }> = [];
-    const enterNoSelect = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+    const accepted: Array<{
+      nextValue: string;
+      nextCaret: number;
+      name: string;
+    }> = [];
+    const enterNoSelect = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      cancelable: true
+    });
     expect(
       controller.handleKeyDown(enterNoSelect, 'https://$Ho', (v, c, item) =>
         accepted.push({ nextValue: v, nextCaret: c, name: item.name })
@@ -205,7 +217,10 @@ describe('DollarTokenAutocompleteController', () => {
     ).to.equal(false);
 
     // Enter now accepts selected item
-    const enterAccept = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true });
+    const enterAccept = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      cancelable: true
+    });
     expect(
       controller.handleKeyDown(enterAccept, 'https://$Ho', (v, c, item) =>
         accepted.push({ nextValue: v, nextCaret: c, name: item.name })
@@ -248,10 +263,16 @@ describe('DollarTokenAutocompleteController', () => {
     expect(controller.open).to.equal(false);
 
     // selectAt handles invalid indices and valid click selection
-    expect(controller.selectAt(0, 'https://$Ho', () => undefined)).to.equal(false);
+    expect(controller.selectAt(0, 'https://$Ho', () => undefined)).to.equal(
+      false
+    );
     controller.updateFromInput('https://$Ho', 11);
-    expect(controller.selectAt(-1, 'https://$Ho', () => undefined)).to.equal(false);
-    expect(controller.selectAt(99, 'https://$Ho', () => undefined)).to.equal(false);
+    expect(controller.selectAt(-1, 'https://$Ho', () => undefined)).to.equal(
+      false
+    );
+    expect(controller.selectAt(99, 'https://$Ho', () => undefined)).to.equal(
+      false
+    );
     expect(
       controller.selectAt(0, 'https://$Ho', (v, c, item) =>
         accepted.push({ nextValue: v, nextCaret: c, name: item.name })
@@ -323,7 +344,9 @@ describe('ArgumentGridModel', () => {
     const parsed = parseScriptPathValue(rawJson);
     expect(parsed.arguments[1].value).to.equal('{"retries":3}');
     expect(
-      JSON.parse(serializeScriptPathValue(parsed.scriptPath, parsed.arguments, true))
+      JSON.parse(
+        serializeScriptPathValue(parsed.scriptPath, parsed.arguments, true)
+      )
     ).to.deep.equal(JSON.parse(rawJson));
     const edited = [...parsed.arguments];
     edited[3] = { key: 'Target', value: 'new' };
@@ -365,7 +388,8 @@ describe('tag-token-hints', () => {
     ];
     await el.updateComplete;
 
-    const chips = el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.token-chip');
+    const chips =
+      el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.token-chip');
     expect(chips).to.have.length(2);
     expect(chips[0].textContent?.trim()).to.equal('$ServerNames_Web$');
     expect(chips[0].classList.contains('collision')).to.equal(false);
@@ -395,7 +419,11 @@ describe('VariableResolutionClientCache enhancements', () => {
     expect(sanitizeRequestOverridesForPreview([])).to.equal(null);
     expect(
       sanitizeRequestOverridesForPreview([
-        { PropertyName: 'Secret', PropertyValue: 'top-secret', IsSensitive: true },
+        {
+          PropertyName: 'Secret',
+          PropertyValue: 'top-secret',
+          IsSensitive: true
+        },
         { PropertyName: 'Host', PropertyValue: 'srv01', IsSensitive: false }
       ])
     ).to.deep.equal([
@@ -433,7 +461,11 @@ describe('VariableResolutionClientCache enhancements', () => {
     preAborted.abort();
     let abortedErr: unknown;
     try {
-      await cache.resolveVariables({ environmentName: 'UT1' }, ['VarA'], preAborted.signal);
+      await cache.resolveVariables(
+        { environmentName: 'UT1' },
+        ['VarA'],
+        preAborted.signal
+      );
     } catch (e) {
       abortedErr = e;
     }
@@ -469,11 +501,19 @@ describe('VariableResolutionClientCache enhancements', () => {
 
 describe('Tag token deduplication vs normalization collisions', () => {
   it('deduplicates case-only repeats while flagging genuine space/underscore collisions', () => {
-    const resCaseOnly = resolveResourceTagTokens('ContainerNames_', ['web', 'WEB', '  Web  ']);
+    const resCaseOnly = resolveResourceTagTokens('ContainerNames_', [
+      'web',
+      'WEB',
+      '  Web  '
+    ]);
     expect(resCaseOnly.conflicts).to.deep.equal([]);
     expect(resCaseOnly.tokens).to.deep.equal(['$ContainerNames_web$']);
 
-    const resCollision = resolveResourceTagTokens('ContainerNames_', ['A B', 'A_B', 'safe']);
+    const resCollision = resolveResourceTagTokens('ContainerNames_', [
+      'A B',
+      'A_B',
+      'safe'
+    ]);
     expect(resCollision.conflicts).to.deep.equal(["'A B' and 'A_B'"]);
     expect(resCollision.tokens).to.deep.equal(['$ContainerNames_safe$']);
 
@@ -483,6 +523,9 @@ describe('Tag token deduplication vs normalization collisions', () => {
 
     const dbCollision = resolveDatabaseTagTokens(['A B', 'A_B', 'Safe']);
     expect(dbCollision.conflicts).to.deep.equal(["'A B' and 'A_B'"]);
-    expect(dbCollision.tokens).to.deep.equal(['$DbServer_Safe$', '$DbName_Safe$']);
+    expect(dbCollision.tokens).to.deep.equal([
+      '$DbServer_Safe$',
+      '$DbName_Safe$'
+    ]);
   });
 });

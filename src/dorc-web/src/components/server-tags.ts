@@ -13,7 +13,7 @@ import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 
 export function formatServerTagToken(tag: string): string {
   const normalized = tag.trim().replace(/ /g, '_');
-  if (!normalized || !/^[A-Za-z0-9_.-]+$/.test(normalized)) return '';
+  if (!normalized || !/^[A-Za-z0-9_.&-]+$/.test(normalized)) return '';
   return `$ServerNames_${normalized}$`;
 }
 

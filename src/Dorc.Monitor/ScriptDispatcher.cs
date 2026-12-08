@@ -429,7 +429,7 @@ namespace Dorc.Monitor
             {
                 var first = deserializeObjectParam.Values.First();
                 var text = first?.ToString();
-                if (text != null && System.Text.RegularExpressions.Regex.IsMatch(text, @"^\$\{[A-Za-z0-9_.-]+\}$"))
+                if (text != null && System.Text.RegularExpressions.Regex.IsMatch(text, @"^\$\{[A-Za-z0-9_.&-]+\}$"))
                 {
                     var propName = text.Substring(2, text.Length - 3);
                     if (!commonProperties.TryGetValue(propName, out var resolved))

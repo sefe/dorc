@@ -14,7 +14,7 @@ namespace Dorc.Core.VariableResolution
 
         /// <summary>
         /// Returns true if <paramref name="c"/> is allowed inside a DOrc variable token name:
-        /// ASCII letters (A-Z, a-z), digits (0-9), underscore (_), dot (.), or hyphen (-).
+        /// ASCII letters (A-Z, a-z), digits (0-9), underscore (_), dot (.), hyphen (-), or ampersand (&amp;).
         /// </summary>
         public static bool IsValidTokenNameCharacter(char c)
         {
@@ -23,12 +23,13 @@ namespace Dorc.Core.VariableResolution
                 || (c >= '0' && c <= '9')
                 || c == '_'
                 || c == '.'
-                || c == '-';
+                || c == '-'
+                || c == '&';
         }
 
         /// <summary>
         /// Returns true if <paramref name="candidate"/> is a non-empty valid token name
-        /// matching <c>^[A-Za-z0-9_.-]+$</c>.
+        /// matching <c>^[A-Za-z0-9_.&amp;-]+$</c>.
         /// </summary>
         public static bool IsValidTokenName(string? candidate)
         {
@@ -67,7 +68,7 @@ namespace Dorc.Core.VariableResolution
 
             if (!IsValidTokenName(name))
             {
-                error = "Variable Name may only contain letters, digits, underscores (_), dots (.), and hyphens (-)";
+                error = "Variable Name may only contain letters, digits, underscores (_), dots (.), hyphens (-), and ampersands (&)";
                 return false;
             }
 

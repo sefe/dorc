@@ -41,8 +41,8 @@ export interface InsertableDollarTokenOption {
 }
 
 const ADMIN_SHARE_PATTERN = /^(?:[A-Za-z]|ADMIN|IPC)\$(?=[\\/]|$)/i;
-const BRACE_TOKEN_AT_START_PATTERN = /^\$\{\s*([A-Za-z0-9_.-]+)\s*\}/;
-const OPEN_TOKEN_AT_END_PATTERN = /^\$[A-Za-z0-9_.\-/]*$/;
+const BRACE_TOKEN_AT_START_PATTERN = /^\$\{\s*([A-Za-z0-9_.&-]+)\s*\}/;
+const OPEN_TOKEN_AT_END_PATTERN = /^\$[A-Za-z0-9_.&\-/]*$/;
 const EXPRESSION_PREFIX = 'fn:';
 
 export function lookupTrace(
@@ -236,8 +236,7 @@ const FN_EXPRESSION_SNIPPETS: Array<{
   {
     snippet:
       'fn:string.Format("{0}-{1}", "$EnvironmentShortName$".ToLowerInvariant(), "$BuildNumber$")',
-    description:
-      'C# string formatting combining multiple $Variable$ tokens',
+    description: 'C# string formatting combining multiple $Variable$ tokens',
     categoryLabel: 'fn: C# String'
   },
   {
@@ -670,9 +669,9 @@ export interface ParameterBindingWarning {
   message: string;
 }
 
-const LEGACY_DOLLAR_WHOLE_PATTERN = /^\$([A-Za-z0-9_.-]+)\$$/;
-const SPACED_BRACE_WHOLE_PATTERN = /^\$\{\s*([A-Za-z0-9_.-]+)\s*\}$/;
-const BARE_BRACE_WHOLE_PATTERN = /^\{([A-Za-z0-9_.-]+)\}$/;
+const LEGACY_DOLLAR_WHOLE_PATTERN = /^\$([A-Za-z0-9_.&-]+)\$$/;
+const SPACED_BRACE_WHOLE_PATTERN = /^\$\{\s*([A-Za-z0-9_.&-]+)\s*\}$/;
+const BARE_BRACE_WHOLE_PATTERN = /^\{([A-Za-z0-9_.&-]+)\}$/;
 
 export function inspectParameterBindingSyntax(
   rawText: string
@@ -727,7 +726,7 @@ export function inspectParameterBindingSyntax(
     };
   }
 
-  if (/\$\{[^}]*\}/.test(trimmed) || /\$[A-Za-z0-9_.-]+\$/.test(trimmed)) {
+  if (/\$\{[^}]*\}/.test(trimmed) || /\$[A-Za-z0-9_.&-]+\$/.test(trimmed)) {
     return {
       kind: 'mixed-text',
       message:
@@ -1089,7 +1088,10 @@ export function segmentizeDollarValueWithTraces(
 
     const presented = presentTrace(trace);
 
-    if (trace.IsSecure || trace.Diagnostic === PropertyResolutionDiagnostic.Redacted) {
+    if (
+      trace.IsSecure ||
+      trace.Diagnostic === PropertyResolutionDiagnostic.Redacted
+    ) {
       const scopeProvenance = trace.ScopeName
         ? `Env (${trace.ScopeName})`
         : formatResolutionSource(trace);

@@ -12,7 +12,7 @@ export function formatResourceTagToken(prefix: string, tag: string): string {
   const trimmed = tag.trim();
   if (!trimmed) return '';
   const normalized = trimmed.replace(/ /g, '_');
-  if (!/^[A-Za-z0-9_.-]+$/.test(normalized)) return '';
+  if (!/^[A-Za-z0-9_.&-]+$/.test(normalized)) return '';
   return `$${prefix}${normalized}$`;
 }
 

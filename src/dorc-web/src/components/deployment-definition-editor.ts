@@ -940,7 +940,7 @@ export class DeploymentDefinitionEditor extends LitElement {
     isJsonPath: boolean
   ) {
     const trimmedName = variableName.trim();
-    if (!trimmedName || !paramKey || !/^[A-Za-z0-9_.-]+$/.test(trimmedName)) {
+    if (!trimmedName || !paramKey || !/^[A-Za-z0-9_.&-]+$/.test(trimmedName)) {
       return;
     }
     const token = `\${${trimmedName}}`;
@@ -1364,59 +1364,57 @@ export class DeploymentDefinitionEditor extends LitElement {
           this.inlineCreateFeedback = `Variable \${${existingMatch.Name ?? varName}} already exists. Pick it from the parameter dropdown instead.`;
           return;
         }
-        propertiesApi
-          .propertiesPost({ propertyApiModel: [newVar] })
-          .subscribe({
-            next: responses => {
-              if (responses?.[0]?.Status === 'success') {
-                const returnedItem = responses[0]?.Item as
-                  PropertyApiModel | undefined;
-                const persistedVar: PropertyApiModel =
-                  returnedItem &&
-                  typeof returnedItem === 'object' &&
-                  returnedItem.Name
-                    ? returnedItem
-                    : newVar;
-                this.availableVariables = [
-                  ...this.availableVariables.filter(
-                    p => p.Name?.toLowerCase() !== varName.toLowerCase()
-                  ),
-                  persistedVar
-                ].sort((a, b) =>
-                  String(a.Name ?? '').localeCompare(String(b.Name ?? ''))
-                );
-                if (!isStillCurrentAttempt()) return;
-                if (
-                  returnedItem &&
-                  typeof returnedItem === 'object' &&
-                  typeof returnedItem.Secure === 'boolean' &&
-                  Boolean(returnedItem.Secure) !== Boolean(newVar.Secure)
-                ) {
-                  this.inlineCreateSubmitting = false;
-                  this.inlineCreateFeedback = `Variable \${${persistedVar.Name ?? varName}} already exists as ${
-                    returnedItem.Secure ? 'secure' : 'non-secure'
-                  }. Pick it from the parameter dropdown instead.`;
-                  return;
-                }
-                this.inlineCreatedVariable = persistedVar;
-                if (seedVal) {
-                  saveInitialSeedValue();
-                } else {
-                  finalizeParameterInsert();
-                }
-              } else if (isStillCurrentAttempt()) {
+        propertiesApi.propertiesPost({ propertyApiModel: [newVar] }).subscribe({
+          next: responses => {
+            if (responses?.[0]?.Status === 'success') {
+              const returnedItem = responses[0]?.Item as
+                PropertyApiModel | undefined;
+              const persistedVar: PropertyApiModel =
+                returnedItem &&
+                typeof returnedItem === 'object' &&
+                returnedItem.Name
+                  ? returnedItem
+                  : newVar;
+              this.availableVariables = [
+                ...this.availableVariables.filter(
+                  p => p.Name?.toLowerCase() !== varName.toLowerCase()
+                ),
+                persistedVar
+              ].sort((a, b) =>
+                String(a.Name ?? '').localeCompare(String(b.Name ?? ''))
+              );
+              if (!isStillCurrentAttempt()) return;
+              if (
+                returnedItem &&
+                typeof returnedItem === 'object' &&
+                typeof returnedItem.Secure === 'boolean' &&
+                Boolean(returnedItem.Secure) !== Boolean(newVar.Secure)
+              ) {
                 this.inlineCreateSubmitting = false;
-                this.inlineCreateFeedback =
-                  responses?.[0]?.Status || 'Could not create variable.';
+                this.inlineCreateFeedback = `Variable \${${persistedVar.Name ?? varName}} already exists as ${
+                  returnedItem.Secure ? 'secure' : 'non-secure'
+                }. Pick it from the parameter dropdown instead.`;
+                return;
               }
-            },
-            error: () => {
-              if (isStillCurrentAttempt()) {
-                this.inlineCreateSubmitting = false;
-                this.inlineCreateFeedback = 'Could not create variable.';
+              this.inlineCreatedVariable = persistedVar;
+              if (seedVal) {
+                saveInitialSeedValue();
+              } else {
+                finalizeParameterInsert();
               }
+            } else if (isStillCurrentAttempt()) {
+              this.inlineCreateSubmitting = false;
+              this.inlineCreateFeedback =
+                responses?.[0]?.Status || 'Could not create variable.';
             }
-          });
+          },
+          error: () => {
+            if (isStillCurrentAttempt()) {
+              this.inlineCreateSubmitting = false;
+              this.inlineCreateFeedback = 'Could not create variable.';
+            }
+          }
+        });
       },
       error: () => {
         if (!isStillCurrentAttempt()) return;

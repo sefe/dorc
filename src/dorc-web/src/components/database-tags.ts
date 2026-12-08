@@ -18,7 +18,7 @@ export function formatDatabaseTagTokens(tag: string): string[] {
   if (!trimmed) return [];
   const normalized = trimmed.replace(/ /g, '_');
   const tokens: string[] = [];
-  if (/^[A-Za-z0-9_.-]+$/.test(normalized)) {
+  if (/^[A-Za-z0-9_.&-]+$/.test(normalized)) {
     tokens.push(`$DbServer_${normalized}$`, `$DbName_${normalized}$`);
   }
   const lower = trimmed.toLowerCase();
@@ -197,8 +197,8 @@ export class DatabaseTags extends LitElement {
               `
             : html`<span class="token-empty-hint"
                 >Add a tag (e.g. <code>Audit</code>) to expose
-                <code>$DbServer_Audit$</code> and
-                <code>$DbName_Audit$</code> in environment variables.</span
+                <code>$DbServer_Audit$</code> and <code>$DbName_Audit$</code> in
+                environment variables.</span
               >`
         }
         ${

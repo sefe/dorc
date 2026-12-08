@@ -92,6 +92,7 @@ namespace Dorc.Core.Tests
             Assert.IsFalse(VariableTokenRules.IsValidTokenName(null));
             Assert.IsFalse(VariableTokenRules.IsValidTokenName(string.Empty));
             Assert.IsTrue(VariableTokenRules.IsValidTokenName("Abc_09.x-Y"));
+            Assert.IsTrue(VariableTokenRules.IsValidTokenName("DbName_I&R_ODS"));
             Assert.IsFalse(VariableTokenRules.IsValidTokenName("has space"));
             Assert.IsFalse(VariableTokenRules.IsValidTokenName("line1\nline2"));
             Assert.IsFalse(VariableTokenRules.IsValidTokenName("line1\r\nline2"));

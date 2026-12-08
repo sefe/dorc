@@ -21,8 +21,8 @@ export type VariableTokenSyntaxLocationKind =
 export type VariableTokenSyntaxProfile = 'standard' | 'brace-only' | 'literal';
 
 export const MAX_VARIABLE_NAME_LENGTH = 64;
-export const VARIABLE_TOKEN_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
-const BRACE_TOKEN_PATTERN = /^\$\{([A-Za-z0-9_.-]+)\}$/;
+export const VARIABLE_TOKEN_NAME_PATTERN = /^[A-Za-z0-9_.&-]+$/;
+const BRACE_TOKEN_PATTERN = /^\$\{([A-Za-z0-9_.&-]+)\}$/;
 const ADMIN_SHARE_NAMES = ['ADMIN', 'IPC'];
 
 function isAsciiLetter(ch: string): boolean {
@@ -38,7 +38,8 @@ export function isValidTokenNameChar(ch: string): boolean {
     (code >= 48 && code <= 57) ||
     ch === '_' ||
     ch === '.' ||
-    ch === '-'
+    ch === '-' ||
+    ch === '&'
   );
 }
 
@@ -46,7 +47,9 @@ export function isValidVariableTokenName(candidate: string): boolean {
   return VARIABLE_TOKEN_NAME_PATTERN.test(candidate);
 }
 
-export function validateVariableName(name: string | null | undefined): string | null {
+export function validateVariableName(
+  name: string | null | undefined
+): string | null {
   if (!name || name.trim().length === 0) {
     return 'Please specify a Variable Name';
   }
@@ -54,7 +57,7 @@ export function validateVariableName(name: string | null | undefined): string | 
     return `Variable Name must be at most ${MAX_VARIABLE_NAME_LENGTH} characters`;
   }
   if (!VARIABLE_TOKEN_NAME_PATTERN.test(name)) {
-    return 'Variable Name may only contain letters, digits, underscores (_), dots (.), and hyphens (-)';
+    return 'Variable Name may only contain letters, digits, underscores (_), dots (.), hyphens (-), and ampersands (&)';
   }
   return null;
 }
@@ -80,9 +83,8 @@ function isAdminShareDollarAt(value: string, dollarIndex: number): boolean {
   for (const shareName of ADMIN_SHARE_NAMES) {
     if (
       dollarIndex >= shareName.length &&
-      value
-        .slice(dollarIndex - shareName.length, dollarIndex)
-        .toUpperCase() === shareName
+      value.slice(dollarIndex - shareName.length, dollarIndex).toUpperCase() ===
+        shareName
     ) {
       const prefixIdx = dollarIndex - shareName.length;
       if (
@@ -98,7 +100,10 @@ function isAdminShareDollarAt(value: string, dollarIndex: number): boolean {
   return false;
 }
 
-function findClosingVariableTokenDollar(value: string, startIndex: number): number {
+function findClosingVariableTokenDollar(
+  value: string,
+  startIndex: number
+): number {
   for (let idx = startIndex; idx < value.length; idx++) {
     const ch = value[idx];
     if (ch === '$') {
@@ -207,7 +212,7 @@ export function parseVariableTokens(
       continue;
     }
 
-    // Standard $TokenName$ with allowed token characters [A-Za-z0-9_.-]+
+    // Standard $TokenName$ with allowed token characters [A-Za-z0-9_.&-]+
     const nextDollar = findClosingVariableTokenDollar(input, i + 1);
     if (nextDollar > i + 1) {
       const varName = input.slice(i + 1, nextDollar);
