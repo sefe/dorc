@@ -440,13 +440,14 @@ export class RequestStatusCard extends LitElement {
   }
 
   openEnvironmentDetails() {
+    const envName = this.deployRequest?.EnvironmentName;
+    if (!envName) {
+      return;
+    }
     const api2 = new RefDataEnvironmentsApi(dorcApiConfiguration);
     api2
       .refDataEnvironmentsGet({
-        env:
-          this.deployRequest?.EnvironmentName !== null
-            ? this.deployRequest?.EnvironmentName
-            : undefined
+        env: envName
       })
       .subscribe({
         next: (data: EnvironmentApiModel[]) => {

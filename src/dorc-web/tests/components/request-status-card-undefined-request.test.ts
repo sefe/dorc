@@ -2,13 +2,14 @@ import { of } from 'rxjs';
 import { vi } from 'vitest';
 import { expect, fixture, html } from '../_helpers';
 
-const { projectsGetSpy } = vi.hoisted(() => ({
+const { projectsGetSpy, environmentsGetSpy } = vi.hoisted(() => ({
   projectsGetSpy: vi.fn((request: { projectName: string }) =>
     of({
       ArtefactsUrl: `https://dev.azure.com/org/${request.projectName}/_git/repo`,
       ArtefactsSubPaths: request.projectName
     })
-  )
+  ),
+  environmentsGetSpy: vi.fn(() => of([]))
 }));
 
 vi.mock('../../src/apis/dorc-api', async importOriginal => {
@@ -19,7 +20,7 @@ vi.mock('../../src/apis/dorc-api', async importOriginal => {
       refDataProjectsProjectNameGet = projectsGetSpy;
     },
     RefDataEnvironmentsApi: class {
-      refDataEnvironmentsGet = vi.fn(() => of([]));
+      refDataEnvironmentsGet = environmentsGetSpy;
     }
   };
 });
@@ -29,6 +30,7 @@ await import('../../src/components/request-status-card');
 type StatusCard = HTMLElement & {
   deployRequest: unknown;
   updateComplete: Promise<unknown>;
+  openEnvironmentDetails: () => void;
 };
 
 const controls = (el: StatusCard) =>
@@ -46,6 +48,7 @@ const viewLogButton = (el: StatusCard) =>
 describe('request-status-card with an undefined deployRequest', () => {
   beforeEach(() => {
     projectsGetSpy.mockClear();
+    environmentsGetSpy.mockClear();
   });
 
   it('renders without throwing before the request has loaded', async () => {
@@ -103,5 +106,19 @@ describe('request-status-card with an undefined deployRequest', () => {
     await el.updateComplete;
 
     expect(projectsGetSpy.mock.calls).to.have.length(1);
+  });
+
+  it('does not issue an unfiltered environment lookup when EnvironmentName is missing', async () => {
+    const el = await fixture<StatusCard>(
+      html`<request-status-card></request-status-card>`
+    );
+
+    el.openEnvironmentDetails();
+    expect(environmentsGetSpy.mock.calls).to.have.length(0);
+
+    el.deployRequest = { Id: 42, Project: 'Bermuda', Status: 'Running', EnvironmentName: null };
+    await el.updateComplete;
+    el.openEnvironmentDetails();
+    expect(environmentsGetSpy.mock.calls).to.have.length(0);
   });
 });
