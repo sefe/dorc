@@ -1,4 +1,5 @@
 using Dorc.Api.Interfaces;
+using Dorc.Api.Properties;
 using Dorc.Core;
 using Dorc.Core.Account;
 using Dorc.Core.BuildServer;
@@ -13,8 +14,8 @@ namespace Dorc.Api.Services
     {
         public ApiRegistry()
         {
-            For<IPropertiesService>().Use<PropertiesService>();
-            For<IPropertyValuesService>().Use<PropertyValuesService>();
+            For<IPropertyDefinitionEditor>().Use<PropertyDefinitionEditor>();
+            For<IScopedPropertyValueEditor>().Use<ScopedPropertyValueEditor>();
 
             For<IRequestService>().Use<RequestService>();
 
@@ -33,7 +34,7 @@ namespace Dorc.Api.Services
             For<IFileSystemHelper>().Use<FileSystemHelper>();
             For<IGitHubHostValidator>().Use<GitHubHostValidator>().Singleton();
             For<IBuildServerClientFactory>().Use<BuildServerClientFactory>();
-            For<IRequestsManager>().Use<RequestsManager>();
+            For<IDeployableArtefactResolver>().Use<DeployableArtefactResolver>();
             For<ISqlUserPasswordReset>().Use<SqlUserPasswordReset>();
             For<IApiServices>().Use<ApiServices>();
             For<IManageUsers>().Use<ManageUsers>();

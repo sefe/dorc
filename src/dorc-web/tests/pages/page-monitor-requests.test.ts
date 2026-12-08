@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render } from 'lit';
 
 // --- Hoisted mock values (available before vi.mock factories run) ---
 // Cast to `any` so test code can index `.mock.calls[i][j]` without strict-mode
 // noise; vi.fn()'s inferred call tuple is empty when the factory takes no args.
 const { mockRequestStatusesPut, mockSubscribe } = vi.hoisted(() => {
   const mockSubscribe = vi.fn();
-  const mockRequestStatusesPut: any = vi.fn(() => ({ subscribe: mockSubscribe }));
+  const mockRequestStatusesPut: any = vi.fn(() => ({
+    subscribe: mockSubscribe
+  }));
   return { mockRequestStatusesPut, mockSubscribe };
 });
 
@@ -17,19 +20,23 @@ vi.mock('@vaadin/grid/vaadin-grid-column', () => ({}));
 vi.mock('@vaadin/grid/vaadin-grid-filter', () => ({}));
 vi.mock('@vaadin/grid/vaadin-grid-sort-column', () => ({}));
 vi.mock('@vaadin/grid/vaadin-grid-sorter', () => ({}));
-vi.mock('@vaadin/icons/vaadin-icons', () => ({}));
 vi.mock('@vaadin/text-field', () => ({}));
 vi.mock('@vaadin/notification', () => ({
   Notification: { show: vi.fn() }
 }));
-vi.mock('@vaadin/grid', () => ({}));
 
 // Internal component side-effect registrations
 vi.mock('../../src/components/grid-button-groups/request-controls', () => ({}));
-vi.mock('../../src/icons/iron-icons.js', () => ({}));
-vi.mock('../../src/icons/custom-icons.js', () => ({}));
 vi.mock('../../src/components/notifications/error-notification', () => ({
-  ErrorNotification: class {}
+  ErrorNotification: class {
+    constructor() {
+      const element = document.createElement('div') as HTMLDivElement & {
+        open: ReturnType<typeof vi.fn>;
+      };
+      element.open = vi.fn();
+      return element;
+    }
+  }
 }));
 vi.mock('../../src/components/connection-status-indicator', () => ({}));
 
@@ -64,11 +71,10 @@ vi.mock('../../src/helpers/errorMessage-retriever.js', () => ({
 vi.mock('../../src/helpers/html-meta-manager', () => ({
   updateMetadata: vi.fn()
 }));
-vi.mock('../../src/router/routes.ts', () => ({}));
-vi.mock('@vaadin/router', () => ({}));
 
 // DOrc API
 vi.mock('../../src/apis/dorc-api', () => ({
+  Configuration: class {},
   RequestStatusesApi: class {
     requestStatusesPut = mockRequestStatusesPut;
   }
@@ -112,6 +118,86 @@ describe('PageMonitorRequests', () => {
     el.remove();
     vi.useRealTimers();
     document.body.innerHTML = '';
+  });
+
+  // -------------------------------------------------------
+  // Pause/resume live updates
+  // -------------------------------------------------------
+  describe('toggleAutoRefresh', () => {
+    it('stops the hub connection when pausing', async () => {
+      const hub = (el as any).hubConnection;
+      expect(el.autoRefresh).toBe(true);
+
+      await (el as any).toggleAutoRefresh();
+
+      expect(el.autoRefresh).toBe(false);
+      expect(hub.stop).toHaveBeenCalled();
+    });
+
+    it('restarts the hub connection when resuming while disconnected', async () => {
+      const hub = (el as any).hubConnection;
+      hub.state = 'Disconnected';
+      el.autoRefresh = false;
+      hub.start.mockClear();
+
+      await (el as any).toggleAutoRefresh();
+
+      expect(el.autoRefresh).toBe(true);
+      expect(hub.start).toHaveBeenCalled();
+    });
+
+    it('waits for an in-flight stop before resuming', async () => {
+      const hub = (el as any).hubConnection;
+      let finishStop: (() => void) | undefined;
+      hub.stop.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            hub.state = 'Disconnecting';
+            finishStop = () => {
+              hub.state = 'Disconnected';
+              resolve();
+            };
+          })
+      );
+      hub.start.mockClear();
+
+      await (el as any).toggleAutoRefresh();
+      const resume = (el as any).toggleAutoRefresh();
+
+      expect(el.autoRefresh).toBe(true);
+      expect(hub.start).not.toHaveBeenCalled();
+
+      finishStop?.();
+      await resume;
+
+      expect(hub.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reconnect when paused again during an in-flight stop', async () => {
+      const hub = (el as any).hubConnection;
+      let finishStop: (() => void) | undefined;
+      hub.stop.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            hub.state = 'Disconnecting';
+            finishStop = () => {
+              hub.state = 'Disconnected';
+              resolve();
+            };
+          })
+      );
+      hub.start.mockClear();
+
+      await (el as any).toggleAutoRefresh();
+      const staleResume = (el as any).toggleAutoRefresh();
+      await (el as any).toggleAutoRefresh();
+
+      finishStop?.();
+      await staleResume;
+
+      expect(el.autoRefresh).toBe(false);
+      expect(hub.start).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------------------------------------------
@@ -302,6 +388,15 @@ describe('PageMonitorRequests', () => {
         expect.objectContaining({ Path: 'BuildNumber' })
       );
     });
+
+    it('keeps the same provider across host re-renders', async () => {
+      const before = getDataProvider();
+
+      el.requestUpdate();
+      await el.updateComplete;
+
+      expect(getDataProvider()).toBe(before);
+    });
   });
 
   // -------------------------------------------------------
@@ -361,6 +456,40 @@ describe('PageMonitorRequests', () => {
     });
   });
 
+  describe('dataProvider errors', () => {
+    function callDataProviderWithError(error: unknown) {
+      mockSubscribe.mockImplementationOnce((handlers: any) => {
+        handlers.error?.(error);
+      });
+
+      const grid = el.shadowRoot?.querySelector('#grid') as any;
+      const callback = vi.fn();
+      grid.dataProvider(
+        {
+          page: 0,
+          pageSize: 50,
+          filters: [],
+          sortOrders: []
+        },
+        callback
+      );
+      return callback;
+    }
+
+    it.each([0, 401, 400])(
+      'keeps automatic refresh enabled after request status %s',
+      status => {
+        const hub = (el as any).hubConnection;
+        hub.stop.mockClear();
+
+        callDataProviderWithError({ status, message: `ajax error ${status}` });
+
+        expect(el.autoRefresh).toBe(true);
+        expect(hub.stop).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   // -------------------------------------------------------
   // Details header renderer
   // -------------------------------------------------------
@@ -368,8 +497,10 @@ describe('PageMonitorRequests', () => {
     let root: HTMLElement;
 
     beforeEach(() => {
+      // These are Lit renderer directives now: they return a template rather
+      // than writing into a root, so the test does the rendering.
       root = document.createElement('div');
-      el.detailsHeaderRenderer(root);
+      render(el.detailsHeaderRenderer(), root);
     });
 
     it('renders three filter text inputs', () => {
@@ -417,20 +548,101 @@ describe('PageMonitorRequests', () => {
   describe('details cell renderer', () => {
     it('renders project, environment, and build in a single cell', () => {
       const root = document.createElement('div');
-      const model = {
-        item: {
-          Project: 'TestProject',
-          EnvironmentName: 'production',
-          BuildNumber: '3.1.4'
-        }
+      const item = {
+        Project: 'TestProject',
+        EnvironmentName: 'production',
+        BuildNumber: '3.1.4'
       };
 
-      (el as any).detailsRenderer(root, document.createElement('div'), model);
+      render((el as any).detailsRenderer(item), root);
 
       const text = root.textContent ?? '';
       expect(text).toContain('TestProject');
       expect(text).toContain('production');
       expect(text).toContain('3.1.4');
+    });
+  });
+
+  // -------------------------------------------------------
+  // Id, Status column layout and monitor toolbar
+  // -------------------------------------------------------
+  describe('Id, Status column layout and monitor toolbar', () => {
+    it('renders compact Id header without connection status indicator', () => {
+      const root = document.createElement('div');
+      render(el.idHeaderRenderer(), root);
+
+      expect(root.querySelector('connection-status-indicator')).toBeNull();
+      const sorter = root.querySelector('vaadin-grid-sorter');
+      expect(sorter?.getAttribute('path')).toBe('Id');
+      const input = root.querySelector('vaadin-text-field') as HTMLElement;
+      expect(input?.getAttribute('placeholder')).toBe('Id');
+      expect(input?.style.width).toBe('75px');
+    });
+
+    it('renders Status filter in statusHeaderRenderer without connection status indicator', () => {
+      const root = document.createElement('div');
+      render(el.statusHeaderRenderer(), root);
+
+      expect(root.querySelector('connection-status-indicator')).toBeNull();
+      const input = root.querySelector('vaadin-text-field');
+      expect(input?.getAttribute('placeholder')).toBe('Status');
+    });
+
+    it('renders connection-status-indicator strip above the grid', async () => {
+      el.autoRefresh = true;
+      await el.updateComplete;
+
+      const indicator = el.shadowRoot?.querySelector(
+        'connection-status-indicator'
+      ) as any;
+      expect(indicator).not.toBeNull();
+      expect(indicator?.autoRefresh).toBe(true);
+
+      el.autoRefresh = false;
+      await el.updateComplete;
+
+      expect(indicator?.autoRefresh).toBe(false);
+    });
+
+    it('pairs status text and request-controls inside statusRenderer and removes separate controls column', () => {
+      const root = document.createElement('div');
+      const item = {
+        Id: 2085274,
+        Status: 'Completed',
+        UserEditable: true
+      };
+
+      render((el as any).statusRenderer(item), root);
+
+      const statusCell = root.querySelector('.status-cell');
+      expect(statusCell).not.toBeNull();
+      expect(statusCell?.querySelector('.status-text')?.textContent).toBe(
+        'Completed'
+      );
+      const controls = statusCell?.querySelector('request-controls') as any;
+      expect(controls).not.toBeNull();
+      expect(controls.requestId).toBe(2085274);
+      expect(controls.canRestart).toBe(true);
+
+      const columns = el.shadowRoot?.querySelectorAll(
+        '#grid > vaadin-grid-column'
+      );
+      expect(columns?.length).toBe(6);
+    });
+
+    it('enforces a minimum width on .status-cell and recalculates column widths after loading so all 4 control buttons fit', async () => {
+      const cssText = PageMonitorRequests.styles
+        .map((s: any) => s.cssText ?? '')
+        .join('');
+      expect(cssText).toContain('min-width: 245px');
+
+      const grid = el.shadowRoot?.querySelector('#grid') as any;
+      grid.recalculateColumnWidths = vi.fn();
+
+      (el as any).monitorRequestsLoaded();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+
+      expect(grid.recalculateColumnWidths).toHaveBeenCalled();
     });
   });
 });
