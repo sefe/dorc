@@ -22,7 +22,6 @@ export interface DirectoryPrincipalApiModel {
      */
     DisplayName?: string | null;
     /**
-     * @deprecated
      * @type {string}
      * @memberof DirectoryPrincipalApiModel
      */
@@ -47,4 +46,9 @@ export interface DirectoryPrincipalApiModel {
      * @memberof DirectoryPrincipalApiModel
      */
     Email?: string | null;
+    /**
+     * @type {string}
+     * @memberof DirectoryPrincipalApiModel
+     */
+    SamAccountName?: string | null;
 }

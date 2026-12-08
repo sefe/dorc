@@ -33,11 +33,18 @@ namespace Dorc.Api.WindowsWorker.Tests
 
         private static PasswordResetController NewController(
             FakeReset reset,
-            ILogger<PasswordResetController>? logger = null)
+            ILogger<PasswordResetController>? logger = null,
+            Dictionary<string, string?>? configValues = null)
         {
-            var emptyConfig = new ConfigurationBuilder().Build();
+            var values = configValues ?? new Dictionary<string, string?>
+            {
+                ["WindowsWorker:PasswordReset:UseWorkerProcessIdentity"] = "true"
+            };
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(values)
+                .Build();
             var impersonator = new ServiceAccountImpersonator(
-                emptyConfig, NullLogger<ServiceAccountImpersonator>.Instance);
+                config, NullLogger<ServiceAccountImpersonator>.Instance);
             return new PasswordResetController(
                 reset,
                 impersonator,
@@ -77,6 +84,63 @@ namespace Dorc.Api.WindowsWorker.Tests
                 message.Contains(fixture.Request.CallerIdentity, StringComparison.Ordinal)
                 && message.Contains(fixture.Request.ServerName, StringComparison.Ordinal)
                 && message.Contains(fixture.Request.Username, StringComparison.Ordinal)));
+        }
+
+        [TestMethod]
+        public void MissingServiceAccountConfig_FailsClosedWith500WithoutExecutingReset()
+        {
+            var reset = new FakeReset();
+            var controller = NewController(reset, configValues: new Dictionary<string, string?>());
+
+            var result = controller.Reset(new WorkerPasswordResetRequestApiModel
+            {
+                ServerName = "sql01",
+                Username = "app_user",
+                CallerIdentity = "alice"
+            });
+
+            var status = Assert.IsInstanceOfType<ObjectResult>(result.Result);
+            Assert.AreEqual(500, status.StatusCode);
+            Assert.IsNull(reset.SeenServer);
+        }
+
+        [TestMethod]
+        public void UsernameWithoutPassword_FailsClosedWith500WithoutExecutingReset()
+        {
+            var reset = new FakeReset();
+            var controller = NewController(reset, configValues: new Dictionary<string, string?>
+            {
+                ["WindowsWorker:PasswordReset:Username"] = "svc_reset"
+            });
+
+            var result = controller.Reset(new WorkerPasswordResetRequestApiModel
+            {
+                ServerName = "sql01",
+                Username = "app_user",
+                CallerIdentity = "alice"
+            });
+
+            var status = Assert.IsInstanceOfType<ObjectResult>(result.Result);
+            Assert.AreEqual(500, status.StatusCode);
+            Assert.IsNull(reset.SeenServer);
+        }
+
+        [TestMethod]
+        public void AuditLog_SanitizesControlCharactersInRequestFields()
+        {
+            var reset = new FakeReset();
+            var logger = new CapturingLogger<PasswordResetController>();
+            var controller = NewController(reset, logger);
+
+            var result = controller.Reset(new WorkerPasswordResetRequestApiModel
+            {
+                ServerName = "sql01\r\nforged",
+                Username = "app_user\ninjected",
+                CallerIdentity = "alice\radmin"
+            });
+
+            Assert.IsInstanceOfType<OkObjectResult>(result.Result);
+            Assert.IsTrue(logger.Messages.All(m => !m.Contains('\r') && !m.Contains('\n')));
         }
 
         private static PasswordResetFixture LoadFixture()

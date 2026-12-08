@@ -439,6 +439,12 @@ namespace Dorc.Core
                     })
                     .ToList();
             }
+            catch (Exception ex) when (ex.GetType().Name is "WorkerUnavailableException" or "WorkerRequestRejectedException")
+            {
+                // Propagate worker transport/rejection errors to the API exception filter (503/400)
+                // instead of masking them as a 200 OK discovery result.
+                throw;
+            }
             catch (Exception ex)
             {
                 result.Success = false;

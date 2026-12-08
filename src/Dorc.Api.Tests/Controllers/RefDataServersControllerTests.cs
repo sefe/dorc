@@ -80,6 +80,29 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
+        public async Task OperatingSystemProbeAllowsAdminForUnregisteredServer()
+        {
+            _controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.Name, "AdminUser"),
+                new Claim(ClaimTypes.Role, "Admin")
+            }, "TestAuth"));
+            _serversPersistentSource.GetServer("new-server.corp.example", _controller.User)
+                .Returns((ServerApiModel?)null);
+            _windowsWorkerClient
+                .GetServerOperatingSystemAsync("new-server.corp.example", CancellationToken.None)
+                .Returns(new ServerOperatingSystemApiModel { ProductName = "Windows Server 2022" });
+
+            var result = await _controller.GetServerOperatingFromTarget(
+                "new-server.corp.example",
+                CancellationToken.None);
+
+            Assert.IsInstanceOfType<OkObjectResult>(result);
+            await _windowsWorkerClient.Received(1)
+                .GetServerOperatingSystemAsync("new-server.corp.example", CancellationToken.None);
+        }
+
+        [TestMethod]
         public async Task OperatingSystemProbeUsesRegisteredCanonicalServerName()
         {
             _serversPersistentSource.GetServer("server01", _controller.User)

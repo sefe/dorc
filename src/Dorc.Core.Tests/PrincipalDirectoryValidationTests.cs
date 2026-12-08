@@ -40,6 +40,7 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(PrincipalDirectory.IsValidSearchTerm("Smith (Contractor)"));
             Assert.IsTrue(PrincipalDirectory.IsValidSearchTerm("O'Brien-Smith"));
             Assert.IsTrue(PrincipalDirectory.IsValidSearchTerm("user_123.test"));
+            Assert.IsTrue(PrincipalDirectory.IsValidSearchTerm("alice@contoso.com"));
         }
 
         [TestMethod]

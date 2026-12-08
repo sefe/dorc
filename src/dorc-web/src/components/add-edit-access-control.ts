@@ -397,7 +397,7 @@ export class AddEditAccessControl extends LitElement {
     const access = item as Partial<AccessControlApiModel>;
     const pid = principal.PrincipalId ?? access.Pid ?? '';
     const sid = principal.OnPremisesSid ?? access.Sid ?? '';
-    const label = principal.Username ?? access.Name ?? '';
+    const label = principal.Username ?? '';
 
     const hasAdditionalId = pid && pid !== label;
     const additionalId = hasAdditionalId ? pid : sid;

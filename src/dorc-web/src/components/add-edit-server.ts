@@ -196,11 +196,15 @@ export class AddEditServer extends LitElement {
         },
         error: err => {
           const notification = new WarningNotification();
+          const detail =
+            err?.response?.error ??
+            err?.response?.ExceptionMessage ??
+            (typeof err?.response === 'string'
+              ? err.response
+              : err?.message ?? 'Unknown error');
           notification.setAttribute(
             'warningMessage',
-            `Unable to read Server Information from Target: ${
-              err.response.ExceptionMessage
-            } Just select your OS manually to save.`
+            `Unable to read Server Information from Target: ${detail} Just select your OS manually to save.`
           );
           this.shadowRoot?.appendChild(notification);
           notification.open();
