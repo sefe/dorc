@@ -94,7 +94,8 @@ namespace Dorc.PersistentData.Sources
             string NormalizedHost,
             int? ExplicitPort,
             string? InstanceName,
-            bool IsCustomNamedPipe = false);
+            bool IsCustomNamedPipe = false,
+            bool IsNamedPipe = false);
 
         public IEnumerable<DatabaseApiModel> GetDatabasesForServerName(string serverName)
         {
@@ -290,7 +291,7 @@ namespace Dorc.PersistentData.Sources
                 && string.Equals(segments[2].Trim(), "sql", StringComparison.OrdinalIgnoreCase)
                 && string.Equals(segments[3].Trim(), "query", StringComparison.OrdinalIgnoreCase))
             {
-                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: null);
+                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: null, IsNamedPipe: true);
                 return true;
             }
 
@@ -309,7 +310,7 @@ namespace Dorc.PersistentData.Sources
                 string? instanceName = string.Equals(rawInstance, "MSSQLSERVER", StringComparison.OrdinalIgnoreCase)
                     ? null
                     : rawInstance;
-                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: instanceName);
+                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: instanceName, IsNamedPipe: true);
                 return true;
             }
 
@@ -317,7 +318,8 @@ namespace Dorc.PersistentData.Sources
                 normalizedHost,
                 ExplicitPort: null,
                 InstanceName: null,
-                IsCustomNamedPipe: true);
+                IsCustomNamedPipe: true,
+                IsNamedPipe: true);
             return true;
         }
 
@@ -421,9 +423,10 @@ namespace Dorc.PersistentData.Sources
                     return true;
                 }
 
-                // A named instance without an explicit port and a non-default explicit TCP port on
-                // the same host may refer to the same SQL Server instance; fail closed.
-                return !string.IsNullOrEmpty(implicitEndpoint.InstanceName);
+                // A named instance without an explicit port, or any named-pipe endpoint (whose
+                // TCP port is unknown), may refer to the same SQL Server instance as a non-default
+                // explicit TCP port on the same host; fail closed.
+                return !string.IsNullOrEmpty(implicitEndpoint.InstanceName) || implicitEndpoint.IsNamedPipe;
             }
 
             if (string.IsNullOrEmpty(left.InstanceName) && string.IsNullOrEmpty(right.InstanceName))

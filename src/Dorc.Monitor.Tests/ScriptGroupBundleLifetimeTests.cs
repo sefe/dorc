@@ -56,9 +56,9 @@ namespace Dorc.Monitor.Tests
         {
             var source = Substitute.For<IDeploymentCredentialSource>();
             source.Description.Returns("test");
-            source.Resolve(DeploymentTier.Production)
+            source.Resolve(DeploymentTier.Production, Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(ProdAccount, "prod-password"));
-            source.Resolve(DeploymentTier.NonProduction)
+            source.Resolve(DeploymentTier.NonProduction, Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(NonProdAccount, "nonprod-password"));
             return source;
         }
@@ -200,7 +200,7 @@ namespace Dorc.Monitor.Tests
 
             DispatchExpectingFailure(dispatcher, isProduction);
 
-            _credentialSource.Received(1).Resolve(expectedTier);
+            _credentialSource.Received(1).Resolve(expectedTier, Arg.Any<CancellationToken>());
             _configValues.DidNotReceiveWithAnyArgs().GetConfigValue(default!);
             evidenceCapture.Received(1).Prepare(
                 Arg.Any<ScriptGroup>(),
@@ -215,7 +215,7 @@ namespace Dorc.Monitor.Tests
         {
             var emptyCredentialSource = Substitute.For<IDeploymentCredentialSource>();
             emptyCredentialSource.Description.Returns("vault");
-            emptyCredentialSource.Resolve(Arg.Any<DeploymentTier>()).Returns((DeploymentCredential?)null);
+            emptyCredentialSource.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<CancellationToken>()).Returns((DeploymentCredential?)null);
 
             var evidenceCapture = Substitute.For<IPowerShellEvidenceCapture>();
             var dispatcher = new ScriptDispatcher(
@@ -241,7 +241,7 @@ namespace Dorc.Monitor.Tests
                 CancellationToken.None);
 
             Assert.IsFalse(succeeded);
-            emptyCredentialSource.Received(1).Resolve(DeploymentTier.Production);
+            emptyCredentialSource.Received(1).Resolve(DeploymentTier.Production, Arg.Any<CancellationToken>());
             evidenceCapture.DidNotReceiveWithAnyArgs().Prepare(default!, default, default, default, default!);
             _pipeServer.DidNotReceiveWithAnyArgs().Start(default!, default!, default!, default);
             _configValues.DidNotReceiveWithAnyArgs().GetConfigValue(default!);
@@ -256,7 +256,7 @@ namespace Dorc.Monitor.Tests
         {
             var emptyCredentialSource = Substitute.For<IDeploymentCredentialSource>();
             emptyCredentialSource.Description.Returns("vault");
-            emptyCredentialSource.Resolve(Arg.Any<DeploymentTier>()).Returns((DeploymentCredential?)null);
+            emptyCredentialSource.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<CancellationToken>()).Returns((DeploymentCredential?)null);
 
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.GetRequest(55).Returns(new DeploymentRequestApiModel
@@ -309,7 +309,7 @@ namespace Dorc.Monitor.Tests
                 CancellationToken.None);
 
             Assert.IsFalse(succeeded);
-            emptyCredentialSource.Received(1).Resolve(expectedTier);
+            emptyCredentialSource.Received(1).Resolve(expectedTier, Arg.Any<CancellationToken>());
             _pipeServer.DidNotReceiveWithAnyArgs().Start(default!, default!, default!, default);
             _configValues.DidNotReceiveWithAnyArgs().GetConfigValue(default!);
         }
@@ -390,7 +390,7 @@ namespace Dorc.Monitor.Tests
         {
             var source = Substitute.For<IDeploymentCredentialSource>();
             source.Description.Returns("test");
-            source.Resolve(Arg.Any<DeploymentTier>())
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             return source;
         }

@@ -51,7 +51,7 @@ namespace Dorc.Monitor.Tests
         {
             var source = Substitute.For<IDeploymentCredentialSource>();
             source.Description.Returns("test");
-            source.Resolve(Arg.Any<DeploymentTier>())
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             return source;
         }

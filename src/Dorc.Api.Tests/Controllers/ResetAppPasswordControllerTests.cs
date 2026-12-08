@@ -457,6 +457,8 @@ namespace Dorc.Api.Tests.Controllers
         [DataRow("sql01.corp.local", @"sql01.corp.local\INST_PROD", false)]
         [DataRow("sql01.dev.local", "sql01.prod.local", false)]
         [DataRow(@"np:\\sql01.corp.local\pipe\sql\query", "tcp:sql01.corp.local", true)]
+        [DataRow(@"np:\\sql01\pipe\sql\query", "sql01,1444", true)]
+        [DataRow("sql01,1444", @"np:\\sql01\pipe\sql\query", true)]
         [DataRow(@"np:\\sql01\pipe\MSSQL$INST01\sql\query", @"sql01\INST01", true)]
         [DataRow(@"np:\\sql01\pipe\MSSQL$INST01\sql\query", @"sql01\INST02", false)]
         [DataRow(@"\\sql01\pipe\CustomAliasPipe", @"sql01\INST02", true)]

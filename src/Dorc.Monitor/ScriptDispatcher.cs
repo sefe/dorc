@@ -77,13 +77,7 @@ namespace Dorc.Monitor
             // key names and the same production boolean is four places for a security decision
             // to drift.
             var tier = isProduction ? DeploymentTier.Production : DeploymentTier.NonProduction;
-            using var credential = _credentialSource is VaultDeploymentCredentialSource or ConfigValueDeploymentCredentialSource || cancellationToken.CanBeCanceled
-                ? _credentialSource.Resolve(tier, cancellationToken)
-                    ?? (!cancellationToken.IsCancellationRequested
-                        && _credentialSource is not (VaultDeploymentCredentialSource or ConfigValueDeploymentCredentialSource)
-                            ? _credentialSource.Resolve(tier)
-                            : null)
-                : _credentialSource.Resolve(tier);
+            using var credential = _credentialSource.Resolve(tier, cancellationToken);
 
             if (credential == null)
             {
