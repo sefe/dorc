@@ -9,6 +9,7 @@ using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Runner.Logger;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 
 namespace Dorc.NetFramework.PowerShell
 {
