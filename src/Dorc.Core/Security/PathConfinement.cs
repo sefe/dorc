@@ -79,6 +79,15 @@ namespace Dorc.Core.Security
             }
 
             value = SourceHost.NormalizeExtendedUnc(value);
+
+            // A POSIX-rooted path (single leading '/') containing a backslash is ambiguous:
+            // on Linux '\' is a literal filename character while Canonicalise treats it as a
+            // separator, which could let '/tmp/root\sibling' pass confinement under '/tmp/root'.
+            if (value.Length > 1 && value[0] == '/' && value[1] != '/' && value.Contains('\\'))
+            {
+                return null;
+            }
+
             value = value.Replace('/', '\\');
 
             var root = ExtractRoot(value, out var remainder);

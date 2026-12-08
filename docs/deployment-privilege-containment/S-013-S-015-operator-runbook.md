@@ -90,7 +90,7 @@ $offSharePaths = @(
 
 foreach ($root in $roots) {
     Write-Host "=== $root ==="
-    Get-ChildItem -Path $root -Recurse -Include *.ps1,*.psm1 -ErrorAction Stop |
+    Get-ChildItem -Path $root -Recurse -Force -Include *.ps1,*.psm1 -ErrorAction Stop |
         Select-String -Pattern ($keys -join '|') -ErrorAction Stop |
         Select-Object Path, LineNumber, Line |
         Format-List
@@ -98,9 +98,9 @@ foreach ($root in $roots) {
 
 foreach ($scriptPath in $offSharePaths) {
     Write-Host "=== Off-share: $scriptPath ==="
-    $item = Get-Item -LiteralPath $scriptPath -ErrorAction Stop
+    $item = Get-Item -LiteralPath $scriptPath -Force -ErrorAction Stop
     $targets = if ($item.PSIsContainer) {
-        Get-ChildItem -LiteralPath $item.FullName -Recurse -File -ErrorAction Stop |
+        Get-ChildItem -LiteralPath $item.FullName -Recurse -Force -File -ErrorAction Stop |
             Where-Object { $_.Extension -in '.ps1', '.psm1' }
     } else {
         @($item)

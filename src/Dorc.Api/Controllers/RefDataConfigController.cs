@@ -89,10 +89,12 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status400BadRequest)]
         [SwaggerResponse(StatusCodes.Status403Forbidden)]
         [SwaggerResponse(StatusCodes.Status404NotFound)]
-        public IActionResult PutScriptVisibility(int id, [FromBody] ConfigValueScriptVisibilityApiModel model)
+        public IActionResult PutScriptVisibility(int id, [FromBody] ConfigValueScriptVisibilityApiModel? model)
         {
             if (!_rolePrivilegesChecker.IsAdmin(User))
                 return Forbid();
+            if (model == null)
+                return BadRequest("Script visibility payload is required.");
             try
             {
                 return Ok(_configValuesPersistentSource.UpdateConfigValueScriptVisibility(id, model.VisibleToScripts));
