@@ -43,12 +43,19 @@ namespace Dorc.Monitor.Security
                 return true;
             }
 
-            if (!Directory.Exists(planStorageRoot))
+            if (!Directory.Exists(normalizedRoot))
             {
                 return true;
             }
 
-            var lockPath = Path.Join(planStorageRoot, InstanceLockFileName);
+            var lockPath = Path.GetFullPath(Path.Join(normalizedRoot, InstanceLockFileName));
+            var expectedPrefix = normalizedRoot + Path.DirectorySeparatorChar;
+            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!lockPath.StartsWith(expectedPrefix, pathComparison))
+            {
+                return false;
+            }
+
             try
             {
                 var stream = new FileStream(

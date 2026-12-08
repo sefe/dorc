@@ -89,6 +89,8 @@ internal sealed class PipeBackedTerraformDispatcher : ITerraformDispatcher
         int requestId,
         bool isProduction,
         string environmentName,
+        string? executionIdentityReference,
+        Dorc.Monitor.RequestExecutionIdentityAdoption identityAdoption,
         StringBuilder resultLogBuilder,
         Dorc.Monitor.RunnerProcess.TerraformRunnerOperations terreformOperation,
         CancellationToken cancellationToken)
