@@ -16,7 +16,7 @@ namespace Dorc.Core.Lamar
             // gate used to track here.
             For<IDaemonStatusProbe>().Use<DaemonStatusProbe>();
 
-            For<IDeployLibrary>().Use<DeployLibrary>();
+            For<IDeploymentRequestSubmitter>().Use<DeploymentRequestSubmitter>();
 
             For<IPropertyEncryptor>().Use(x =>
             {

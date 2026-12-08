@@ -25,9 +25,9 @@ registerStyles(
 registerStyles(
   'vaadin-tab',
   css`
-      :host([orientation^='vertical']) {
-          min-height: var(--lumo-size-s);
-      }
+    :host([orientation^='vertical']) {
+      min-height: var(--lumo-size-s);
+    }
   `
 );
 
@@ -40,6 +40,16 @@ registerStyles(
       width: min(90vw, 650px);
       max-height: 85vh;
       max-height: 85dvh;
+    }
+
+    /*
+     * Resizable dialogs switch the overlay to a flex container with
+     * overflow: visible; without min-width: 0 the content part's
+     * min-content width (e.g. a wide table) beats the overlay's fixed
+     * width and paints outside the card instead of scrolling inside it.
+     */
+    [part='content'] {
+      min-width: 0;
     }
 
     /*
@@ -66,6 +76,30 @@ registerStyles(
   `
 );
 
+registerStyles(
+  'vaadin-confirm-dialog-overlay',
+  css`
+    :host([theme~='deploy-preview']) [part='overlay'] {
+      width: min(95vw, 900px);
+    }
+
+    :host([theme~='deploy-preview']) [part='footer'] {
+      background: var(--lumo-base-color);
+      border-top: none;
+    }
+
+    :host([theme~='deploy-preview']) [part='header'] {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    :host([theme~='deploy-preview']) [part='header'] vaadin-button {
+      margin-inline-start: auto;
+    }
+  `
+);
+
 // Mobile-only: stretch combo-boxes to fill the row so they don't get squeezed.
 // On desktop, leave sizing to the local component styles (some pages set
 // `min-width: 490px` etc. that would conflict with a global `width: 100%`).
@@ -88,7 +122,7 @@ registerStyles(
   'vaadin-button',
   css`
     @media (max-width: 768px) {
-      :host([theme~='icon']) {
+      :host([theme~='icon']:not([theme~='drawer-shortcut-close'])) {
         min-width: 44px;
         min-height: 44px;
       }

@@ -3,6 +3,7 @@ using Dorc.Core;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
 using Dorc.Core.HighAvailability;
+using Dorc.Monitor.Notifications;
 using Dorc.Monitor.RequestProcessors;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -18,12 +19,15 @@ namespace Dorc.Monitor
         private readonly IRequestsPersistentSource requestsPersistentSource;
         private readonly IDeploymentEventsPublisher eventPublisher;
         private readonly IDistributedLockService distributedLockService;
+        private readonly IDeploymentNotificationSink notificationSink;
+        private readonly ILoggerFactory loggerFactory;
 
         private DeploymentRequestDetailSerializer serializer = new DeploymentRequestDetailSerializer();
 
         private bool disposedValue;
         private ConcurrentDictionary<string, int> environmentRequestIdRunning = new ConcurrentDictionary<string, int>();
         private readonly ConcurrentDictionary<string, DateTime> environmentLockBackoff = new ConcurrentDictionary<string, DateTime>();
+        private readonly ConcurrentDictionary<string, HashSet<int>> pendingOrphanRecoveryByEnv = new ConcurrentDictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
         // Internal (not private) so the unit tests can pin the backoff window.
         internal static readonly TimeSpan LockBackoffDuration = TimeSpan.FromSeconds(30);
         private const int EnvironmentLockAcquireTimeoutMs = 300000;
@@ -45,7 +49,9 @@ namespace Dorc.Monitor
             IDeploymentRequestProcessesPersistentSource processesPersistentSource,
             IRequestsPersistentSource requestsPersistentSource,
             IDeploymentEventsPublisher eventPublisher,
-            IDistributedLockService distributedLockService)
+            IDistributedLockService distributedLockService,
+            IDeploymentNotificationSink notificationSink,
+            ILoggerFactory loggerFactory)
         {
             this.logger = logger;
             this.serviceProvider = serviceProvider;
@@ -53,6 +59,8 @@ namespace Dorc.Monitor
             this.requestsPersistentSource = requestsPersistentSource;
             this.eventPublisher = eventPublisher;
             this.distributedLockService = distributedLockService;
+            this.notificationSink = notificationSink;
+            this.loggerFactory = loggerFactory;
         }
 
         /// <summary>
@@ -73,6 +81,23 @@ namespace Dorc.Monitor
                 }
             });
             OnPublishTaskCreated?.Invoke(task);
+        }
+
+        private void FireNotification(
+            DeploymentRequestApiModel request,
+            string finalStatus,
+            DateTimeOffset startedTime,
+            DateTimeOffset completedTime)
+        {
+            DeploymentNotificationDispatch.FireAndForget(this.notificationSink, this.logger, request, finalStatus, startedTime, completedTime);
+        }
+
+        private void FireBatchNotification(
+            IReadOnlyCollection<DeploymentRequestApiModel> requests,
+            string finalStatus,
+            DateTimeOffset completedTime)
+        {
+            DeploymentNotificationDispatch.FireAndForgetBatch(this.notificationSink, this.logger, requests, finalStatus, completedTime);
         }
 
         // NOTE: AbandonRequests handles truly stale requests (>24 hours in Running state).
@@ -117,12 +142,19 @@ namespace Dorc.Monitor
 
             if (updatedCount > 0)
             {
-                SwitchDeploymentResultsStatus(
-                    requestsToCancel,
-                    Methods.Cancel,
+                foreach (var status in new[]
+                {
                     DeploymentResultStatus.Pending,
-                    DeploymentResultStatus.Cancelled,
-                    monitorCancellationToken);
+                    DeploymentResultStatus.WaitingConfirmation,
+                    DeploymentResultStatus.Confirmed,
+                    DeploymentResultStatus.Running
+                })
+                    SwitchDeploymentResultsStatus(
+                        requestsToCancel,
+                        Methods.Cancel,
+                        status,
+                        DeploymentResultStatus.Cancelled,
+                        monitorCancellationToken);
             }
         }
 
@@ -141,41 +173,108 @@ namespace Dorc.Monitor
             {
                 var runningIdsString = string.Join(',', runningRequests.Select(r => r.Id));
 
-                this.logger.LogWarning(
-                    "Found {Count} requests in 'Running' state from a previous instance. Resuming as Pending: [{Ids}]",
-                    runningRequests.Count, runningIdsString);
-
-                // Per-request transitions to ensure events are only published for requests this
-                // instance actually transitioned. A batch call returns only a count, making it
-                // impossible to determine which specific IDs were transitioned vs already handled
-                // by a concurrent startup instance (AC-7: event per transition, not per attempt).
-                int resumedCount = 0;
-                var resumedIds = new List<int>();
-                foreach (var request in runningRequests)
-                {
-                    int transitioned = this.requestsPersistentSource.SwitchDeploymentRequestStatuses(
-                        new List<DeploymentRequestApiModel> { request },
-                        DeploymentRequestStatus.Running,
-                        DeploymentRequestStatus.Pending);
-
-                    if (transitioned == 0) continue;
-
-                    resumedCount++;
-                    resumedIds.Add(request.Id);
-                    PublishRequestStatusChangedSafe(new DeploymentRequestEventData(
-                        RequestId: request.Id,
-                        Status: DeploymentRequestStatus.Pending.ToString(),
-                        StartedTime: null,
-                        CompletedTime: null,
-                        Timestamp: DateTimeOffset.UtcNow
-                    ));
-                }
-
-                if (resumedCount > 0)
+                if (this.distributedLockService.IsEnabled)
                 {
                     this.logger.LogWarning(
-                        "Resumed {ResumedCount} of {TotalFound} stale Running request(s) as Pending. IDs [{Ids}]",
-                        resumedCount, runningRequests.Count, string.Join(',', resumedIds));
+                        "Found {Count} requests in 'Running' state ({Ids}) with distributed locking enabled. " +
+                        "Attempting per-environment lock acquisition so only orphaned requests (not held by an active peer Monitor) are resumed as Pending.",
+                        runningRequests.Count, runningIdsString);
+
+                    int resumedCount = 0;
+                    var resumedIds = new List<int>();
+                    foreach (var envGroup in runningRequests
+                        .GroupBy(r => r.EnvironmentName, StringComparer.OrdinalIgnoreCase)
+                        .Where(envGroup => !string.IsNullOrWhiteSpace(envGroup.Key)))
+                    {
+                        var resourceKey = $"env:{envGroup.Key}";
+                        using var envLock = this.distributedLockService
+                            .TryAcquireLockAsync(resourceKey, 30000, CancellationToken.None)
+                            .GetAwaiter()
+                            .GetResult();
+
+                        if (envLock == null)
+                        {
+                            var orphanSet = this.pendingOrphanRecoveryByEnv.GetOrAdd(envGroup.Key, _ => new HashSet<int>());
+                            lock (orphanSet)
+                            {
+                                foreach (var r in envGroup)
+                                {
+                                    orphanSet.Add(r.Id);
+                                }
+                            }
+                            this.logger.LogInformation(
+                                "Environment '{EnvironmentName}' lock could not be acquired at startup; queued Running request(s) [{Ids}] for orphan reconciliation on subsequent polls.",
+                                envGroup.Key, string.Join(',', envGroup.Select(r => r.Id)));
+                            continue;
+                        }
+
+                        this.pendingOrphanRecoveryByEnv.TryRemove(envGroup.Key, out _);
+                        foreach (var request in envGroup)
+                        {
+                            int transitioned = this.requestsPersistentSource.SwitchDeploymentRequestStatuses(
+                                new List<DeploymentRequestApiModel> { request },
+                                DeploymentRequestStatus.Running,
+                                DeploymentRequestStatus.Pending);
+
+                            if (transitioned == 0) continue;
+
+                            resumedCount++;
+                            resumedIds.Add(request.Id);
+                            PublishRequestStatusChangedSafe(new DeploymentRequestEventData(
+                                RequestId: request.Id,
+                                Status: DeploymentRequestStatus.Pending.ToString(),
+                                StartedTime: null,
+                                CompletedTime: null,
+                                Timestamp: DateTimeOffset.UtcNow
+                            ));
+                        }
+                    }
+
+                    if (resumedCount > 0)
+                    {
+                        this.logger.LogWarning(
+                            "Resumed {ResumedCount} of {TotalFound} orphaned Running request(s) as Pending under per-environment lock. IDs [{Ids}]",
+                            resumedCount, runningRequests.Count, string.Join(',', resumedIds));
+                    }
+                }
+                else
+                {
+                    this.logger.LogWarning(
+                        "Found {Count} requests in 'Running' state from a previous instance. Resuming as Pending: [{Ids}]",
+                        runningRequests.Count, runningIdsString);
+
+                    // Per-request transitions to ensure events are only published for requests this
+                    // instance actually transitioned. A batch call returns only a count, making it
+                    // impossible to determine which specific IDs were transitioned vs already handled
+                    // by a concurrent startup instance (AC-7: event per transition, not per attempt).
+                    int resumedCount = 0;
+                    var resumedIds = new List<int>();
+                    foreach (var request in runningRequests)
+                    {
+                        int transitioned = this.requestsPersistentSource.SwitchDeploymentRequestStatuses(
+                            new List<DeploymentRequestApiModel> { request },
+                            DeploymentRequestStatus.Running,
+                            DeploymentRequestStatus.Pending);
+
+                        if (transitioned == 0) continue;
+
+                        resumedCount++;
+                        resumedIds.Add(request.Id);
+                        PublishRequestStatusChangedSafe(new DeploymentRequestEventData(
+                            RequestId: request.Id,
+                            Status: DeploymentRequestStatus.Pending.ToString(),
+                            StartedTime: null,
+                            CompletedTime: null,
+                            Timestamp: DateTimeOffset.UtcNow
+                        ));
+                    }
+
+                    if (resumedCount > 0)
+                    {
+                        this.logger.LogWarning(
+                            "Resumed {ResumedCount} of {TotalFound} stale Running request(s) as Pending. IDs [{Ids}]",
+                            resumedCount, runningRequests.Count, string.Join(',', resumedIds));
+                    }
                 }
             }
 
@@ -195,24 +294,29 @@ namespace Dorc.Monitor
                     "Found {Count} stale requests in 'Requesting' state from a previous instance. Cancelling IDs [{Ids}]",
                     requestingRequests.Count, requestingIdsString);
 
-                int cancelledCount = this.requestsPersistentSource.SwitchDeploymentRequestStatuses(
-                    requestingRequests,
-                    DeploymentRequestStatus.Requesting,
-                    DeploymentRequestStatus.Cancelled,
-                    DateTimeOffset.Now);
+                // Per-request transitions, as for the Running->Pending resume above (AC-7:
+                // event/notification per transition this instance won, not per attempt).
+                var cancelledTime = DateTimeOffset.Now;
+                var cancelledRequests = requestingRequests
+                    .Where(request => this.requestsPersistentSource.SwitchDeploymentRequestStatuses(
+                        new List<DeploymentRequestApiModel> { request },
+                        DeploymentRequestStatus.Requesting,
+                        DeploymentRequestStatus.Cancelled,
+                        cancelledTime) > 0)
+                    .ToList();
 
-                if (cancelledCount > 0)
+                if (cancelledRequests.Count > 0)
                 {
                     this.requestsPersistentSource.SwitchDeploymentResultsStatuses(
-                        requestingRequests,
+                        cancelledRequests,
                         DeploymentResultStatus.Pending,
                         DeploymentResultStatus.Cancelled);
 
-                    foreach (var id in requestingIds)
+                    foreach (var request in cancelledRequests)
                     {
-                        TerminateRunnerProcesses(id);
+                        TerminateRunnerProcesses(request.Id);
                         PublishRequestStatusChangedSafe(new DeploymentRequestEventData(
-                            RequestId: id,
+                            RequestId: request.Id,
                             Status: DeploymentRequestStatus.Cancelled.ToString(),
                             StartedTime: null,
                             CompletedTime: null,
@@ -220,9 +324,13 @@ namespace Dorc.Monitor
                         ));
                     }
 
+                    // One notification for the whole sweep: a restart can cancel many requests at
+                    // once, and the sink groups them per requester so nobody gets a burst of DMs.
+                    FireBatchNotification(cancelledRequests, DeploymentRequestStatus.Cancelled.ToString(), cancelledTime);
+
                     this.logger.LogWarning(
-                        "Cancelled {CancelledCount} stale Requesting request(s). IDs [{Ids}]",
-                        cancelledCount, requestingIdsString);
+                        "Cancelled {CancelledCount} of {FoundCount} stale Requesting request(s). Cancelled IDs [{Ids}]",
+                        cancelledRequests.Count, requestingRequests.Count, string.Join(',', cancelledRequests.Select(r => r.Id)));
                 }
             }
         }
@@ -251,6 +359,9 @@ namespace Dorc.Monitor
 
                 var updatedRequestCount = 0;
                 var updatedIds = new List<int>();
+                var switchedRequests = new List<DeploymentRequestApiModel>();
+
+                var switchedTime = DateTimeOffset.Now;
 
                 foreach (var request in requests)
                 {
@@ -263,7 +374,7 @@ namespace Dorc.Monitor
                         new List<DeploymentRequestApiModel> { request },
                         fromStatus,
                         toStatus,
-                        DateTimeOffset.Now);
+                        switchedTime);
 
                     if (switched > 0)
                     {
@@ -277,8 +388,15 @@ namespace Dorc.Monitor
                             CompletedTime: null,
                             Timestamp: DateTimeOffset.UtcNow
                         ));
+                        // Collect only the transitions this monitor instance won, so a
+                        // concurrent monitor cannot DM the same requester twice.
+                        switchedRequests.Add(request);
                     }
                 }
+
+                // One notification for the whole sweep rather than one per request; the sink
+                // groups by requester so a bulk cancel or abandon is a single DM per person.
+                FireBatchNotification(switchedRequests, toStatus.ToString(), switchedTime);
 
                 if (updatedRequestCount == requestToSwitchCount)
                 {
@@ -376,6 +494,12 @@ namespace Dorc.Monitor
                 var restartedIds = requestsRestartedByThisMonitor.Select(r => r.Id).ToList();
                 var restartedIdsString = string.Join(',', restartedIds);
 
+                restartedIds.ForEach(id =>
+                {
+                    TerminateRequestExecution(id, requestCancellationSources);
+                    TerminateRunnerProcesses(id);
+                });
+
                 // Clear deployment results only for requests we actually restarted.
                 try
                 {
@@ -390,8 +514,6 @@ namespace Dorc.Monitor
 
                 restartedIds.ForEach(id =>
                 {
-                    TerminateRequestExecution(id, requestCancellationSources);
-                    TerminateRunnerProcesses(id);
                     PublishRequestStatusChangedSafe(new DeploymentRequestEventData(
                         RequestId: id,
                         Status: DeploymentRequestStatus.Pending.ToString(),
@@ -427,10 +549,17 @@ namespace Dorc.Monitor
                         DeploymentRequestStatus.Confirmed,
                         DeploymentRequestStatus.Paused,
                         isProduction)
+                .Concat(this.requestsPersistentSource
+                    .GetRequestsWithStatus(DeploymentRequestStatus.WaitingConfirmation, isProduction))
                 .OrderBy(request => request.Id)
                 .ToList();
 
-            // Group by environment and filter to only environments without Running requests
+            if (this.distributedLockService.IsEnabled && !this.pendingOrphanRecoveryByEnv.IsEmpty)
+            {
+                ReconcileDeferredOrphanRunningRequests(allRelevantRequests, monitorCancellationToken);
+            }
+
+            // Group by environment and filter to only environments without Running or WaitingConfirmation requests
             // and where the first request (by ID) is not Paused.
             var environmentRequestGroupsToExecute = allRelevantRequests
                 .GroupBy(
@@ -439,9 +568,10 @@ namespace Dorc.Monitor
                         request,
                         this.serializer.Deserialize(request.RequestDetails)))
                 .Where(environmentRequestGroup =>
-                    // No Running requests in this environment
+                    // No Running or WaitingConfirmation requests in this environment
                     environmentRequestGroup.All(envRequest =>
-                        envRequest.Request.Status != DeploymentRequestStatus.Running.ToString()) &&
+                        envRequest.Request.Status != DeploymentRequestStatus.Running.ToString() &&
+                        envRequest.Request.Status != DeploymentRequestStatus.WaitingConfirmation.ToString()) &&
                     // The first (earliest by ID) request must not be Paused.
                     // If Request 3 is Paused, Requests 4,5 are blocked.
                     // But if Request 4 is Paused, Request 3 can still run (it's before the pause).
@@ -516,6 +646,17 @@ namespace Dorc.Monitor
                                 this.logger.LogInformation(
                                     $"Request {requestToExecute.Request.Id} status changed to '{currentRequest?.Status ?? "null"}' while waiting for lock. Skipping execution.");
                                 return; // Lock will be released in finally block
+                            }
+
+                            // Refresh RequestDetails if it was updated after initial poll (e.g. MakeLikeProdController
+                            // resolving AllRequestIds on bundled requests after creating the individual requests).
+                            if (!string.IsNullOrWhiteSpace(currentRequest.RequestDetails) &&
+                                !string.Equals(currentRequest.RequestDetails, requestToExecute.Request.RequestDetails, StringComparison.Ordinal))
+                            {
+                                requestToExecute.Request.RequestDetails = currentRequest.RequestDetails;
+                                requestToExecute = new RequestToProcessDto(
+                                    requestToExecute.Request,
+                                    this.serializer.Deserialize(currentRequest.RequestDetails));
                             }
                         }
 
@@ -595,6 +736,67 @@ namespace Dorc.Monitor
             return requestGroupExecutionTasks.ToArray();
         }
 
+        private void ReconcileDeferredOrphanRunningRequests(List<DeploymentRequestApiModel> allRelevantRequests, CancellationToken monitorCancellationToken)
+        {
+            foreach (var kvp in this.pendingOrphanRecoveryByEnv.ToArray())
+            {
+                var envName = kvp.Key;
+                var orphanIds = kvp.Value;
+                if (this.environmentRequestIdRunning.ContainsKey(envName))
+                {
+                    continue;
+                }
+
+                List<DeploymentRequestApiModel> candidates;
+                lock (orphanIds)
+                {
+                    candidates = allRelevantRequests
+                        .Where(r => string.Equals(r.EnvironmentName, envName, StringComparison.OrdinalIgnoreCase)
+                            && r.Status == DeploymentRequestStatus.Running.ToString()
+                            && orphanIds.Contains(r.Id))
+                        .ToList();
+                }
+
+                if (candidates.Count == 0)
+                {
+                    this.pendingOrphanRecoveryByEnv.TryRemove(envName, out _);
+                    continue;
+                }
+
+                using var envLock = this.distributedLockService
+                    .TryAcquireLockAsync($"env:{envName}", 30000, monitorCancellationToken)
+                    .GetAwaiter()
+                    .GetResult();
+
+                if (envLock == null)
+                {
+                    continue;
+                }
+
+                foreach (var request in candidates)
+                {
+                    int transitioned = this.requestsPersistentSource.SwitchDeploymentRequestStatuses(
+                        new List<DeploymentRequestApiModel> { request },
+                        DeploymentRequestStatus.Running,
+                        DeploymentRequestStatus.Pending);
+
+                    if (transitioned > 0)
+                    {
+                        request.Status = DeploymentRequestStatus.Pending.ToString();
+                        PublishRequestStatusChangedSafe(new DeploymentRequestEventData(
+                            RequestId: request.Id,
+                            Status: DeploymentRequestStatus.Pending.ToString(),
+                            StartedTime: null,
+                            CompletedTime: null,
+                            Timestamp: DateTimeOffset.UtcNow
+                        ));
+                    }
+                }
+
+                this.pendingOrphanRecoveryByEnv.TryRemove(envName, out _);
+            }
+        }
+
         private void ExecuteRequest(RequestToProcessDto requestToExecute, CancellationToken requestCancellationToken)
         {
             this.logger.LogDebug($"---------------begin execution of request {requestToExecute.Request.Id}---------------");
@@ -621,7 +823,7 @@ namespace Dorc.Monitor
                 var pendingRequestProcessor = this.serviceProvider.GetService(typeof(IPendingRequestProcessor)) as IPendingRequestProcessor;
                 if (pendingRequestProcessor == null)
                     throw new ArgumentNullException(nameof(pendingRequestProcessor));
-                pendingRequestProcessor.Execute(requestToExecute, requestCancellationToken);
+                pendingRequestProcessor.Execute(requestToExecute, requestCancellationToken, loggerFactory);
             }
             catch (Exception exception)
             {
@@ -632,17 +834,24 @@ namespace Dorc.Monitor
                 // Requesting until the next monitor restart triggers CancelStaleRequests.
                 try
                 {
+                    var erroredTime = DateTimeOffset.Now;
+
                     this.requestsPersistentSource.UpdateRequestStatus(
                         requestToExecute.Request.Id,
                         DeploymentRequestStatus.Errored,
-                        DateTimeOffset.Now,
+                        erroredTime,
                         exception.ToString());
+                    requestToExecute.Request.Status = DeploymentRequestStatus.Errored.ToString();
+                    requestToExecute.Request.CompletedTime = erroredTime;
 
                     PublishRequestStatusChangedSafe(new DeploymentRequestEventData(requestToExecute.Request)
                     {
                         Status = DeploymentRequestStatus.Errored.ToString(),
-                        CompletedTime = DateTimeOffset.Now,
+                        CompletedTime = erroredTime,
                     });
+
+                    FireNotification(requestToExecute.Request, DeploymentRequestStatus.Errored.ToString(),
+                        requestToExecute.Request.StartedTime ?? requestToExecute.Request.RequestedTime ?? erroredTime, erroredTime);
                 }
                 catch (Exception statusUpdateException)
                 {
@@ -727,7 +936,33 @@ namespace Dorc.Monitor
         private static System.Diagnostics.Process? GetProcByID(int id)
         {
             System.Diagnostics.Process[] processlist = System.Diagnostics.Process.GetProcesses();
-            return processlist.FirstOrDefault(pr => pr.Id == id);
+            var proc = processlist.FirstOrDefault(pr => pr.Id == id);
+            if (proc == null)
+                return null;
+
+            try
+            {
+                var name = proc.ProcessName;
+                if (!name.Contains("Dorc", StringComparison.OrdinalIgnoreCase) &&
+                    !name.Contains("Runner", StringComparison.OrdinalIgnoreCase))
+                {
+                    return null;
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                return null;
+            }
+            catch (NotSupportedException)
+            {
+                return null;
+            }
+
+            return proc;
         }
     }
 }

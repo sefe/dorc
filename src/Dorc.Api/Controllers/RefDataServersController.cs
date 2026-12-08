@@ -97,7 +97,20 @@ namespace Dorc.Api.Controllers
         }
 
         /// <summary>
-        ///     Returns app servers for an environment by environment name, filtered to those with "appserv" in ApplicationTags
+        ///     Returns app servers attached to an environment
+        /// </summary>
+        /// <param name="envId">Environment id</param>
+        /// <returns>List of ServerApiModel</returns>
+        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<ServerApiModel>))]
+        [HttpGet]
+        [Route("ByEnvId/{envId}")]
+        public IActionResult GetByEnvId(int envId)
+        {
+            return Ok(_serversPersistentSource.GetEnvContentAppServersForEnvId(envId).ToList());
+        }
+
+        /// <summary>
+        ///     Returns app servers for an environment by environment name, filtered to those with "appserv" in Tags
         /// </summary>
         /// <param name="envName">Environment name</param>
         /// <returns>List of ServerApiModel</returns>
@@ -112,7 +125,8 @@ namespace Dorc.Api.Controllers
                 ServerId = s.Id,
                 Name = s.Name ?? string.Empty,
                 OsName = s.OsName ?? string.Empty,
-                ApplicationTags = s.ApplicationTags ?? string.Empty
+                Tags = s.TagLinks != null ? s.TagLinks.Select(t => t.Tag).ToArray() : System.Array.Empty<string>(),
+                EnvironmentNames = s.Environments.Select(e => e.Name).ToList()
             }).ToList();
             return Ok(result);
         }
@@ -193,10 +207,18 @@ namespace Dorc.Api.Controllers
         [Route("GetServerOperatingFromTarget")]
         public async Task<IActionResult> GetServerOperatingFromTarget(string serverName, CancellationToken cancellationToken)
         {
+            var registeredServer = _serversPersistentSource.GetServer(serverName, User);
+            if (registeredServer == null)
+            {
+                return NotFound("Server is not registered or is not visible to the current user.");
+            }
+
             // Delegated to Dorc.Api.WindowsWorker per HLPS Scope D / SPEC-S-004.
             // On Linux installs the WorkerUnavailableClient throws and the global
             // WorkerUnavailableExceptionFilter renders a 503 with the documented body.
-            var output = await _windowsWorkerClient.GetServerOperatingSystemAsync(serverName, cancellationToken);
+            var output = await _windowsWorkerClient.GetServerOperatingSystemAsync(
+                registeredServer.Name,
+                cancellationToken);
             return Ok(output);
         }
 

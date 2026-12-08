@@ -2,6 +2,8 @@ import '@vaadin/button';
 import '@vaadin/details';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
+import '../../icons/dorc-icons.js';
+import '@vaadin/icon';
 import { css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
@@ -13,14 +15,15 @@ import { PageEnvBase } from './page-env-base';
 import '@vaadin/dialog';
 import { DialogOpenedChangedEvent } from '@vaadin/dialog';
 import { dialogFooterRenderer, dialogRenderer } from '@vaadin/dialog/lit';
-import { DatabaseApiModel, EnvironmentContentApiModel, RefDataEnvironmentsDetailsApi } from '../../apis/dorc-api';
+import { DatabaseApiModel, RefDataDatabasesApi } from '../../apis/dorc-api';
+import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
 
 @customElement('env-databases')
 export class EnvDatabases extends PageEnvBase {
   @property({ type: Array })
   databases: Array<DatabaseApiModel> | undefined = [];
 
-  @property({ type: Boolean }) private envReadOnly = false;
+  @property({ type: Boolean }) envReadOnly = false;
 
   @state()
   private attachDatabaseDialogOpened = false;
@@ -42,8 +45,9 @@ export class EnvDatabases extends PageEnvBase {
         padding: 10px;
       }
       .inline {
-        display: inline-block;
-        vertical-align: middle;
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-s);
       }
       .buttons {
         font-size: var(--lumo-font-size-s);
@@ -51,11 +55,56 @@ export class EnvDatabases extends PageEnvBase {
         padding: var(--lumo-space-xs);
       }
       vaadin-details {
-        overflow: auto;
+        overflow: hidden;
         width: calc(100% - 4px);
         flex: 1;
         min-height: 0;
         --divider-color: var(--dorc-border-color);
+        display: flex;
+        flex-direction: column;
+      }
+      vaadin-details::part(content) {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .details-content {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+      }
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-s);
+        padding: var(--lumo-space-s) 0;
+      }
+      .databases-wrapper {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+      }
+      .summary-bar {
+        display: flex;
+        align-items: center;
+        gap: var(--lumo-space-s);
+        font-weight: 400;
+      }
+      .summary-bar vaadin-icon {
+        color: var(--dorc-link-color);
+      }
+      .count-badge {
+        background-color: var(--dorc-link-color);
+        color: var(--dorc-bg-primary);
+        border-radius: 1em;
+        font-size: var(--lumo-font-size-xs);
+        font-weight: 600;
+        padding: 0 var(--lumo-space-s);
+        line-height: 1.6;
       }
     `;
   }
@@ -64,37 +113,46 @@ export class EnvDatabases extends PageEnvBase {
     return html`
       <vaadin-details
         opened
-        summary="Application Database Details"
-        style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; margin: 0px;"
+        style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; padding-right: 4px; margin: 0px; box-sizing: border-box;"
       >
-        <div>
-          <div class="inline">
+        <vaadin-details-summary slot="summary">
+          <div class="summary-bar">
+            <vaadin-icon icon="dorc:database" theme="small"></vaadin-icon>
+            Application Database Details
+            <span class="count-badge">${this.databases?.length ?? 0}</span>
+          </div>
+        </vaadin-details-summary>
+        <div class="details-content">
+          <div class="toolbar">
             <div class="inline">
-                  <vaadin-button
-                    title="Attach Database"
-                    @click="${this.openAttachDatabaseDialog}"
-                    .disabled="${!this.environment?.UserEditable}"
-                  >Attach Database</vaadin-button>
+              <vaadin-button
+                title="Attach Database"
+                @click="${this.openAttachDatabaseDialog}"
+                .disabled="${!this.environment?.UserEditable}"
+                ><vaadin-icon icon="dorc:link" slot="prefix"></vaadin-icon>
+                Attach Database</vaadin-button
+              >
               <vaadin-dialog
-                id='attach-database-dialog'
-                header-title='Attach Database'
-                .opened='${this.attachDatabaseDialogOpened}'
+                id="attach-database-dialog"
+                header-title="Attach Database"
+                .opened="${this.attachDatabaseDialogOpened}"
                 draggable
-                @opened-changed='${(event: DialogOpenedChangedEvent) => {
+                @opened-changed="${(event: DialogOpenedChangedEvent) => {
                   this.attachDatabaseDialogOpened = event.detail.value;
-                }}'
-                ${dialogRenderer(this.renderAttachDatabaseDialog, [])}
+                }}"
+                ${dialogRenderer(this.renderAttachDatabaseDialog, [this.databases, this.environmentId])}
                 ${dialogFooterRenderer(this.renderAttachDatabaseFooter, [])}
               ></vaadin-dialog>
             </div>
           </div>
-          <div>
+          <div class="databases-wrapper">
             <attached-databases
               id="attached-databases"
               .envId="${this.environmentId}"
               .databases="${this.databases}"
               .readonly="${this.envReadOnly}"
               @database-detached="${this._dbDetached}"
+              @database-tags-updated="${this.refreshDatabases}"
             ></attached-databases>
           </div>
         </div>
@@ -127,29 +185,21 @@ export class EnvDatabases extends PageEnvBase {
   }
 
   refreshDatabases() {
-    if (!this.environmentId || this.environmentId === -1) return;
-    const api = new RefDataEnvironmentsDetailsApi();
-    api.refDataEnvironmentsDetailsIdGet({ id: this.environmentId }).subscribe(
-      (data: EnvironmentContentApiModel) => {
-        this.setDatabases(data);
-      },
-      (err: any) => console.error(err),
-      () => console.log('done loading env details')
-    );
+    // The base class assigns `environment` (which fires this hook) before it assigns
+    // `environmentId` on the cold-cache path, so derive the id from the environment.
+    const envId = this.environment?.EnvironmentId ?? this.environmentId;
+    if (!envId || envId <= 0) return;
+    new RefDataDatabasesApi(dorcApiConfiguration)
+      .refDataDatabasesByEnvIdEnvIdGet({ envId })
+      .subscribe({
+        next: (data: DatabaseApiModel[]) => {
+          this.databases = data.sort(this.sortDbs);
+        },
+        error: (err: any) => console.error(err)
+      });
   }
 
-  setDatabases = (data: EnvironmentContentApiModel | undefined) => {
-    console.log(
-      `Setting Databases on env-databases page ${this.environment?.EnvironmentName}`
-    );
-
-    this.databases =
-      data?.DbServers !== null
-        ? data?.DbServers?.sort(this.sortDbs)
-        : undefined;
-  }
-
-  override notifyEnvironmentContentReady() {
+  override notifyEnvironmentReady() {
     this.envReadOnly = !this.environment?.UserEditable;
     this.refreshDatabases();
   }
@@ -157,12 +207,15 @@ export class EnvDatabases extends PageEnvBase {
   sortDbs(a: DatabaseApiModel, b: DatabaseApiModel): number {
     if (String(a.Name).toLowerCase() > String(b.Name).toLowerCase()) return 1;
     if (a.Name?.toLowerCase() === b.Name?.toLowerCase()) {
-      if (String(a.ServerName).toLowerCase() > String(b.ServerName).toLowerCase()) return 1;
+      if (
+        String(a.ServerName).toLowerCase() > String(b.ServerName).toLowerCase()
+      )
+        return 1;
       return -1;
     }
     return -1;
   }
-    private renderAttachDatabaseDialog = () => html`
+  private renderAttachDatabaseDialog = () => html`
     <attach-database
       id="attach-database"
       .envId="${this.environmentId}"
@@ -172,10 +225,10 @@ export class EnvDatabases extends PageEnvBase {
   `;
 
   private renderAttachDatabaseFooter = () => html`
-  <div style="display: flex; justify-content: flex-end">
-    <vaadin-button @click="${this.closeAttachDatabaseDialog}"
-      >Close</vaadin-button
-    >
+    <div style="display: flex; justify-content: flex-end">
+      <vaadin-button @click="${this.closeAttachDatabaseDialog}"
+        >Close</vaadin-button
+      >
     </div>
   `;
 
