@@ -80,22 +80,14 @@ namespace Dorc.ApiModel
                 return false;
             }
 
-            if (trimmed.Length >= 2 && IsSlash(trimmed[0]) && IsSlash(trimmed[1]))
-            {
-                return true;
-            }
-
-            if (HasNtDeviceNamespacePrefix(trimmed))
-            {
-                return true;
-            }
-
-            if (HasRemoteSchemeAuthorityPrefix(trimmed))
-            {
-                return true;
-            }
-
             if (Of(trimmed) != null)
+            {
+                return true;
+            }
+
+            if ((trimmed.Length >= 2 && IsSlash(trimmed[0]) && IsSlash(trimmed[1]))
+                || HasNtDeviceNamespacePrefix(trimmed)
+                || HasRemoteSchemeAuthorityPrefix(trimmed))
             {
                 return true;
             }

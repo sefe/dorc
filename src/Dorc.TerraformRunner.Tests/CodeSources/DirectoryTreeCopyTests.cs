@@ -9,14 +9,15 @@ namespace Dorc.TerraformRunner.Tests.CodeSources
         [TestMethod]
         public void RejectReparsePointsInPathAncestors_AllowsNormalDirectoryAndMissingLeaf()
         {
-            var root = Path.Combine(Path.GetTempPath(), "dorc-dtc-test-" + Guid.NewGuid().ToString("N"));
+            var root = Path.Join(Path.GetTempPath(), "dorc-dtc-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
-                var nested = Path.Combine(root, "sub", "missing");
-                Directory.CreateDirectory(Path.Combine(root, "sub"));
+                var subDir = Path.Join(root, "sub");
+                var nested = Path.Join(subDir, "missing");
+                Directory.CreateDirectory(subDir);
 
-                DirectoryTreeCopy.RejectReparsePointsInPathAncestors(Path.Combine(root, "sub"));
+                DirectoryTreeCopy.RejectReparsePointsInPathAncestors(subDir);
                 DirectoryTreeCopy.RejectReparsePointsInPathAncestors(nested);
             }
             finally
@@ -31,9 +32,9 @@ namespace Dorc.TerraformRunner.Tests.CodeSources
         [TestMethod]
         public void RejectReparsePointsInPathAncestors_ThrowsWhenAncestorIsJunction()
         {
-            var root = Path.Combine(Path.GetTempPath(), "dorc-dtc-reparse-" + Guid.NewGuid().ToString("N"));
-            var target = Path.Combine(root, "target");
-            var link = Path.Combine(root, "link");
+            var root = Path.Join(Path.GetTempPath(), "dorc-dtc-reparse-" + Guid.NewGuid().ToString("N"));
+            var target = Path.Join(root, "target");
+            var link = Path.Join(root, "link");
             Directory.CreateDirectory(target);
             try
             {
@@ -60,7 +61,7 @@ namespace Dorc.TerraformRunner.Tests.CodeSources
                     Assert.AreEqual(0, proc.ExitCode, "Failed to create NTFS junction for test.");
                 }
 
-                var childUnderLink = Path.Combine(link, "sub", "main.tf");
+                var childUnderLink = Path.Join(link, "sub", "main.tf");
                 Assert.ThrowsExactly<InvalidOperationException>(() =>
                     DirectoryTreeCopy.RejectReparsePointsInPathAncestors(childUnderLink));
             }
