@@ -21,7 +21,6 @@ using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Model;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.SqlClient;
@@ -256,7 +255,7 @@ public sealed class DorcApiFixture : IDisposable
                 config.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:DOrcConnectionString"] = _connectionString,
-                    ["AppSettings:AuthenticationScheme"] = "OAuth+WinAuth",
+                    ["AppSettings:AuthenticationScheme"] = "OAuth",
                     ["AppSettings:OAuth2:Authority"] = "https://identityserver.local",
                     ["AppSettings:OAuth2:ApiResourceName"] = "dorc-api-np",
                     ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc-api-np.manage",
@@ -273,10 +272,8 @@ public sealed class DorcApiFixture : IDisposable
                 services.Configure<AuthenticationOptions>(options =>
                 {
                     options.SchemeMap[JwtBearerDefaults.AuthenticationScheme].HandlerType = typeof(HeaderBearerAuthenticationHandler);
-                    options.SchemeMap[NegotiateDefaults.AuthenticationScheme].HandlerType = typeof(HeaderWindowsAuthenticationHandler);
                 });
                 services.AddTransient<HeaderBearerAuthenticationHandler>();
-                services.AddTransient<HeaderWindowsAuthenticationHandler>();
 
                 services.RemoveAll<Dorc.Terraform.Catalog.ITemplateCatalog>();
                 services.AddSingleton<Dorc.Terraform.Catalog.ITemplateCatalog>(sp =>
@@ -285,25 +282,25 @@ public sealed class DorcApiFixture : IDisposable
                         sp.GetRequiredService<ILogger<Dorc.Terraform.Catalog.GitTemplateCatalog>>()));
 
                 var fakeGroupReader = Substitute.For<IUserGroupReader>();
-                fakeGroupReader.GetSidsForUser(Arg.Any<string>()).Returns(call => new List<string>
+                fakeGroupReader.GetIdentifiersForUser(Arg.Any<string>()).Returns(call => new List<string>
                 {
                     call.Arg<string>(),
                     "S-1-5-21-TEST-GROUP"
                 });
                 fakeGroupReader.GetUserMail(Arg.Any<string>()).Returns(call => $"{call.Arg<string>()}@sefe.eu");
-                fakeGroupReader.GetUserData(Arg.Any<string>()).Returns(call => new UserElementApiModel
+                fakeGroupReader.FindByName(Arg.Any<string>()).Returns(call => new DirectoryPrincipalApiModel
                 {
                     Username = call.Arg<string>(),
                     DisplayName = call.Arg<string>(),
-                    Pid = call.Arg<string>(),
-                    Sid = call.Arg<string>(),
+                    PrincipalId = call.Arg<string>(),
+                    OnPremisesSid = call.Arg<string>(),
                     Email = $"{call.Arg<string>()}@sefe.eu"
                 });
 
                 services.RemoveAll<IUserGroupReader>();
                 services.AddSingleton(fakeGroupReader);
 
-                var fakeSearcher = Substitute.For<IActiveDirectorySearcher>();
+                var fakeSearcher = Substitute.For<IPrincipalDirectory>();
                 static string ResolveDeterministicUserId(string identifier)
                 {
                     if (string.IsNullOrWhiteSpace(identifier))
@@ -312,39 +309,39 @@ public sealed class DorcApiFixture : IDisposable
                         return "admin-oid";
                     return identifier;
                 }
-                fakeSearcher.GetUserData(Arg.Any<string>()).Returns(call =>
+                fakeSearcher.FindByName(Arg.Any<string>()).Returns(call =>
                 {
                     var input = call.Arg<string>();
                     var resolvedId = ResolveDeterministicUserId(input);
-                    return new UserElementApiModel
+                    return new DirectoryPrincipalApiModel
                     {
                         Username = input,
                         DisplayName = input,
-                        Pid = resolvedId,
-                        Sid = resolvedId,
+                        PrincipalId = resolvedId,
+                        OnPremisesSid = resolvedId,
                         Email = input.Contains('@') ? input : $"{input}@sefe.eu",
                         IsGroup = false
                     };
                 });
-                fakeSearcher.GetUserDataById(Arg.Any<string>()).Returns(call =>
+                fakeSearcher.FindById(Arg.Any<string>()).Returns(call =>
                 {
                     var id = call.Arg<string>();
-                    return new UserElementApiModel
+                    return new DirectoryPrincipalApiModel
                     {
                         Username = id,
                         DisplayName = id,
-                        Pid = id,
-                        Sid = id,
+                        PrincipalId = id,
+                        OnPremisesSid = id,
                         Email = id == "admin-oid" ? "admin.user@sefe.eu" : $"{id}@sefe.eu",
                         IsGroup = false
                     };
                 });
-                fakeSearcher.Search(Arg.Any<string>()).Returns(new List<UserElementApiModel>
+                fakeSearcher.Search(Arg.Any<string>()).Returns(new List<DirectoryPrincipalApiModel>
                 {
-                    new() { DisplayName = "Admin User", Username = "admin.user@sefe.eu", Pid = "admin-oid", Sid = "admin-oid", Email = "admin.user@sefe.eu" }
+                    new() { DisplayName = "Admin User", Username = "admin.user@sefe.eu", PrincipalId = "admin-oid", OnPremisesSid = "admin-oid", Email = "admin.user@sefe.eu" }
                 });
 
-                services.RemoveAll<IActiveDirectorySearcher>();
+                services.RemoveAll<IPrincipalDirectory>();
                 services.AddSingleton(fakeSearcher);
 
                 var fakeLogService = Substitute.For<IDeploymentLogService>();
@@ -409,41 +406,6 @@ public sealed class DorcApiFixture : IDisposable
             var identity = new ClaimsIdentity(claims, JwtBearerDefaults.AuthenticationScheme);
             var principal = new ClaimsPrincipal(identity);
             var ticket = new AuthenticationTicket(principal, JwtBearerDefaults.AuthenticationScheme);
-            return Task.FromResult(AuthenticateResult.Success(ticket));
-        }
-    }
-
-    private sealed class HeaderWindowsAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
-    {
-        public HeaderWindowsAuthenticationHandler(
-            IOptionsMonitor<AuthenticationSchemeOptions> options,
-            ILoggerFactory logger,
-            UrlEncoder encoder) : base(options, logger, encoder)
-        {
-        }
-
-        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-        {
-            if (!Request.Headers.TryGetValue("Authorization", out var authHeader) ||
-                !authHeader.ToString().StartsWith("Negotiate ", StringComparison.OrdinalIgnoreCase))
-            {
-                return Task.FromResult(AuthenticateResult.NoResult());
-            }
-
-            var username = Request.Headers.TryGetValue("X-Test-Win-User", out var userVal)
-                ? userVal.ToString()
-                : @"SEFE\svc-dorc-win";
-
-            var claims = new List<Claim>
-            {
-                new(ClaimTypes.Name, username),
-                new(ClaimTypes.PrimarySid, "S-1-5-21-WIN-TEST"),
-                new(ClaimTypes.Role, "Admin")
-            };
-
-            var identity = new ClaimsIdentity(claims, NegotiateDefaults.AuthenticationScheme);
-            var principal = new ClaimsPrincipal(identity);
-            var ticket = new AuthenticationTicket(principal, NegotiateDefaults.AuthenticationScheme);
             return Task.FromResult(AuthenticateResult.Success(ticket));
         }
     }

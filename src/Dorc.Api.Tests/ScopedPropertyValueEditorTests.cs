@@ -997,7 +997,7 @@ namespace Dorc.Api.Tests
             var mockedPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
             var mockedLog = new MockedLog<ScopedPropertyValueEditor>();
             var mockedClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
-            mockedClaimsPrincipalReader.GetSidsForUser(Arg.Any<IPrincipal>()).Returns(new List<string> { "sid-1" });
+            mockedClaimsPrincipalReader.GetIdentifiersForUser(Arg.Any<IPrincipal>()).Returns(new List<string> { "sid-1" });
 
             mockedEnvironmentsPersistentSource.GetEnvironment("ChildEnv", Arg.Any<IPrincipal>())
                 .Returns(new EnvironmentApiModel { EnvironmentName = "ChildEnv" });
@@ -1341,7 +1341,7 @@ namespace Dorc.Api.Tests
             var roleChecker = Substitute.For<IRolePrivilegesChecker>();
             var log = new MockedLog<ScopedPropertyValueEditor>();
             var claimsReader = Substitute.For<IClaimsPrincipalReader>();
-            claimsReader.GetSidsForUser(Arg.Any<ClaimsPrincipal>()).Returns(new List<string> { "sid-1" });
+            claimsReader.GetIdentifiersForUser(Arg.Any<ClaimsPrincipal>()).Returns(new List<string> { "sid-1" });
 
             var editor = new ScopedPropertyValueEditor(
                 security, encryptor, propsSource, envsSource, propValuesSource, auditsSource, roleChecker, log, claimsReader);
