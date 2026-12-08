@@ -292,7 +292,10 @@ public static class DorcMcpHostConfiguration
             options.AddPolicy(McpScopeAuthorizationPolicy, policy =>
             {
                 policy.RequireAuthenticatedUser();
-                policy.RequireClaim("scope", requiredScope);
+                policy.RequireAssertion(context =>
+                    context.User.FindAll("scope").Any(c =>
+                        c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                            .Contains(requiredScope, StringComparer.Ordinal)));
             });
         });
     }

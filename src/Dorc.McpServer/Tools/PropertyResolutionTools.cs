@@ -316,7 +316,7 @@ public sealed class PropertyResolutionTools
             return $"Operation '{operationName}' on secure property '{trimmedProperty}' (Secure=True) is blocked via MCP to prevent plaintext secret exposure.";
         }
 
-        if (expectedPropertyValueId.HasValue)
+        if (expectedPropertyValueId is { } expectedId)
         {
             var trimmedScope = environmentScope.Trim();
             var existingOutcome = await _apiGateway.GetAsync<List<PropertyValueDto>>(
@@ -325,16 +325,16 @@ public sealed class PropertyResolutionTools
 
             if (!existingOutcome.Succeeded || existingOutcome.Data is null)
             {
-                return $"Operation '{operationName}' could not verify existing property value ID {expectedPropertyValueId.Value} for '{trimmedProperty}' in scope '{trimmedScope}' (HTTP {existingOutcome.HttpStatusCode?.ToString() ?? "error"}: {existingOutcome.Error}).";
+                return $"Operation '{operationName}' could not verify existing property value ID {expectedId} for '{trimmedProperty}' in scope '{trimmedScope}' (HTTP {existingOutcome.HttpStatusCode?.ToString() ?? "error"}: {existingOutcome.Error}).";
             }
 
             var matchingRecord = existingOutcome.Data.FirstOrDefault(pv =>
-                pv.Id == expectedPropertyValueId.Value &&
+                pv.Id == expectedId &&
                 string.Equals(pv.PropertyValueFilter, trimmedScope, StringComparison.OrdinalIgnoreCase));
 
             if (matchingRecord is null)
             {
-                return $"Operation '{operationName}' rejected because property value ID {expectedPropertyValueId.Value} does not match any authoritative value for '{trimmedProperty}' in scope '{trimmedScope}'.";
+                return $"Operation '{operationName}' rejected because property value ID {expectedId} does not match any authoritative value for '{trimmedProperty}' in scope '{trimmedScope}'.";
             }
         }
 

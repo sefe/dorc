@@ -88,7 +88,6 @@ public sealed class InfrastructureAuditTools
         [Description("1-based page number (default 1).")] int page = 1,
         [Description("Maximum items per page (default 25, max 100).")] int limit = 25,
         [Description("Optional numeric daemon ID filter.")] int? daemonId = null,
-        [Description("Optional filter by DaemonName (contains match).")] string? daemonName = null,
         [Description("Optional filter by Username (contains match).")] string? username = null,
         CancellationToken cancellationToken = default)
     {
@@ -96,7 +95,6 @@ public sealed class InfrastructureAuditTools
         var safeLimit = Math.Clamp(limit, 1, 100);
         var filters = new List<PagedDataFilter>();
 
-        AddFilterIfPresent(filters, "DaemonName", daemonName);
         AddFilterIfPresent(filters, "Username", username);
 
         var path = daemonId.HasValue
@@ -114,7 +112,6 @@ public sealed class InfrastructureAuditTools
     public Task<McpToolOutcome<GetServerAuditListResponseDto>> SearchServerAuditAsync(
         [Description("1-based page number (default 1).")] int page = 1,
         [Description("Maximum items per page (default 25, max 100).")] int limit = 25,
-        [Description("Optional filter by ServerName (contains match).")] string? serverName = null,
         [Description("Optional filter by Username (contains match).")] string? username = null,
         CancellationToken cancellationToken = default)
     {
@@ -122,7 +119,6 @@ public sealed class InfrastructureAuditTools
         var safeLimit = Math.Clamp(limit, 1, 100);
         var filters = new List<PagedDataFilter>();
 
-        AddFilterIfPresent(filters, "ServerName", serverName);
         AddFilterIfPresent(filters, "Username", username);
 
         return _apiGateway.PutAsync<PagedDataOperators, GetServerAuditListResponseDto>(
@@ -136,7 +132,6 @@ public sealed class InfrastructureAuditTools
     public Task<McpToolOutcome<GetDatabaseAuditListResponseDto>> SearchDatabaseAuditAsync(
         [Description("1-based page number (default 1).")] int page = 1,
         [Description("Maximum items per page (default 25, max 100).")] int limit = 25,
-        [Description("Optional filter by DatabaseName (contains match).")] string? databaseName = null,
         [Description("Optional filter by Username (contains match).")] string? username = null,
         CancellationToken cancellationToken = default)
     {
@@ -144,7 +139,6 @@ public sealed class InfrastructureAuditTools
         var safeLimit = Math.Clamp(limit, 1, 100);
         var filters = new List<PagedDataFilter>();
 
-        AddFilterIfPresent(filters, "DatabaseName", databaseName);
         AddFilterIfPresent(filters, "Username", username);
 
         return _apiGateway.PutAsync<PagedDataOperators, GetDatabaseAuditListResponseDto>(
@@ -159,7 +153,6 @@ public sealed class InfrastructureAuditTools
         [Description("1-based page number (default 1).")] int page = 1,
         [Description("Maximum items per page (default 25, max 100).")] int limit = 25,
         [Description("Optional numeric container ID filter.")] int? containerId = null,
-        [Description("Optional filter by ComponentName (contains match).")] string? componentName = null,
         [Description("Optional filter by Username (contains match).")] string? username = null,
         CancellationToken cancellationToken = default)
     {
@@ -167,7 +160,6 @@ public sealed class InfrastructureAuditTools
         var safeLimit = Math.Clamp(limit, 1, 100);
         var filters = new List<PagedDataFilter>();
 
-        AddFilterIfPresent(filters, "ComponentName", componentName);
         AddFilterIfPresent(filters, "Username", username);
 
         var path = containerId.HasValue
@@ -186,7 +178,6 @@ public sealed class InfrastructureAuditTools
         [Description("1-based page number (default 1).")] int page = 1,
         [Description("Maximum items per page (default 25, max 100).")] int limit = 25,
         [Description("Optional numeric cloud resource ID filter.")] int? cloudResourceId = null,
-        [Description("Optional filter by ComponentName (contains match).")] string? componentName = null,
         [Description("Optional filter by Username (contains match).")] string? username = null,
         CancellationToken cancellationToken = default)
     {
@@ -194,7 +185,6 @@ public sealed class InfrastructureAuditTools
         var safeLimit = Math.Clamp(limit, 1, 100);
         var filters = new List<PagedDataFilter>();
 
-        AddFilterIfPresent(filters, "ComponentName", componentName);
         AddFilterIfPresent(filters, "Username", username);
 
         var path = cloudResourceId.HasValue

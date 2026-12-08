@@ -54,57 +54,57 @@ public sealed class InfrastructureAuditToolsTests
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetDaemonAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchDaemonAuditAsync(1, 25, null, null, null)).Succeeded);
+        Assert.IsTrue((await tools.SearchDaemonAuditAsync(1, 25, null, null)).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetDaemonAuditListResponseDto>(
                 "DaemonAudit?daemonId=4&page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetDaemonAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchDaemonAuditAsync(1, 25, 4, " svc ", " u ")).Succeeded);
+        Assert.IsTrue((await tools.SearchDaemonAuditAsync(1, 25, 4, " u ")).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetServerAuditListResponseDto>(
                 "ServerAudit?page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetServerAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchServerAuditAsync(1, 25, null, null)).Succeeded);
-        Assert.IsTrue((await tools.SearchServerAuditAsync(1, 25, " srv ", " u ")).Succeeded);
+        Assert.IsTrue((await tools.SearchServerAuditAsync(1, 25, null)).Succeeded);
+        Assert.IsTrue((await tools.SearchServerAuditAsync(1, 25, " u ")).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetDatabaseAuditListResponseDto>(
                 "DatabaseAudit?page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetDatabaseAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchDatabaseAuditAsync(1, 25, null, null)).Succeeded);
-        Assert.IsTrue((await tools.SearchDatabaseAuditAsync(1, 25, " db ", " u ")).Succeeded);
+        Assert.IsTrue((await tools.SearchDatabaseAuditAsync(1, 25, null)).Succeeded);
+        Assert.IsTrue((await tools.SearchDatabaseAuditAsync(1, 25, " u ")).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetComponentAuditListResponseDto>(
                 "ContainerAudit?page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetComponentAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchContainerAuditAsync(1, 25, null, null, null)).Succeeded);
+        Assert.IsTrue((await tools.SearchContainerAuditAsync(1, 25, null, null)).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetComponentAuditListResponseDto>(
                 "ContainerAudit?containerId=11&page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetComponentAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchContainerAuditAsync(1, 25, 11, " comp ", " u ")).Succeeded);
+        Assert.IsTrue((await tools.SearchContainerAuditAsync(1, 25, 11, " u ")).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetComponentAuditListResponseDto>(
                 "CloudResourceAudit?page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetComponentAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchCloudResourceAuditAsync(1, 25, null, null, null)).Succeeded);
+        Assert.IsTrue((await tools.SearchCloudResourceAuditAsync(1, 25, null, null)).Succeeded);
 
         gateway.PutAsync<PagedDataOperators, GetComponentAuditListResponseDto>(
                 "CloudResourceAudit?cloudResourceId=15&page=1&limit=25",
                 Arg.Any<PagedDataOperators>(),
                 Arg.Any<CancellationToken>())
             .Returns(McpToolOutcome.Success(new GetComponentAuditListResponseDto()));
-        Assert.IsTrue((await tools.SearchCloudResourceAuditAsync(1, 25, 15, " res ", " u ")).Succeeded);
+        Assert.IsTrue((await tools.SearchCloudResourceAuditAsync(1, 25, 15, " u ")).Succeeded);
     }
 }
