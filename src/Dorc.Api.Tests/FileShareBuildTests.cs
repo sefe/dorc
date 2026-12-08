@@ -29,7 +29,7 @@ namespace Dorc.Api.Tests
         private const string ArtefactRoot = @"\\buildserver\drops\TestProject";
 
         private IFileSystemHelper _fileSystemHelper = null!;
-        private IDeployLibrary _deployLibrary = null!;
+        private IDeploymentRequestSubmitter _requestSubmitter = null!;
         private IRequestsPersistentSource _requestsPersistentSource = null!;
         private IProjectsPersistentSource _projectsPersistentSource = null!;
         private ISourceHostAllowList _sourceHosts = null!;
@@ -40,7 +40,7 @@ namespace Dorc.Api.Tests
             _fileSystemHelper = Substitute.For<IFileSystemHelper>();
             _fileSystemHelper.DirectoryExists(Arg.Any<string>()).Returns(true);
 
-            _deployLibrary = Substitute.For<IDeployLibrary>();
+            _requestSubmitter = Substitute.For<IDeploymentRequestSubmitter>();
             _requestsPersistentSource = Substitute.For<IRequestsPersistentSource>();
             _projectsPersistentSource = Substitute.For<IProjectsPersistentSource>();
             _sourceHosts = BuildAllowList("buildserver");
@@ -53,7 +53,7 @@ namespace Dorc.Api.Tests
         }
 
         private FileShareDeployableBuild NewBuild(ISourceHostAllowList? sourceHosts = null) =>
-            new(_fileSystemHelper, _deployLibrary, _requestsPersistentSource, _projectsPersistentSource, sourceHosts ?? _sourceHosts);
+            new(_fileSystemHelper, _requestSubmitter, _requestsPersistentSource, _projectsPersistentSource, sourceHosts ?? _sourceHosts);
 
         private static ISourceHostAllowList BuildAllowList(params string[] artefactHosts)
         {

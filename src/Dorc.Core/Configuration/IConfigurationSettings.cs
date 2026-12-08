@@ -53,5 +53,11 @@
         /// </summary>
         bool GetScriptPathEnforcementEnabled();
         bool GetIsProduction();
+        string GetEnvironment(bool removeSpaces = false);
+        string? GetRefDataApiUrl();
+        string? GetRunnerLogPath();
+        string? GetDotNetFrameworkDeploymentRunnerPath();
+        string? GetDotNetCoreDeploymentRunnerPath();
+        string? GetTerraformDeploymentRunnerPath();
     }
 }

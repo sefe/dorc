@@ -21,7 +21,10 @@ namespace Dorc.Core.Security
             for (var hop = 0; hop <= MaxRedirects; hop++)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-                if (authorization != null && SourceHost.HasSameOrigin(currentUri.AbsoluteUri, initialUri.AbsoluteUri))
+                if (authorization != null
+                    && !SourceHost.HasScopedIpv6Authority(currentUri.OriginalString)
+                    && !SourceHost.HasScopedIpv6Authority(initialUri.OriginalString)
+                    && SourceHost.HasSameOrigin(currentUri.AbsoluteUri, initialUri.AbsoluteUri))
                 {
                     request.Headers.Authorization = authorization;
                 }
