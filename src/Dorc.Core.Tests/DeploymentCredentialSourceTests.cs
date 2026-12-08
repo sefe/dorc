@@ -1404,6 +1404,9 @@ namespace Dorc.Core.Tests
         [DataRow(@"(local)")]
         [DataRow(@"(local)\INST01")]
         [DataRow(@".\INST01")]
+        [DataRow("tcp:[2001:db8::1],1433")]
+        [DataRow(@"[::1]\SQLEXPRESS,1433")]
+        [DataRow(@"np:\\[2001:db8::1]\pipe\sql\query")]
         public void BuildConnectionString_UsesSqlConnectionStringBuilderForValidServer(string serverName)
         {
             string connectionString = SqlUserPasswordReset.BuildConnectionString(serverName);
@@ -1422,6 +1425,11 @@ namespace Dorc.Core.Tests
         [DataRow("sql01 .corp.local")]
         [DataRow("sql01\r\n.corp.local")]
         [DataRow("sql01'evil")]
+        [DataRow("tcp:[not-an-ip],1433")]
+        [DataRow("tcp:[127.0.0.1],1433")]
+        [DataRow("tcp:[fe80::1%1],1433")]
+        [DataRow("tcp:[],1433")]
+        [DataRow("tcp:[2001:db8::1::2],1433")]
         public void BuildConnectionString_RejectsConnectionStringInjectionAndMalformedServers(string maliciousServer)
         {
             Assert.ThrowsExactly<ArgumentException>(() =>

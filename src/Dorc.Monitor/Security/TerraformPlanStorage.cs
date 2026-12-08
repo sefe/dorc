@@ -27,9 +27,48 @@ namespace Dorc.Monitor.Security
     internal static class TerraformPlanStorage
     {
         internal const string DirectoryName = "terraform-plans-v2";
+        private const string InstanceLockFileName = ".monitor-instance.lock";
 
         private static readonly ConcurrentDictionary<string, byte> ActiveDispatchDirectories =
             new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        private static readonly ConcurrentDictionary<string, FileStream> HeldRootLocks =
+            new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        private static bool TryAcquireExclusiveRootOwnership(string planStorageRoot)
+        {
+            var normalizedRoot = NormalizeDirectoryPath(planStorageRoot);
+            if (HeldRootLocks.ContainsKey(normalizedRoot))
+            {
+                return true;
+            }
+
+            if (!Directory.Exists(planStorageRoot))
+            {
+                return true;
+            }
+
+            var lockPath = Path.Join(planStorageRoot, InstanceLockFileName);
+            try
+            {
+                var stream = new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None);
+
+                if (!HeldRootLocks.TryAdd(normalizedRoot, stream))
+                {
+                    stream.Dispose();
+                }
+
+                return true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
 
         /// <summary>
         /// Computes an instance-scoped staging root under a fresh Monitor-controlled parent
@@ -97,6 +136,7 @@ namespace Dorc.Monitor.Security
             }
 
             Restrict(planStorageRoot, resultDir, readerIdentity, logger);
+            TryAcquireExclusiveRootOwnership(planStorageRoot);
             ActiveDispatchDirectories.TryAdd(NormalizeDirectoryPath(resultDir), 0);
             return resultDir;
         }
@@ -114,14 +154,34 @@ namespace Dorc.Monitor.Security
             var planStorageRoot = ResolvePlanStorageRoot(dorcProgramDataRoot, instanceScope);
             try
             {
+                if (!TryAcquireExclusiveRootOwnership(planStorageRoot))
+                {
+                    logger.LogWarning(
+                        "Skipping startup reconciliation for Terraform plan storage root '{PlanStorageRoot}' because another Monitor process currently owns it.",
+                        planStorageRoot);
+                    return;
+                }
+
                 RestrictedDirectory.ReconcileSharedRootTraverseAccess(
                     planStorageRoot,
                     isActiveDirectory: childPath => ActiveDispatchDirectories.ContainsKey(NormalizeDirectoryPath(childPath)),
-                    onAbandonedDirectoryFailure: (abandonedPath, ex) =>
-                        logger.LogWarning(
-                            ex,
-                            "Quarantined abandoned Terraform plan staging directory '{PlanStorageDir}' on startup but could not delete it.",
-                            abandonedPath));
+                    onAbandonedDirectoryFailure: (abandonedPath, quarantined, ex) =>
+                    {
+                        if (quarantined)
+                        {
+                            logger.LogWarning(
+                                ex,
+                                "Quarantined abandoned Terraform plan staging directory '{PlanStorageDir}' on startup but could not delete it.",
+                                abandonedPath);
+                        }
+                        else
+                        {
+                            logger.LogWarning(
+                                ex,
+                                "Cleanup of abandoned Terraform plan staging directory '{PlanStorageDir}' is incomplete: failed to restrict permissions; the previous Runner account may still have access.",
+                                abandonedPath);
+                        }
+                    });
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {

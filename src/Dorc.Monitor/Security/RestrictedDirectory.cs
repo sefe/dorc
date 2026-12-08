@@ -110,6 +110,17 @@ namespace Dorc.Monitor.Security
 
                 if (!Directory.Exists(path))
                 {
+                    // Ensure parent directories exist with their normal inherited ACL before
+                    // creating the scoped root, so the instance's private security descriptor
+                    // is applied only to the instance root and never locks out co-hosted
+                    // Monitor accounts from creating sibling roots under the shared parent.
+                    var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+                    var parentPath = Path.GetDirectoryName(fullPath);
+                    if (!string.IsNullOrEmpty(parentPath) && !Directory.Exists(parentPath))
+                    {
+                        Directory.CreateDirectory(parentPath);
+                    }
+
                     return security.CreateDirectory(path);
                 }
 
@@ -154,7 +165,7 @@ namespace Dorc.Monitor.Security
         public static void ReconcileSharedRootTraverseAccess(
             string path,
             Func<string, bool>? isActiveDirectory = null,
-            Action<string, Exception>? onAbandonedDirectoryFailure = null)
+            Action<string, bool, Exception>? onAbandonedDirectoryFailure = null)
         {
             lock (SharedRootAclLock)
             {
@@ -221,14 +232,16 @@ namespace Dorc.Monitor.Security
 
         private static void RemoveOrQuarantineAbandonedDirectory(
             DirectoryInfo childInfo,
-            Action<string, Exception>? onFailure)
+            Action<string, bool, Exception>? onFailure)
         {
+            var quarantined = false;
             try
             {
                 // Strip non-privileged Runner accounts first so even if recursive deletion is
                 // partially blocked by an open handle, the abandoned plan is immediately
                 // quarantined to Monitor/SYSTEM/Administrators only.
                 childInfo.SetAccessControl(BuildSecurity([]));
+                quarantined = true;
                 childInfo.Delete(recursive: true);
             }
             catch (Exception ex) when (ex is DirectoryNotFoundException)
@@ -237,7 +250,7 @@ namespace Dorc.Monitor.Security
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                onFailure?.Invoke(childInfo.FullName, ex);
+                onFailure?.Invoke(childInfo.FullName, quarantined, ex);
             }
         }
 

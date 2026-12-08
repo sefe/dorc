@@ -93,7 +93,7 @@ namespace Dorc.Api.Controllers
             {
                 throw;
             }
-            catch (InvalidOperationException e)
+            catch (Dorc.Core.Security.UnmappedDaemonTargetException e)
             {
                 return StatusCode(StatusCodes.Status400BadRequest, e.Message);
             }

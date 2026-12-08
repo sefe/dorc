@@ -92,16 +92,19 @@ namespace Dorc.Core
                 using var safeAccessTokenHandle = WindowsLogon.LogOn(
                     credential, domainName, LogonType.Interactive, LogonProvider.Default);
 
-                List<DaemonStatus> probeResults = [];
-                WindowsIdentity.RunImpersonated(
-                    safeAccessTokenHandle,
-                    () =>
-                    {
-                        probeResults = ProbeDaemonStatuses(daemons);
-                    }
-                );
+                using (safeAccessTokenHandle)
+                {
+                    List<DaemonStatus> probeResults = [];
+                    WindowsIdentity.RunImpersonated(
+                        safeAccessTokenHandle,
+                        () =>
+                        {
+                            probeResults = ProbeDaemonStatuses(daemons);
+                        }
+                    );
 
-                return probeResults;
+                    return probeResults;
+                }
             }
 
             string errorMessage = $"No deployment credential is available for daemon status check on environment '{environment.EnvironmentName}'. Credentials are read from {_credentialSource.Description}.";
@@ -383,9 +386,13 @@ namespace Dorc.Core
         /// </summary>
         public DaemonStatus? ChangeDaemonState(DaemonStatus daemonStatus, ClaimsPrincipal principal)
         {
+            if (daemonStatus == null || string.IsNullOrWhiteSpace(daemonStatus.EnvName))
+            {
+                throw new ArgumentException("Environment name is required.", nameof(daemonStatus));
+            }
+
             var environment =
                 _environmentsPersistentSource.GetEnvironment(daemonStatus.EnvName, principal);
-
             if (environment == null)
             {
                 _logger.LogError("Environment '{EnvironmentName}' was not found for daemon action.",
@@ -403,7 +410,7 @@ namespace Dorc.Core
                     serverName,
                     daemonName,
                     environmentName);
-                throw new InvalidOperationException(
+                throw new UnmappedDaemonTargetException(
                     $"Service '{daemonName}' on server '{serverName}' must be mapped to environment '{environmentName}' before it can be controlled.");
             }
 
