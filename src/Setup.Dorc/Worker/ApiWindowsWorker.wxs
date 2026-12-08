@@ -44,8 +44,12 @@
 		<!-- C-7: when no key is supplied, generate a cryptographically random one at install
 		     time and write it to BOTH configs in one script — unique per install, never a
 		     hard-coded default, and never present on a command line or in the MSI log. -->
-		<CustomAction Id="StartApiWindowsWorker" Directory="INSTALLLOCATIONWORKER" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="&quot;[System64Folder]net.exe&quot; start DorcApiWindowsWorker" />
+		<CustomAction Id="StartApiWindowsWorker" Directory="INSTALLLOCATIONWORKER" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[System64Folder]net.exe&quot; start DorcApiWindowsWorker" />
 
 		<CustomAction Id="GenerateWorkerSharedKey" Directory="INSTALLLOCATIONWORKER" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop';$b=New-Object byte[] 48;(New-Object System.Security.Cryptography.RNGCryptoServiceProvider).GetBytes($b);$k=[Convert]::ToBase64String($b);foreach($f in @('[RequestApi]appsettings.json','[INSTALLLOCATIONWORKER]appsettings.json')){$j=Get-Content -LiteralPath $f -Raw|ConvertFrom-Json;if(-not $j.PSObject.Properties['WindowsWorker']){$j|Add-Member -MemberType NoteProperty -Name WindowsWorker -Value ([pscustomobject]@{})};$j.WindowsWorker|Add-Member -MemberType NoteProperty -Name SharedKey -Value $k -Force;$j|ConvertTo-Json -Depth 64|Set-Content -LiteralPath $f -Encoding UTF8}&quot;" />
+
+		<!-- Restrict ACLs on worker appsettings.json (contains SharedKey and optional PasswordReset
+		     credentials) so non-admin local users cannot read it from Program Files. -->
+		<CustomAction Id="ProtectWorkerConfigPermissions" Directory="INSTALLLOCATIONWORKER" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -Command &quot;$ErrorActionPreference='Stop';$f='[INSTALLLOCATIONWORKER]appsettings.json';$args=@($f,'/inheritance:r','/grant:r','NT AUTHORITY\SYSTEM:(F)','/grant:r','BUILTIN\Administrators:(F)');$acct='[DORC.WORKER.SVC.ACCOUNT]';if(-not [string]::IsNullOrWhiteSpace($acct)){$args+=@('/grant:r',($acct+':(R)'))};&amp; icacls @args;if($LASTEXITCODE -ne 0){throw 'icacls failed with exit code '+$LASTEXITCODE}&quot;" />
 	</Fragment>
 </Wix>

@@ -24,9 +24,10 @@
 		<InstallExecuteSequence>
 			<Custom Action="ReconfigureLoadUserProfileOrchestrator" Before="InstallFinalize" Condition="NOT Installed" />
 			<Custom Action="ReconfigureLoadUserProfileRequestApi" Before="InstallFinalize" Condition="NOT Installed" />
-			<!-- S-008: key first, then start — the worker reads its config at startup. -->
-			<Custom Action="GenerateWorkerSharedKey" Before="InstallFinalize" Condition="NOT Installed AND DORC.WORKER.SHAREDKEY = &quot;&quot;" />
-			<Custom Action="StartApiWindowsWorker" After="GenerateWorkerSharedKey" Condition="NOT Installed" />
+			<!-- S-008: key first, then ACL lockdown, then start — the worker reads its config at startup. -->
+			<Custom Action="GenerateWorkerSharedKey" Before="InstallFinalize" Condition="NOT Installed AND NOT DORC.WORKER.SHAREDKEY" />
+			<Custom Action="ProtectWorkerConfigPermissions" After="GenerateWorkerSharedKey" Condition="NOT Installed" />
+			<Custom Action="StartApiWindowsWorker" After="ProtectWorkerConfigPermissions" Condition="NOT Installed" />
 		</InstallExecuteSequence>
 
 		<SetDirectory Id="CDrive" Value="C:\" />

@@ -246,6 +246,24 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
                         context.Token = accessToken;
                     }
                     return Task.CompletedTask;
+                },
+                OnTokenValidated = context =>
+                {
+                    // Entra ID v2 tokens emit app roles in the "roles" claim whereas IdentityServer
+                    // emits "role". Mirror "roles" into "role" so User.IsInRole(...) works with
+                    // MapInboundClaims = false for both issuers.
+                    if (context.Principal?.Identity is System.Security.Claims.ClaimsIdentity identity)
+                    {
+                        var entraRoles = identity.FindAll("roles").Select(c => c.Value).ToList();
+                        foreach (var r in entraRoles)
+                        {
+                            if (!identity.HasClaim("role", r))
+                            {
+                                identity.AddClaim(new System.Security.Claims.Claim("role", r));
+                            }
+                        }
+                    }
+                    return Task.CompletedTask;
                 }
             };
         })
@@ -282,9 +300,12 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
             policy.RequireAuthenticatedUser();
 
             // In OAuth-only mode (Negotiate/WinAuth removed in S-007) every request is bearer.
+            // Accept both IdentityServer ("scope") and Entra ID v2 ("scp") scope claims.
             policy.RequireAssertion(context =>
-                context.User.FindAll("scope").Any(c =>
-                    c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope)));
+                context.User.FindAll("scope")
+                    .Concat(context.User.FindAll("scp"))
+                    .Any(c =>
+                        c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope)));
         });
     });
 }
@@ -353,21 +374,31 @@ if (workerEnabled)
             "WindowsWorker:Enabled=true but WindowsWorker:SharedKey is missing or blank.");
     }
 
+    var url = builder.Configuration["WindowsWorker:Url"];
+    if (string.IsNullOrWhiteSpace(url))
+    {
+        throw new InvalidOperationException("WindowsWorker:Enabled=true but WindowsWorker:Url is missing");
+    }
+
+    if (!Uri.TryCreate(url, UriKind.Absolute, out var workerUri)
+        || (workerUri.Scheme != Uri.UriSchemeHttp && workerUri.Scheme != Uri.UriSchemeHttps)
+        || !workerUri.IsLoopback
+        || workerUri.HostNameType == UriHostNameType.IPv6)
+    {
+        throw new InvalidOperationException(
+            $"WindowsWorker:Url must be an IPv4 loopback http(s) address (got '{url}').");
+    }
+
+    var workerBaseAddress = new Uri(workerUri.GetLeftPart(UriPartial.Authority) + "/");
+
     builder.Services.AddTransient<WorkerKeyDelegatingHandler>();
     builder.Services
         .AddHttpClient<IWindowsWorkerClient, HttpWindowsWorkerClient>(client =>
         {
-            var url = builder.Configuration["WindowsWorker:Url"]
-                ?? throw new InvalidOperationException("WindowsWorker:Enabled=true but WindowsWorker:Url is missing");
-            var uri = new Uri(url);
-            if (!uri.IsLoopback)
-            {
-                throw new InvalidOperationException(
-                    $"WindowsWorker:Url must be a loopback address (got '{uri.Host}').");
-            }
-
-            client.BaseAddress = new Uri(uri.GetLeftPart(UriPartial.Authority) + "/");
-            client.Timeout = TimeSpan.FromSeconds(30);
+            client.BaseAddress = workerBaseAddress;
+            // Daemon restart waits up to 30s for Stop plus 30s for Start before re-probing,
+            // so the worker client timeout must exceed 60s to avoid returning 503 mid-restart.
+            client.Timeout = TimeSpan.FromSeconds(90);
         })
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
         {

@@ -39,13 +39,18 @@ namespace Dorc.Api.WindowsWorker.Controllers
             // service-account identity (S-006 verification intent).
             _logger.LogInformation(
                 "SQL password reset for {Username} on {ServerName} requested by {CallerIdentity}",
-                request.Username, request.ServerName, request.CallerIdentity);
+                SanitizeForLog(request.Username), SanitizeForLog(request.ServerName), SanitizeForLog(request.CallerIdentity));
 
             try
             {
                 var result = _impersonator.RunAsPasswordResetAccount(
                     () => _sqlUserPasswordReset.ResetSqlUserPassword(request.ServerName, request.Username));
                 return Ok(result);
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogError(ex, "Password-reset service account is misconfigured");
+                return StatusCode(StatusCodes.Status500InternalServerError, new { error = ex.Message });
             }
             catch (System.ComponentModel.Win32Exception ex)
             {
@@ -55,6 +60,19 @@ namespace Dorc.Api.WindowsWorker.Controllers
                 _logger.LogError(ex, "Failed to log on as the password-reset service account");
                 return BadRequest(new { error = $"Failed to log on as the password-reset service account: {ex.Message}" });
             }
+        }
+
+        private static string SanitizeForLog(string? input)
+        {
+            if (string.IsNullOrEmpty(input))
+            {
+                return string.Empty;
+            }
+
+            return new string(input
+                .Where(c => !char.IsControl(c)
+                            && System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format)
+                .ToArray());
         }
     }
 }

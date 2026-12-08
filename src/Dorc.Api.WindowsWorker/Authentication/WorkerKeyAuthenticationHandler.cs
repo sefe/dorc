@@ -37,9 +37,9 @@ namespace Dorc.Api.WindowsWorker.Authentication
                 return Task.FromResult(AuthenticateResult.NoResult());
             }
 
-            if (string.IsNullOrEmpty(_configuredKey))
+            if (string.IsNullOrWhiteSpace(_configuredKey))
             {
-                // Configuration missing the secret entirely — fail closed.
+                // Configuration missing or blank secret — fail closed.
                 return Task.FromResult(AuthenticateResult.Fail("worker_key_invalid"));
             }
 

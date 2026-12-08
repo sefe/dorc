@@ -7,9 +7,9 @@ namespace Dorc.Api.WindowsWorker.Services
     // Runs an action as the worker's OWN configured service account (HLPS D-3: the worker
     // never impersonates the original caller). The credential comes from
     // WindowsWorker:PasswordReset:{Username,Domain,Password}, provisioned at install time
-    // by S-008. When no username is configured the action runs as the worker process
-    // identity — the deployment where the Windows service itself runs as the delegated
-    // account and no second logon is needed.
+    // by S-008. Fails closed if no credential is configured unless
+    // WindowsWorker:PasswordReset:UseWorkerProcessIdentity is explicitly set to true
+    // (for deployments where the Windows service itself runs as the delegated account).
     public class ServiceAccountImpersonator
     {
         private readonly IConfiguration _configuration;
@@ -30,7 +30,20 @@ namespace Dorc.Api.WindowsWorker.Services
             var username = _configuration["WindowsWorker:PasswordReset:Username"];
             if (string.IsNullOrWhiteSpace(username))
             {
-                return action();
+                if (_configuration.GetValue<bool>("WindowsWorker:PasswordReset:UseWorkerProcessIdentity"))
+                {
+                    return action();
+                }
+
+                throw new InvalidOperationException(
+                    "Password-reset service account is not configured. Set WindowsWorker:PasswordReset:Username and Password, or explicitly enable WindowsWorker:PasswordReset:UseWorkerProcessIdentity.");
+            }
+
+            var password = _configuration["WindowsWorker:PasswordReset:Password"];
+            if (string.IsNullOrWhiteSpace(password))
+            {
+                throw new InvalidOperationException(
+                    "WindowsWorker:PasswordReset:Password must be configured when WindowsWorker:PasswordReset:Username is set.");
             }
 
             const int logon32ProviderDefault = 0;
@@ -40,7 +53,7 @@ namespace Dorc.Api.WindowsWorker.Services
             bool returnValue = LogonUser(
                 username,
                 _configuration["WindowsWorker:PasswordReset:Domain"],
-                _configuration["WindowsWorker:PasswordReset:Password"],
+                password,
                 logon32LogonInteractive, logon32ProviderDefault,
                 out var safeAccessTokenHandle);
 
