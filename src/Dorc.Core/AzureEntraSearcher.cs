@@ -816,10 +816,16 @@ namespace Dorc.Core
 
             var name = userName.Trim();
 
-            // Strip DOMAIN\ prefix (Negotiate-style identity). The last \-segment wins.
+            // Extract optional DOMAIN\ prefix (Negotiate-style identity). The last \-segment wins.
+            string? domainPrefix = null;
             var backslash = name.LastIndexOf('\\');
             if (backslash >= 0)
             {
+                var candidateDomain = name[..backslash].Trim();
+                if (!string.IsNullOrEmpty(candidateDomain))
+                {
+                    domainPrefix = candidateDomain;
+                }
                 name = name[(backslash + 1)..];
             }
 
@@ -843,16 +849,45 @@ namespace Dorc.Core
                 {
                     req.Headers.Add("ConsistencyLevel", "eventual");
                     req.QueryParameters.Count = true;
-                    // Ask for 2 so an ambiguous name is detectable rather than silently
-                    // collapsed by FirstOrDefault.
-                    req.QueryParameters.Top = 2;
+                    // Ask for 2 so an ambiguous bare name is detectable; when a DOMAIN\ prefix
+                    // is supplied, fetch up to 10 so we can disambiguate by onPremisesDomainName.
+                    req.QueryParameters.Top = domainPrefix is not null ? 10 : 2;
                     req.QueryParameters.Filter = filter;
-                    req.QueryParameters.Select = new[] { "id" };
+                    req.QueryParameters.Select = new[] { "id", "onPremisesDomainName" };
                 }).GetAwaiter().GetResult();
 
             var matches = users?.Value;
             if (matches == null || matches.Count == 0)
             {
+                return null;
+            }
+
+            if (domainPrefix is not null)
+            {
+                if (matches.Count == 1)
+                {
+                    var only = matches[0];
+                    if (!string.IsNullOrWhiteSpace(only.OnPremisesDomainName)
+                        && !MatchesOnPremisesDomain(only.OnPremisesDomainName, domainPrefix))
+                    {
+                        _log.LogWarning(
+                            "Directory name resolved to an Entra principal in a different on-prem domain; refusing to bind across domains");
+                        return null;
+                    }
+
+                    return only.Id;
+                }
+
+                var domainMatches = matches
+                    .Where(u => MatchesOnPremisesDomain(u.OnPremisesDomainName, domainPrefix))
+                    .ToList();
+                if (domainMatches.Count == 1)
+                {
+                    return domainMatches[0].Id;
+                }
+
+                _log.LogError("Directory name resolved to {Count} Entra principals matching the supplied domain; refusing to guess an identity",
+                    domainMatches.Count);
                 return null;
             }
 
@@ -867,6 +902,13 @@ namespace Dorc.Core
             }
 
             return matches[0].Id;
+        }
+
+        private static bool MatchesOnPremisesDomain(string? onPremisesDomainName, string domainPrefix)
+        {
+            if (string.IsNullOrWhiteSpace(onPremisesDomainName)) return false;
+            return onPremisesDomainName.Equals(domainPrefix, StringComparison.OrdinalIgnoreCase)
+                || onPremisesDomainName.StartsWith(domainPrefix + ".", StringComparison.OrdinalIgnoreCase);
         }
 
         public void Dispose()

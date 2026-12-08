@@ -44,10 +44,35 @@ namespace Dorc.Api.Services
             For<IAccountExistenceChecker>().Use<AccountExistenceChecker>().Scoped();
         }
 
-        private static IActiveDirectorySearcher CreateDirectorySearcher(IServiceContext ctx)
+        internal static IActiveDirectorySearcher CreateDirectorySearcher(IServiceContext ctx)
         {
             var config = ctx.GetInstance<IConfigurationSettings>();
             var loggerFactory = ctx.GetInstance<ILoggerFactory>();
+
+            if (config.GetIsUseAdAsSearcher())
+            {
+#if INCLUDE_WINDOWS_AD_FALLBACK
+                if (!OperatingSystem.IsWindows())
+                {
+                    throw new PlatformNotSupportedException(
+                        "AppSettings:IsUseAdAsSearcher=true requires a Windows host with on-prem AD support.");
+                }
+
+                var adOnlyDomain = config.GetConfigurationDomainNameIntra();
+                if (string.IsNullOrWhiteSpace(adOnlyDomain))
+                {
+                    throw new InvalidOperationException(
+                        "AppSettings:IsUseAdAsSearcher=true requires AppSettings:DomainNameIntra to be configured.");
+                }
+
+                return new ActiveDirectorySearcher(
+                    adOnlyDomain, loggerFactory.CreateLogger<ActiveDirectorySearcher>());
+#else
+                throw new PlatformNotSupportedException(
+                    "AppSettings:IsUseAdAsSearcher=true is not supported in Graph-only builds without INCLUDE_WINDOWS_AD_FALLBACK.");
+#endif
+            }
+
             var graphSearcher = new AzureEntraSearcher(config, loggerFactory.CreateLogger<AzureEntraSearcher>());
 
             if (!OperatingSystem.IsWindows() || !config.GetAdFallbackEnabled())

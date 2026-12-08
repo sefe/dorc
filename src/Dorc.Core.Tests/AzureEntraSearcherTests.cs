@@ -808,6 +808,51 @@ namespace Dorc.Core.Tests
                 "no membership check may be issued when the target group is ambiguous");
         }
 
+        [TestMethod]
+        public void GetGroupSidIfUserIsMemberRecursive_MultiDomainSamAccount_DisambiguatesUsingDomainPrefix()
+        {
+            const string contosoUserId = "11111111-0000-0000-0000-000000000001";
+            const string fabrikamUserId = "22222222-0000-0000-0000-000000000002";
+            const string groupId = "99999999-9999-9999-9999-999999999999";
+
+            var handler = new MockHttpHandler()
+                .MapFilter(HttpMethod.Get, "/users", "onPremisesSamAccountName", $$"""
+                {
+                    "value": [
+                        { "id": "{{contosoUserId}}", "onPremisesDomainName": "contoso.com" },
+                        { "id": "{{fabrikamUserId}}", "onPremisesDomainName": "fabrikam.com" }
+                    ]
+                }
+                """)
+                .MapPath(HttpMethod.Get, "/groups", $$"""
+                { "value": [{ "id": "{{groupId}}", "onPremisesSecurityIdentifier": "S-1-5-21-1-2-3-999" }] }
+                """)
+                .MapPath(HttpMethod.Post, $"/users/{fabrikamUserId}/checkMemberGroups", $$"""
+                { "value": [ "{{groupId}}" ] }
+                """);
+
+            var result = NewSearcher(handler).GetGroupSidIfUserIsMemberRecursive("FABRIKAM\\alice", "Admins", "fabrikam.com");
+
+            Assert.AreEqual(groupId, result);
+        }
+
+        [TestMethod]
+        public void GetGroupSidIfUserIsMemberRecursive_SingleMatchWrongDomain_RefusesCrossDomainBind()
+        {
+            var handler = new MockHttpHandler()
+                .MapFilter(HttpMethod.Get, "/users", "onPremisesSamAccountName", """
+                {
+                    "value": [
+                        { "id": "11111111-0000-0000-0000-000000000001", "onPremisesDomainName": "contoso.com" }
+                    ]
+                }
+                """);
+
+            var result = NewSearcher(handler).GetGroupSidIfUserIsMemberRecursive("FABRIKAM\\alice", "Admins", "fabrikam.com");
+
+            Assert.AreEqual(string.Empty, result, "must not bind FABRIKAM\\alice to a contoso.com account");
+        }
+
         private static AzureEntraSearcher NewSearcher(MockHttpHandler handler)
         {
             return new AzureEntraSearcher(
