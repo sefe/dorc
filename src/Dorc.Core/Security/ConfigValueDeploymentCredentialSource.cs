@@ -53,7 +53,7 @@ namespace Dorc.Core.Security
             var verificationEntryKey = $"DORC_Deploy_{identityReference}_Password";
 
             var hasSingleUserName = TryReadSingleConfigValue(userNameKey, "username", out var rawUserNameValue);
-            var hasSingleVerification = TryReadSingleConfigValue(verificationEntryKey, "verification", out var rawVerificationValue);
+            var hasSingleVerification = TryReadSingleSecureConfigValue(verificationEntryKey, "verification", out var rawVerificationValue);
             if (!hasSingleUserName || !hasSingleVerification)
             {
                 return null;
@@ -138,6 +138,24 @@ namespace Dorc.Core.Security
                 Logger.LogWarning(
                     exception,
                     "Multiple configuration values match deployment credential {EntryRole} entry across production classifications; refusing ambiguous credential resolution.",
+                    roleLabel);
+                value = string.Empty;
+                return false;
+            }
+        }
+
+        private bool TryReadSingleSecureConfigValue(string configEntryName, string roleLabel, out string value)
+        {
+            try
+            {
+                value = _configValues.GetSecureConfigValue(configEntryName) ?? string.Empty;
+                return true;
+            }
+            catch (InvalidOperationException exception)
+            {
+                Logger.LogWarning(
+                    exception,
+                    "Deployment credential {EntryRole} entry is either ambiguous or not stored as Secure; refusing credential resolution until stored securely.",
                     roleLabel);
                 value = string.Empty;
                 return false;
