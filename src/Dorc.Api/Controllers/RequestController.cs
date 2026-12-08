@@ -744,15 +744,30 @@ namespace Dorc.Api.Controllers
                     // Send email notification when deploying to prod with CR override
                     if (isProd && requestDto.OverrideCr)
                     {
-                        var projectModel = _projectsPersistentSource.GetProject(requestDto.Project);
-                        var notificationEmail = projectModel?.NotificationEmail;
+                        var safeEnv = requestDto.Environment.Replace("\r", string.Empty).Replace("\n", string.Empty);
+                        var safeProj = requestDto.Project.Replace("\r", string.Empty).Replace("\n", string.Empty);
                         string username = _claimsPrincipalReader.GetUserFullDomainName(User);
-                        await _emailNotificationService.SendCrOverrideNotificationAsync(
-                            username,
-                            requestDto.Environment,
-                            requestDto.Project,
-                            requestDto.BuildNum ?? requestDto.BuildText ?? string.Empty,
-                            notificationEmail ?? string.Empty);
+                        _log.LogWarning(
+                            "Production deployment {RequestId} to {Environment} for project {Project} bypassed Change Request validation via OverrideCr by {User}",
+                            result.Id, safeEnv, safeProj, username);
+
+                        try
+                        {
+                            var projectModel = _projectsPersistentSource.GetProject(requestDto.Project);
+                            var notificationEmail = projectModel?.NotificationEmail;
+                            await _emailNotificationService.SendCrOverrideNotificationAsync(
+                                username,
+                                requestDto.Environment,
+                                requestDto.Project,
+                                requestDto.BuildNum ?? requestDto.BuildText ?? string.Empty,
+                                notificationEmail ?? string.Empty);
+                        }
+                        catch (Exception emailEx)
+                        {
+                            _log.LogError(emailEx,
+                                "Failed to send CR override notification for queued deployment request {RequestId}",
+                                result.Id);
+                        }
                     }
 
                     StoreEnvironmentOwnerEmail(result.Id, requestDto.Environment);

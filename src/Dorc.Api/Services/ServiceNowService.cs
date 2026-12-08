@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -115,15 +116,10 @@ namespace Dorc.Api.Services
                 };
             }
 
-            if (string.IsNullOrEmpty(ApiUrl()))
+            if (string.IsNullOrWhiteSpace(ApiUrl()))
             {
-                _logger.LogWarning("ServiceNow API URL not configured — skipping validation for {CrNumber}", crNumber);
-                return new ChangeRequestValidationResult
-                {
-                    IsValid = true,
-                    Message = "ServiceNow validation skipped (API URL not configured)",
-                    CrNumber = crNumber
-                };
+                _logger.LogError("ServiceNow is enabled but ServiceNowApiUrl is not configured — failing closed for {CrNumber}", crNumber);
+                return ValidationError("ServiceNow API URL is not configured.", crNumber);
             }
 
             return null; // ServiceNow is available
@@ -131,7 +127,7 @@ namespace Dorc.Api.Services
 
         private async Task<SnChangeRequestResponse?> FetchChangeRequestAsync(string crNumber)
         {
-            var endpoint = $"change_request?number={crNumber}" +
+            var endpoint = $"change_request?number={Uri.EscapeDataString(crNumber)}" +
                            "&sysparm_fields=number,state,short_description,start_date,end_date,business_service,approval,assignment_group" +
                            "&sysparm_display_value=true";
 
@@ -174,20 +170,8 @@ namespace Dorc.Api.Services
             if (!state.Equals("Implement", StringComparison.OrdinalIgnoreCase))
             {
                 var lower = state.ToLowerInvariant();
-
-                // Post-implementation states are acceptable
-                if (lower is "closed" or "review")
-                {
-                    _logger.LogInformation("CR {CrNumber} is in post-implementation state '{State}'", crNumber, state);
-                    var msg = lower == "closed"
-                        ? $"Change Request {crNumber} is closed. Deployment is permitted."
-                        : $"Change Request {crNumber} is in Review state (post-implementation). Deployment is permitted.";
-                    return Result(true, msg);
-                }
-
-                // Pre-implementation states block deployment
                 _logger.LogWarning("CR {CrNumber} is in '{State}' state, not Implement", crNumber, state);
-                return Result(false, GetPreImplementStateMessage(crNumber, lower, state));
+                return Result(false, GetNonImplementStateMessage(crNumber, lower, state));
             }
 
             // ── Approval check ──
@@ -202,16 +186,23 @@ namespace Dorc.Api.Services
             }
 
             // ── Change window check ──
-            if (DateTime.TryParse(cr.start_date, out var start) && DateTime.TryParse(cr.end_date, out var end))
+            if (!DateTime.TryParse(cr.start_date, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var start) ||
+                !DateTime.TryParse(cr.end_date, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var end) ||
+                end < start)
             {
-                var now = DateTime.UtcNow;
-                if (now < start || now > end)
-                {
-                    _logger.LogWarning("CR {CrNumber} outside change window {Start}–{End}", crNumber, start, end);
-                    return Result(false,
-                        $"Change Request {crNumber} is outside its scheduled change window " +
-                        $"({cr.start_date ?? "N/A"} — {cr.end_date ?? "N/A"}).");
-                }
+                _logger.LogWarning("CR {CrNumber} has missing or unparseable change window: {Start}–{End}", crNumber, cr.start_date, cr.end_date);
+                return Result(false,
+                    $"Change Request {crNumber} does not have a valid scheduled change window " +
+                    $"({cr.start_date ?? "N/A"} — {cr.end_date ?? "N/A"}).");
+            }
+
+            var now = DateTime.UtcNow;
+            if (now < start || now > end)
+            {
+                _logger.LogWarning("CR {CrNumber} outside change window {Start}–{End}", crNumber, start, end);
+                return Result(false,
+                    $"Change Request {crNumber} is outside its scheduled change window " +
+                    $"({cr.start_date ?? "N/A"} — {cr.end_date ?? "N/A"}).");
             }
 
             // ── All checks passed ──
@@ -220,9 +211,11 @@ namespace Dorc.Api.Services
             return Result(true, $"Change Request {crNumber} is valid and ready for deployment (state: Implement, within change window).");
         }
 
-        private static string GetPreImplementStateMessage(string crNumber, string lowerState, string displayState) => lowerState switch
+        private static string GetNonImplementStateMessage(string crNumber, string lowerState, string displayState) => lowerState switch
         {
             "cancelled" => $"Change Request {crNumber} has been cancelled and cannot be used for deployment.",
+            "closed" => $"Change Request {crNumber} is closed and cannot be used for deployment.",
+            "review" => $"Change Request {crNumber} is in 'Review' state and cannot be used for new deployments. It must be in 'Implement' state.",
             "new" => $"Change Request {crNumber} is still in 'New' state. It must be progressed to 'Implement' before deployment can proceed. Use Auto-create CR or advance the CR in ServiceNow.",
             "assess" => $"Change Request {crNumber} is being assessed. It must reach 'Implement' state before deployment can proceed.",
             "authorize" => $"Change Request {crNumber} is pending authorization. It must reach 'Implement' state before deployment can proceed.",
