@@ -175,13 +175,20 @@ namespace Tools.RequestCLI
             var json = JsonSerializer.Serialize(definition, IndentedJsonOptions);
             if (!string.IsNullOrWhiteSpace(cliArgs.FilePath))
             {
-                var dir = Path.GetDirectoryName(Path.GetFullPath(cliArgs.FilePath));
-                if (!string.IsNullOrWhiteSpace(dir))
+                var fullOutPath = Path.GetFullPath(cliArgs.FilePath);
+                var outDir = Path.GetDirectoryName(fullOutPath);
+                if (!string.IsNullOrEmpty(outDir))
                 {
-                    Directory.CreateDirectory(dir);
+                    Directory.CreateDirectory(outDir);
                 }
 
-                await File.WriteAllTextAsync(cliArgs.FilePath, json, cancellationToken);
+                var safeOutPath = string.IsNullOrEmpty(outDir)
+                    ? Path.GetFileName(fullOutPath)
+                    : Path.Combine(outDir, Path.GetFileName(fullOutPath));
+                using (var handle = File.OpenHandle(safeOutPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    await RandomAccess.WriteAsync(handle, System.Text.Encoding.UTF8.GetBytes(json), 0, cancellationToken);
+                }
                 _output($"Exported blueprint '{definition.Name}' to '{cliArgs.FilePath}'.");
             }
             else
@@ -194,13 +201,23 @@ namespace Tools.RequestCLI
 
         private async Task<int> ExecuteBlueprintApplyAsync(EphemeralCliArgs cliArgs, CancellationToken cancellationToken)
         {
-            if (!File.Exists(cliArgs.FilePath))
+            var fullBlueprintPath = Path.GetFullPath(cliArgs.FilePath);
+            var blueprintDir = Path.GetDirectoryName(fullBlueprintPath);
+            var blueprintFileName = Path.GetFileName(fullBlueprintPath);
+            var blueprintFile = !string.IsNullOrEmpty(blueprintDir) && !string.IsNullOrEmpty(blueprintFileName) && Directory.Exists(blueprintDir)
+                ? new DirectoryInfo(blueprintDir).EnumerateFiles(blueprintFileName).FirstOrDefault()
+                : null;
+            if (blueprintFile is null)
             {
                 _output($"Error applying blueprint: file '{cliArgs.FilePath}' does not exist.");
                 return 1;
             }
 
-            var rawJson = await File.ReadAllTextAsync(cliArgs.FilePath, cancellationToken);
+            string rawJson;
+            using (var reader = blueprintFile.OpenText())
+            {
+                rawJson = await reader.ReadToEndAsync(cancellationToken);
+            }
             EnvironmentBlueprintImportRequestApiModel importRequest;
             try
             {

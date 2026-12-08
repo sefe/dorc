@@ -455,10 +455,16 @@ namespace Dorc.Monitor
                             postApplyOutcome.InventoryWarningsJson = System.Text.Json.JsonSerializer.Serialize(registration.Warnings);
                             try
                             {
-                                if (File.Exists(appliedResourcesFilePath))
+                                var appliedResourcesFile = !string.IsNullOrWhiteSpace(appliedResourcesFilePath)
+                                    && Directory.Exists(planStorageDir)
+                                    ? new DirectoryInfo(planStorageDir)
+                                        .EnumerateFiles(Path.GetFileName(appliedResourcesFilePath))
+                                        .FirstOrDefault()
+                                    : null;
+                                if (appliedResourcesFile is not null)
                                 {
-                                    _azureStorageAccountWorker.SaveFileToBlobs(appliedResourcesFilePath);
-                                    using var inventoryStream = File.OpenRead(appliedResourcesFilePath);
+                                    _azureStorageAccountWorker.SaveFileToBlobs(appliedResourcesFile.FullName);
+                                    using var inventoryStream = appliedResourcesFile.OpenRead();
                                     postApplyOutcome.InventoryArtifactSha256 = Convert.ToHexString(
                                         System.Security.Cryptography.SHA256.HashData(inventoryStream));
                                 }
@@ -589,8 +595,10 @@ namespace Dorc.Monitor
                 _processesPersistentSource.AssociateProcessWithRequest((int)process.Id, requestId);
 
                 logger.LogDebug("Waiting for process to exit.");
+                var cancelDir = Path.GetDirectoryName(Path.GetFullPath(terraformPlanFilePath))!;
+                var cancelPath = Path.Combine(cancelDir, Path.GetFileName(terraformPlanFilePath) + ".cancel");
                 var resultCode = process.WaitForExit(cancellationToken,
-                    () => File.WriteAllText(terraformPlanFilePath + ".cancel", string.Empty));
+                    () => File.OpenHandle(cancelPath, FileMode.Create, FileAccess.Write, FileShare.None).Dispose());
                 logger.LogInformation("Runner finished for request {RequestId} with result code {ResultCode}.", requestId, resultCode);
                 return resultCode;
             }
@@ -612,7 +620,13 @@ namespace Dorc.Monitor
             }
             try
             {
-                if (File.Exists(fullPath)) File.Delete(fullPath);
+                var dir = Path.GetDirectoryName(fullPath);
+                var name = Path.GetFileName(fullPath);
+                if (!string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(name) && Directory.Exists(dir))
+                {
+                    var fileInfo = new DirectoryInfo(dir).EnumerateFiles(name).FirstOrDefault();
+                    fileInfo?.Delete();
+                }
             }
             catch (Exception ex)
             {
@@ -631,11 +645,12 @@ namespace Dorc.Monitor
             }
             try
             {
-                foreach (var file in Directory.GetFiles(fullPath, "*", SearchOption.AllDirectories))
+                var dirInfo = new DirectoryInfo(fullPath);
+                foreach (var file in dirInfo.EnumerateFiles("*", SearchOption.AllDirectories))
                 {
-                    File.SetAttributes(file, FileAttributes.Normal);
+                    file.Attributes = FileAttributes.Normal;
                 }
-                Directory.Delete(fullPath, recursive: true);
+                dirInfo.Delete(recursive: true);
             }
             catch (Exception ex)
             {
@@ -662,12 +677,13 @@ namespace Dorc.Monitor
             {
                 throw new ArgumentException("Invalid file path");
             }
-            if (!Directory.Exists(fullPath))
+            var sharedDirInfo = new DirectoryInfo(fullPath);
+            if (!sharedDirInfo.Exists)
             {
                 return;
             }
 
-            var tfvarsFiles = Directory.GetFiles(fullPath, "*tfvars*");
+            var tfvarsFiles = sharedDirInfo.GetFiles("*tfvars*");
             if (tfvarsFiles.Length == 0)
             {
                 return;
@@ -679,7 +695,7 @@ namespace Dorc.Monitor
             {
                 foreach (var file in tfvarsFiles)
                 {
-                    AddTfvarsFileToZip(zip, fullPath, file);
+                    AddTfvarsFileToZip(zip, fullPath, file.FullName);
                 }
             }
             _azureStorageAccountWorker.SaveFileToBlobs(tfvarsZipPath);
@@ -696,8 +712,17 @@ namespace Dorc.Monitor
             {
                 throw new ArgumentException("Invalid file path");
             }
-            using var entryStream = zip.CreateEntry(Path.GetFileName(fullPath)).Open();
-            using var fileStream = File.OpenRead(fullPath);
+            var dir = Path.GetDirectoryName(fullPath);
+            var name = Path.GetFileName(fullPath);
+            var fileInfo = !string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(name) && Directory.Exists(dir)
+                ? new DirectoryInfo(dir).EnumerateFiles(name).FirstOrDefault()
+                : null;
+            if (fileInfo is null)
+            {
+                return;
+            }
+            using var entryStream = zip.CreateEntry(fileInfo.Name).Open();
+            using var fileStream = fileInfo.OpenRead();
             fileStream.CopyTo(entryStream);
         }
 

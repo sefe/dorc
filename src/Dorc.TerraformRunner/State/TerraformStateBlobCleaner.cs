@@ -421,14 +421,21 @@ namespace Dorc.TerraformRunner.State
             string? assertion = directOidcAssertion;
             if (assertion is null)
             {
-                if (!File.Exists(federatedTokenFile!))
+                var fullTokenPath = Path.GetFullPath(federatedTokenFile!);
+                var tokenDir = Path.GetDirectoryName(fullTokenPath);
+                var tokenFileName = Path.GetFileName(fullTokenPath);
+                var tokenFile = !string.IsNullOrEmpty(tokenDir) && !string.IsNullOrEmpty(tokenFileName) && Directory.Exists(tokenDir)
+                    ? new DirectoryInfo(tokenDir).EnumerateFiles(tokenFileName).FirstOrDefault()
+                    : null;
+                if (tokenFile is null)
                 {
                     _logger.Warning(
                         $"Azure Workload Identity federated token file '{federatedTokenFile}' was not found for state blob cleanup.");
                     return null;
                 }
 
-                assertion = (await File.ReadAllTextAsync(federatedTokenFile!, cancellationToken)).Trim();
+                using var reader = tokenFile.OpenText();
+                assertion = (await reader.ReadToEndAsync(cancellationToken)).Trim();
                 if (string.IsNullOrWhiteSpace(assertion))
                 {
                     _logger.Warning(

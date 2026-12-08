@@ -171,11 +171,23 @@ namespace Dorc.Core.Terraform
         public TerraformRegistrationOutcome RegisterAppliedResources(string appliedResourcesFilePath, string environmentName, string username,
             int? deploymentResultId = null)
         {
-            if (string.IsNullOrWhiteSpace(appliedResourcesFilePath) || !File.Exists(appliedResourcesFilePath))
+            if (string.IsNullOrWhiteSpace(appliedResourcesFilePath))
+                return new TerraformRegistrationOutcome();
+            var fullPath = Path.GetFullPath(appliedResourcesFilePath);
+            var directory = Path.GetDirectoryName(fullPath);
+            var fileName = Path.GetFileName(fullPath);
+            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(fileName))
+                return new TerraformRegistrationOutcome();
+            var dirInfo = new DirectoryInfo(directory);
+            if (!dirInfo.Exists)
+                return new TerraformRegistrationOutcome();
+            var fileInfo = dirInfo.EnumerateFiles(fileName).FirstOrDefault();
+            if (fileInfo is null)
                 return new TerraformRegistrationOutcome();
             try
             {
-                return RegisterSnapshot(File.ReadAllText(appliedResourcesFilePath), environmentName, username, deploymentResultId);
+                using var reader = fileInfo.OpenText();
+                return RegisterSnapshot(reader.ReadToEnd(), environmentName, username, deploymentResultId);
             }
             catch (Exception ex)
             {

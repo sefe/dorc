@@ -532,7 +532,8 @@ namespace Dorc.TerraformRunner
                 var planContent = RedactSensitiveValues(rawPlanContent);
                 if (!String.IsNullOrEmpty(planContent))
                 {
-                    File.WriteAllText(planContentFilePath, planContent);
+                    using var planHandle = File.OpenHandle(planContentFilePath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    RandomAccess.Write(planHandle, Encoding.UTF8.GetBytes(planContent), 0);
                 }
 
                 if (_isEphemeral &&
@@ -563,18 +564,24 @@ namespace Dorc.TerraformRunner
         {
             var declaresTermProt = false;
             var declaresSvcTermProt = false;
+            var workingDirInfo = new DirectoryInfo(workingDir);
             if (_isEphemeral)
             {
-                foreach (var autoTfvars in Directory.EnumerateFiles(workingDir, "*.auto.tfvars*", SearchOption.TopDirectoryOnly)
-                    .Concat(Directory.EnumerateFiles(workingDir, "terraform.tfvars.json", SearchOption.TopDirectoryOnly)))
+                foreach (var autoTfvarsFile in workingDirInfo.EnumerateFiles("*.auto.tfvars*", SearchOption.TopDirectoryOnly)
+                    .Concat(workingDirInfo.EnumerateFiles("terraform.tfvars.json", SearchOption.TopDirectoryOnly)))
                 {
-                    var content = await File.ReadAllTextAsync(autoTfvars, cancellationToken);
+                    string content;
+                    using (var reader = autoTfvarsFile.OpenText())
+                    {
+                        content = await reader.ReadToEndAsync(cancellationToken);
+                    }
                     var scrubbed = Regex.Replace(
                         content,
                         @"(?<=\b(?:service_)?termination_protection""?\s*[:=]\s*)(?:""true""|true\b)",
                         "false",
                         RegexOptions.IgnoreCase);
-                    await File.WriteAllTextAsync(autoTfvars, scrubbed, cancellationToken);
+                    using var writeHandle = File.OpenHandle(autoTfvarsFile.FullName, FileMode.Create, FileAccess.Write, FileShare.None);
+                    await RandomAccess.WriteAsync(writeHandle, Encoding.UTF8.GetBytes(scrubbed), 0, cancellationToken);
                 }
 
                 var allTfText = StripTfCommentsAndStrings(
@@ -599,10 +606,15 @@ namespace Dorc.TerraformRunner
                 declaresSvcTermProt = _parameters.ContainsKey("service_termination_protection") ||
                                       Regex.IsMatch(allTfText, @"\bvariable\s+""service_termination_protection""\s*\{", RegexOptions.IgnoreCase);
 
-                foreach (var tfJsonPath in Directory.EnumerateFiles(workingDir, "*.tf.json", SearchOption.TopDirectoryOnly))
+                foreach (var tfJsonFile in workingDirInfo.EnumerateFiles("*.tf.json", SearchOption.TopDirectoryOnly))
                 {
+                    string tfJsonContent;
+                    using (var reader = tfJsonFile.OpenText())
+                    {
+                        tfJsonContent = await reader.ReadToEndAsync(cancellationToken);
+                    }
                     using var doc = JsonDocument.Parse(
-                        await File.ReadAllTextAsync(tfJsonPath, cancellationToken),
+                        tfJsonContent,
                         new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
                     if (doc.RootElement.TryGetProperty("variable", out var variableRoot))
                     {
@@ -677,7 +689,10 @@ namespace Dorc.TerraformRunner
             }
 
             var variablesFilePath = Path.Combine(workingDir, "terraform.tfvars");
-            await File.WriteAllTextAsync(variablesFilePath, variablesContent.ToString(), cancellationToken);
+            using (var varsHandle = File.OpenHandle(variablesFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                await RandomAccess.WriteAsync(varsHandle, Encoding.UTF8.GetBytes(variablesContent.ToString()), 0, cancellationToken);
+            }
             return (declaresTermProt, declaresSvcTermProt);
         }
 
