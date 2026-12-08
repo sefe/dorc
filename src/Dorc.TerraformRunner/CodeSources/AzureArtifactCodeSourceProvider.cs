@@ -216,7 +216,8 @@ namespace Dorc.TerraformRunner.CodeSources
             CancellationToken cancellationToken)
         {
             var sourcePath = fileUri.LocalPath;
-            
+            DirectoryTreeCopy.RejectReparsePointsInPathAncestors(sourcePath);
+
             if (!File.Exists(sourcePath) && !Directory.Exists(sourcePath))
             {
                 throw new FileNotFoundException($"File or directory not found: {sourcePath}");
@@ -330,15 +331,18 @@ namespace Dorc.TerraformRunner.CodeSources
                     $"Refusing to send Azure DevOps bearer token to '{downloadUrl}': host '{uri.Host}' is not an Azure DevOps authority.");
             }
 
-            if (allowedArtefactHosts != null && allowedArtefactHosts.Count > 0)
+            if (allowedArtefactHosts == null || allowedArtefactHosts.Count == 0)
             {
-                var permitted = IsHostInAllowList(downloadUrl, allowedArtefactHosts)
-                    || AllowsAzureDevOpsCloud(allowedArtefactHosts);
-                if (!permitted)
-                {
-                    throw new InvalidOperationException(
-                        $"Refusing to download Azure DevOps artifact from '{downloadUrl}': host '{uri.Host}' is not permitted by the configured artefact host allow-list.");
-                }
+                throw new InvalidOperationException(
+                    $"Refusing to download Azure DevOps artifact from '{downloadUrl}': no artefact host allow-list is configured.");
+            }
+
+            var permitted = IsHostInAllowList(downloadUrl, allowedArtefactHosts)
+                || AllowsAzureDevOpsCloud(allowedArtefactHosts);
+            if (!permitted)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to download Azure DevOps artifact from '{downloadUrl}': host '{uri.Host}' is not permitted by the configured artefact host allow-list.");
             }
         }
 
