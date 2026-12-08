@@ -3,13 +3,16 @@ using Dorc.Core.Interfaces;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using System.Data;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 
 namespace Dorc.Core
 {
     public class SqlUserPasswordReset : ISqlUserPasswordReset
     {
-        private const string ServerNamePattern = @"^(?:(?:(?:tcp|np|lpc):)?(?:\(local\)|[a-zA-Z0-9._\-]+)(?:\\[a-zA-Z0-9_$#\-]+)?(?:,[0-9]{1,5})?|(?:np:)?\\\\(?:\(local\)|[a-zA-Z0-9._\-]+)\\pipe\\[a-zA-Z0-9_.$#\-]+(?:\\[a-zA-Z0-9_.$#\-]+)*)$";
+        private const string HostPattern = @"(?:\(local\)|\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._\-]+)";
+        private const string ServerNamePattern = @"^(?:(?:(?:tcp|np|lpc):)?" + HostPattern + @"(?:\\[a-zA-Z0-9_$#\-]+)?(?:,[0-9]{1,5})?|(?:np:)?\\\\" + HostPattern + @"\\pipe\\[a-zA-Z0-9_.$#\-]+(?:\\[a-zA-Z0-9_.$#\-]+)*)$";
         private const string SqlLoginIdentifierPattern = @"^[a-zA-Z0-9_.\-' ()&]{1,128}$";
         internal const string AlterLoginParameterizedSql =
             "DECLARE @stmt nvarchar(600) = N'ALTER LOGIN ' + QUOTENAME(@loginName, '[') + N' WITH PASSWORD = N' + QUOTENAME(@newPassword, ''''); IF @stmt IS NULL THROW 50000, 'Invalid SQL login parameter.', 1; EXEC sys.sp_executesql @stmt;";
@@ -63,7 +66,8 @@ namespace Dorc.Core
         {
             if (string.IsNullOrWhiteSpace(targetDbServer)
                 || targetDbServer.Any(ch => ch == ';' || char.IsWhiteSpace(ch) || char.IsControl(ch) || ch == '\'' || ch == '"')
-                || !Regex.IsMatch(targetDbServer, ServerNamePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                || !Regex.IsMatch(targetDbServer, ServerNamePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                || !HasValidBracketedIpLiteralIfPresent(targetDbServer))
             {
                 throw new ArgumentException("Target database server name is invalid.", nameof(targetDbServer));
             }
@@ -75,6 +79,24 @@ namespace Dorc.Core
                 IntegratedSecurity = true,
                 TrustServerCertificate = true
             }.ConnectionString;
+        }
+
+        private static bool HasValidBracketedIpLiteralIfPresent(string targetDbServer)
+        {
+            int openBracket = targetDbServer.IndexOf('[');
+            if (openBracket < 0)
+            {
+                return true;
+            }
+
+            int closeBracket = targetDbServer.IndexOf(']', openBracket + 1);
+            if (closeBracket <= openBracket + 1)
+            {
+                return false;
+            }
+
+            string literal = targetDbServer.Substring(openBracket + 1, closeBracket - openBracket - 1);
+            return IPAddress.TryParse(literal, out var address) && address.AddressFamily == AddressFamily.InterNetworkV6;
         }
 
         internal static void ValidateSqlLoginIdentifier(string username)

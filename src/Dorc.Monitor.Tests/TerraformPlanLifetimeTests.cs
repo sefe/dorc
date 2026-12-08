@@ -321,9 +321,9 @@ namespace Dorc.Monitor.Tests
 
             var configValues = Substitute.For<IConfigValuesPersistentSource>();
             configValues.GetConfigValue("DORC_Deploy_payments-env_Username").Returns("LOCAL SERVICE");
-            configValues.GetConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
+            configValues.GetSecureConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
             configValues.GetConfigValue("DORC_Deploy_trading-env_Username").Returns(@"NT AUTHORITY\NETWORK SERVICE");
-            configValues.GetConfigValue("DORC_Deploy_trading-env_Password").Returns("trading-secret");
+            configValues.GetSecureConfigValue("DORC_Deploy_trading-env_Password").Returns("trading-secret");
 
             var credentialSource = new ConfigValueDeploymentCredentialSource(
                 configValues,

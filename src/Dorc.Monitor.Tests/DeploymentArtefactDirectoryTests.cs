@@ -862,6 +862,11 @@ namespace Dorc.Monitor.Tests
         [TestMethod]
         public async Task Start_CreatesBundleWithProtectedDaclAndRunnerReadWithoutPostCreationRewrite()
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Inconclusive("Windows ACLs are the subject of this test.");
+            }
+
             var pipeName = "DOrcMonitor-protected-" + Guid.NewGuid().ToString("N");
             var writer = NewWriter();
             var bundlePath = Path.Join(

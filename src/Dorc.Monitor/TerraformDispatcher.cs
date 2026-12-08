@@ -265,6 +265,24 @@ namespace Dorc.Monitor
             using (var pipeCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (var securityContext = _executeRunner is null ? contextBuilder.Build(credential.Password) : null)
             {
+                if (terreformOperation == TerraformRunnerOperations.ApplyPlan && securityContext is not null)
+                {
+                    // Verify the plan-time execution principal SID before starting the pipe or
+                    // staging artifacts so a rebound environment's new Runner account never gets
+                    // read access to artifacts produced under the previous principal.
+                    try
+                    {
+                        TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(
+                            _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id),
+                            securityContext.PrincipalSid);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        resultLogBuilder.AppendLine(ex.Message);
+                        throw;
+                    }
+                }
+
                 var startedScriptGroupPipeName = $"DOrcMonitor-{HostInstanceId.Value}-{requestId}";
                 // The script group and per-result plan directory are made available to the
                 // environment-resolved execution identity the Runner executes as, rather than
@@ -281,8 +299,9 @@ namespace Dorc.Monitor
                             pipeCancellationTokenSource.Token);
                     logger.LogInformation("Server named pipe {PipeName} has started.", startedScriptGroupPipeName);
 
-                    var runnerLogPathSetting = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
-                    .GetSection("AppSettings")["RunnerLogPath"] ?? string.Empty;
+                    var runnerLogPathSetting = _configurationSettingsEngine.GetRunnerLogPath()
+                        ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
+                            .GetSection("AppSettings")["RunnerLogPath"] ?? string.Empty;
                     var runnerLogPath = runnerLogPathSetting + $"\\{startedScriptGroupPipeName}.txt";
                     var uncLogPath = runnerLogPath.Replace("c:", @"\\" + System.Environment.GetEnvironmentVariable("COMPUTERNAME"));
 
@@ -379,7 +398,8 @@ namespace Dorc.Monitor
                             {
                                 var processStarter = new TerraformRunnerProcessStarter(logger)
                                 {
-                                    RunnerExecutableFullName = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["TerraformDeploymentRunnerPath"],
+                                    RunnerExecutableFullName = _configurationSettingsEngine.GetTerraformDeploymentRunnerPath()
+                                        ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["TerraformDeploymentRunnerPath"],
                                     ScriptGroupPipeName = startedScriptGroupPipeName,
                                     RunnerLogPath = runnerLogPath,
                                     PlanFilePath = terraformPlanFilePath,
@@ -482,7 +502,8 @@ namespace Dorc.Monitor
                                 EnvironmentId = _environmentsPersistentSource.GetEnvironment(environmentName)?.EnvironmentId,
                                 ProjectName = projectName,
                                 EnvironmentName = environmentName,
-                                ComponentName = component.ComponentName
+                                ComponentName = component.ComponentName,
+                                ExecutionPrincipalSid = securityContext?.PrincipalSid
                             };
                             TerraformReceiptCapture.ReadPlannedSource(
                                 receipt,
@@ -611,6 +632,7 @@ namespace Dorc.Monitor
                             var retainLocalRecoveryArtefacts =
                                 registration.Status == "Failed"
                                 || registration.Status == "PartialFailure"
+                                || registration.Status == "IncompleteExport"
                                 || postApplyOutcome.InventoryOutcome == "RecoveryOrProvenanceFailed"
                                 || postApplyOutcome.ArchiveOutcome == "Failed";
                             if (!retainLocalRecoveryArtefacts)

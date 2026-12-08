@@ -32,6 +32,7 @@ namespace Dorc.Monitor
         private readonly IScriptScopeConfigValues _scriptScopeConfigValues;
         private readonly IDeploymentCredentialSource _credentialSource;
         private readonly IScriptsPersistentSource _scriptsPersistentSource;
+        private readonly IPropertiesPersistentSource? propertiesPersistentSource;
         private readonly IPowerShellEvidenceCapture evidenceCapture;
 
         private bool isScriptExecutionSuccessful; // This field is needed to be instance-wide since Runner process errors are processed as instance-wide events.
@@ -48,7 +49,8 @@ namespace Dorc.Monitor
             IScriptScopeConfigValues scriptScopeConfigValues,
             IDeploymentCredentialSource credentialSource,
             IScriptsPersistentSource scriptsPersistentSource,
-            IPowerShellEvidenceCapture? evidenceCapture = null)
+            IPowerShellEvidenceCapture? evidenceCapture = null,
+            IPropertiesPersistentSource? propertiesPersistentSource = null)
         {
             this._scriptsPersistentSource = scriptsPersistentSource;
             this.processesPersistentSource = processesPersistentSource;
@@ -60,6 +62,7 @@ namespace Dorc.Monitor
             this._scriptScopeConfigValues = scriptScopeConfigValues;
             this._credentialSource = credentialSource;
             this.evidenceCapture = evidenceCapture ?? new PowerShellEvidenceCapture();
+            this.propertiesPersistentSource = propertiesPersistentSource;
         }
 
         public bool Dispatch(string scriptsLocation,
@@ -132,11 +135,22 @@ namespace Dorc.Monitor
 
             ApplyContentBaseline(script, scriptsLocation, scriptGroups);
 
+            var domainName = configurationSettingsEngine.GetConfigurationDomainNameIntra();
+            var requestRecord = requestsPersistentSource.GetRequest(requestId);
+            var sensitivePropertyNames = RequestPropertyRedaction
+                .GetSensitivePropertyNames(requestRecord?.RequestDetails ?? string.Empty)
+                .Concat((propertiesPersistentSource?.GetAllProperties() ?? Enumerable.Empty<PropertyApiModel>())
+                    .Where(p => p.Secure && !string.IsNullOrWhiteSpace(p.Name))
+                    .Select(p => p.Name))
+                .Concat((_configValuesPersistentSource.GetAllConfigValues(false) ?? Enumerable.Empty<ConfigValueApiModel>())
+                    .Where(c => c.Secure && !string.IsNullOrWhiteSpace(c.Key))
+                    .Select(c => c.Key))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
             var ordinalOffset = 0;
             foreach (ScriptGroup scriptGroup in scriptGroups)
             {
-                var domainName = configurationSettingsEngine.GetConfigurationDomainNameIntra();
-
                 //Create named pipe server for each process that is for each script group
                 using (var pipeCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
@@ -147,7 +161,8 @@ namespace Dorc.Monitor
                     // process security context below rather than assumed to be the Monitor's
                     // own identity.
                     var readerIdentity = new ScriptGroupReaderIdentity(domainName, processAccountName);
-                    scriptGroup.SourceBuildIdentity = requestsPersistentSource.GetRequest(requestId)?.BuildNumber;
+                    scriptGroup.SourceBuildIdentity = requestRecord?.BuildNumber;
+                    scriptGroup.SensitivePropertyNames = sensitivePropertyNames;
                     evidenceCapture.Prepare(scriptGroup, script.Revision, requestId,
                         ordinalOffset, readerIdentity.QualifiedAccountName);
                     ordinalOffset += scriptGroup.ScriptProperties.Count;
@@ -170,8 +185,8 @@ namespace Dorc.Monitor
 
                         using (var securityContext = contextBuilder.Build(credential.Password))
                         {
-                            var runnerLogPathSetting = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
-                            .GetSection("AppSettings")["RunnerLogPath"]!;
+                            var runnerLogPathSetting = configurationSettingsEngine.GetRunnerLogPath()
+                                ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["RunnerLogPath"]!;
                             var runnerLogPath = runnerLogPathSetting + $"\\{startedScriptGroupPipeName}.txt";
                             var uncLogPath = runnerLogPath.Replace("c:", @"\\" + System.Environment.GetEnvironmentVariable("COMPUTERNAME"));
 
@@ -1055,13 +1070,13 @@ namespace Dorc.Monitor
             if (string.IsNullOrEmpty(powerShellVersionNumber)
                 || powerShellVersionNumber.Equals(PowerShellVersion.V5_1.ToVersionString()))     
             {
-                deploymentRunnerPath = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
-                .GetSection("AppSettings")["DotNetFrameworkDeploymentRunnerPath"]!;
+                deploymentRunnerPath = configurationSettingsEngine.GetDotNetFrameworkDeploymentRunnerPath()
+                    ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["DotNetFrameworkDeploymentRunnerPath"]!;
             }
             else
             {
-                deploymentRunnerPath = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build()
-                .GetSection("AppSettings")["DotNetCoreDeploymentRunnerPath"]!;
+                deploymentRunnerPath = configurationSettingsEngine.GetDotNetCoreDeploymentRunnerPath()
+                    ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["DotNetCoreDeploymentRunnerPath"]!;
             }
 
             if (!File.Exists(deploymentRunnerPath))

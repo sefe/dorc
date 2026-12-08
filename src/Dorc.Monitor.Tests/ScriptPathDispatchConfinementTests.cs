@@ -51,11 +51,13 @@ namespace Dorc.Monitor.Tests
         {
             var source = Substitute.For<IDeploymentCredentialSource>();
             source.Description.Returns("test");
-            // Both overloads: the dispatchers call the environment-keyed one, and NSubstitute
-            // treats them as separate members.
             source.Resolve(Arg.Any<DeploymentTier>())
                 .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<CancellationToken>())
+                .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<string?>())
+                .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             return source;
         }

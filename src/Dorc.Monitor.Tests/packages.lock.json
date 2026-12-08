@@ -169,6 +169,11 @@
           "System.Runtime.Numerics": "4.3.0"
         }
       },
+      "CommandLineParser": {
+        "type": "Transitive",
+        "resolved": "2.9.1",
+        "contentHash": "OE0sl1/sQ37bjVsPKKtwQlWDgqaxWgtme3xZz7JssWUzg5JpMIyHgCTY9MVMxOg48fJ1AgGT3tgdH5m/kQ5xhA=="
+      },
       "Confluent.Kafka": {
         "type": "Transitive",
         "resolved": "2.11.1",
@@ -1741,8 +1746,8 @@
       },
       "System.CodeDom": {
         "type": "Transitive",
-        "resolved": "8.0.0",
-        "contentHash": "WTlRjL6KWIMr/pAaq3rYqh0TJlzpouaQ/W1eelssHgtlwHAH25jXTkUphTYx9HaIIf7XA6qs/0+YhtLEQRkJ+Q=="
+        "resolved": "9.0.10",
+        "contentHash": "00dAIR9Zx+F+AaipjaQmudX3VVpzYvT0bKVD3WcJq6om6pKNrldnp5bSR0VV6IlwDBa1HObGD+sTFaT/I9bBng=="
       },
       "System.Collections": {
         "type": "Transitive",
@@ -1950,10 +1955,10 @@
       },
       "System.Management": {
         "type": "Transitive",
-        "resolved": "8.0.0",
-        "contentHash": "jrK22i5LRzxZCfGb+tGmke2VH7oE0DvcDlJ1HAKYU8cPmD8XnpUT0bYn2Gy98GEhGjtfbR/sxKTVb+dE770pfA==",
+        "resolved": "9.0.10",
+        "contentHash": "kJY2C6MjKSqfRkEnc8gn4Jth81Anrgxxpu0MffjEadfpp0Ll/gdGpYnDhRWZd+iFttkfZC0uCjFmCrZARRqq4w==",
         "dependencies": {
-          "System.CodeDom": "8.0.0"
+          "System.CodeDom": "9.0.10"
         }
       },
       "System.Management.Automation": {
@@ -2644,6 +2649,26 @@
           "System.Management.Automation": "[7.4.22, )",
           "System.Security.Cryptography.Pkcs": "[9.0.22, )",
           "System.Security.Cryptography.Xml": "[9.0.22, )",
+          "System.Text.RegularExpressions": "[4.3.1, )"
+        }
+      },
+      "dorc.runner": {
+        "type": "Project",
+        "dependencies": {
+          "CommandLineParser": "[2.9.1, )",
+          "Dorc.ApiModel": "[1.0.0, )",
+          "Dorc.PowerShell": "[1.0.0, )",
+          "Dorc.Runner.Logger": "[1.0.0, )",
+          "Lamar": "[15.0.1, )",
+          "Microsoft.Extensions.Configuration": "[9.0.10, )",
+          "Microsoft.Extensions.Configuration.Json": "[9.0.10, )",
+          "Microsoft.Extensions.Logging": "[9.0.22, )",
+          "OpenSearch.Client": "[1.8.0, )",
+          "OpenTelemetry": "[1.15.3, )",
+          "OpenTelemetry.Exporter.Console": "[1.15.3, )",
+          "OpenTelemetry.Exporter.OpenTelemetryProtocol": "[1.15.3, )",
+          "OpenTelemetry.Extensions.Hosting": "[1.15.3, )",
+          "System.Management": "[9.0.10, )",
           "System.Text.RegularExpressions": "[4.3.1, )"
         }
       },
