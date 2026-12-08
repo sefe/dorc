@@ -774,6 +774,39 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
+        public void AzureArtifactProviderRejectsUnlistedVisualStudioTenantHostsWhilePermittingArtifactsSubdomain()
+        {
+            var devAzureAllowList = new List<string> { "dev.azure.com" };
+            var tenantAllowList = new List<string> { "sefe.visualstudio.com" };
+
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://dev.azure.com/org/proj/_apis/build/builds/1/artifacts",
+                devAzureAllowList);
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://artprodeus21.artifacts.visualstudio.com/A123/drop.zip",
+                devAzureAllowList);
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://sefe.visualstudio.com/proj/_apis/build/builds/1/artifacts",
+                tenantAllowList);
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://artprodeus21.artifacts.visualstudio.com/A123/drop.zip",
+                tenantAllowList);
+
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                    "https://attacker.visualstudio.com/proj/_apis/build/builds/1/artifacts",
+                    devAzureAllowList));
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                    "https://attacker.visualstudio.com/proj/_apis/build/builds/1/artifacts",
+                    tenantAllowList));
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                    "https://dev.azure.com/attacker/proj/_apis/build/builds/1/artifacts",
+                    tenantAllowList));
+        }
+
+        [TestMethod]
         [DataRow(@"\\?\C:\Terraform\module", @"C:\Terraform\module")]
         [DataRow(@"\\?\d:\Shares\Sub\file.ps1", @"d:\Shares\Sub\file.ps1")]
         [DataRow(@"//?/C:/Terraform/module", @"C:\Terraform\module")]
