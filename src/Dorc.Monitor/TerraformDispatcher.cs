@@ -37,6 +37,7 @@ namespace Dorc.Monitor
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IScriptScopeConfigValues _scriptScopeConfigValues;
         private readonly IDeploymentCredentialSource _credentialSource;
+        private readonly string? _planStorageInstanceScope;
 
         private bool isScriptExecutionSuccessful; // This field is needed to be instance-wide since Runner process errors are processed as instance-wide events.
 
@@ -57,7 +58,8 @@ namespace Dorc.Monitor
             IPropertiesPersistentSource propertiesPersistentSource,
             IScriptScopeConfigValues scriptScopeConfigValues,
             IDeploymentCredentialSource credentialSource,
-            ISourceHostAllowList sourceHostAllowList)
+            ISourceHostAllowList sourceHostAllowList,
+            IMonitorConfiguration? monitorConfiguration = null)
         {
             this.logger = logger;
             this._requestsPersistentSource = requestsPersistentSource;
@@ -71,6 +73,11 @@ namespace Dorc.Monitor
             _environmentsPersistentSource = environmentsPersistentSource;
             this._scriptScopeConfigValues = scriptScopeConfigValues;
             this._credentialSource = credentialSource;
+            this._planStorageInstanceScope = monitorConfiguration is null
+                ? null
+                : (string.IsNullOrWhiteSpace(monitorConfiguration.ServiceName)
+                    ? (monitorConfiguration.IsProduction ? "prod" : "nonprod")
+                    : monitorConfiguration.ServiceName);
             this._sourceConfigurator = new TerraformSourceConfigurator(logger, _configurationSettingsEngine, gitHubHostValidator, sourceHostAllowList);
             this._cloudResourceRegistrar = new TerraformCloudResourceRegistrar(
                 logger,
@@ -233,7 +240,8 @@ namespace Dorc.Monitor
                         DorcProgramData.Root,
                         deploymentResult.Id,
                         readerIdentity,
-                        logger);
+                        logger,
+                        _planStorageInstanceScope);
                     var terraformPlanFileName = deploymentResult.Id.CreateTerraformPlanBlobName();
                     var terraformPlanFilePath = Path.Join(planStorageDir, terraformPlanFileName);
                     var planSourceArchiveFilePath = terraformPlanFilePath + ".source.zip";
@@ -476,7 +484,11 @@ namespace Dorc.Monitor
                     // cancellation paths as much as the successful one.
                     _scriptGroupPipeServer.Expire(startedScriptGroupPipeName);
                     foreach (var file in stagedFiles) TryDeleteFile(file);
-                    TerraformPlanStorage.CleanupResultDirectory(planStorageDir, DorcProgramData.Root, logger);
+                    TerraformPlanStorage.CleanupResultDirectory(
+                        planStorageDir,
+                        DorcProgramData.Root,
+                        logger,
+                        _planStorageInstanceScope);
                 }
 
             }

@@ -26,6 +26,32 @@ namespace Dorc.Monitor.Security
         internal const string DirectoryName = "terraform-plans";
 
         /// <summary>
+        /// Computes an instance-scoped staging root so co-hosted Monitor services (for example
+        /// Production and Non-Production) never share a plan root DACL or race on startup/cleanup
+        /// traverse reconciliation.
+        /// </summary>
+        public static string ResolveInstanceRoot(
+            string dorcProgramDataRoot,
+            string? serviceName,
+            bool isProduction)
+        {
+            var rawSegment = string.IsNullOrWhiteSpace(serviceName)
+                ? (isProduction ? "prod" : "nonprod")
+                : serviceName.Trim();
+
+            var sanitizedChars = rawSegment
+                .Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_')
+                .ToArray();
+            var sanitized = new string(sanitizedChars).Trim('_');
+            if (string.IsNullOrEmpty(sanitized))
+            {
+                sanitized = isProduction ? "prod" : "nonprod";
+            }
+
+            return Path.Join(dorcProgramDataRoot, DirectoryName, sanitized);
+        }
+
+        /// <summary>
         /// Returns the per-result plan directory, restricted to the Monitor, SYSTEM,
         /// Administrators and the deployment account the Runner will be started as, beneath a
         /// root directory restricted to the Monitor, SYSTEM and Administrators alone.
@@ -41,11 +67,12 @@ namespace Dorc.Monitor.Security
             string dorcProgramDataRoot,
             int deploymentResultId,
             ScriptGroupReaderIdentity readerIdentity,
-            ILogger logger)
+            ILogger logger,
+            string? instanceScope = null)
         {
             ArgumentOutOfRangeException.ThrowIfNegative(deploymentResultId);
 
-            var planStorageRoot = Path.Join(dorcProgramDataRoot, DirectoryName);
+            var planStorageRoot = ResolvePlanStorageRoot(dorcProgramDataRoot, instanceScope);
             var dispatchDirectoryName =
                 $"{deploymentResultId.ToString(CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)}";
             var resultDir = Path.Join(planStorageRoot, dispatchDirectoryName);
@@ -63,14 +90,17 @@ namespace Dorc.Monitor.Security
             return resultDir;
         }
 
-        public static void ReconcileSharedRootTraverseAccess(string dorcProgramDataRoot, ILogger logger)
+        public static void ReconcileSharedRootTraverseAccess(
+            string dorcProgramDataRoot,
+            ILogger logger,
+            string? instanceScope = null)
         {
             if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(dorcProgramDataRoot))
             {
                 return;
             }
 
-            var planStorageRoot = Path.Join(dorcProgramDataRoot, DirectoryName);
+            var planStorageRoot = ResolvePlanStorageRoot(dorcProgramDataRoot, instanceScope);
             try
             {
                 RestrictedDirectory.ReconcileSharedRootTraverseAccess(planStorageRoot);
@@ -87,7 +117,8 @@ namespace Dorc.Monitor.Security
         public static void CleanupResultDirectory(
             string? resultDir,
             string dorcProgramDataRoot,
-            ILogger logger)
+            ILogger logger,
+            string? instanceScope = null)
         {
             if (string.IsNullOrWhiteSpace(resultDir) || string.IsNullOrWhiteSpace(dorcProgramDataRoot))
             {
@@ -97,7 +128,7 @@ namespace Dorc.Monitor.Security
             try
             {
                 string expectedRoot = Path.TrimEndingDirectorySeparator(
-                    Path.GetFullPath(Path.Join(dorcProgramDataRoot, DirectoryName)));
+                    Path.GetFullPath(ResolvePlanStorageRoot(dorcProgramDataRoot, instanceScope)));
                 string candidatePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resultDir));
                 string? candidateParent = Path.GetDirectoryName(candidatePath);
 
@@ -132,6 +163,16 @@ namespace Dorc.Monitor.Security
                     "Could not remove empty Terraform plan staging directory '{PlanStorageDir}' after dispatch.",
                     resultDir);
             }
+        }
+
+        private static string ResolvePlanStorageRoot(string dorcProgramDataRoot, string? instanceScope)
+        {
+            if (string.IsNullOrWhiteSpace(instanceScope))
+            {
+                return Path.Join(dorcProgramDataRoot, DirectoryName);
+            }
+
+            return ResolveInstanceRoot(dorcProgramDataRoot, instanceScope, isProduction: false);
         }
 
         [SupportedOSPlatform("windows")]

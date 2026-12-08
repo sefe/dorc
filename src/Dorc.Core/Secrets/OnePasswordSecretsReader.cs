@@ -143,7 +143,18 @@ namespace Dorc.Core.Secrets
         public string GetPrincipalIdentifierByItemId(
             string itemId,
             string entryLabel,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken) =>
+            GetPrincipalIdentifierByItemId(
+                itemId,
+                entryLabel,
+                allowLegacyCredentialFallback: true,
+                cancellationToken: cancellationToken);
+
+        public string GetPrincipalIdentifierByItemId(
+            string itemId,
+            string entryLabel,
+            bool allowLegacyCredentialFallback,
+            CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -164,10 +175,11 @@ namespace Dorc.Core.Secrets
                     return string.Empty;
                 }
 
-                bool allowFallbackField = !SharesVaultEntryWithTierVerification(
-                    trimmedPrimary,
-                    resolvedPrimaryId,
-                    cancellationToken);
+                bool allowFallbackField = allowLegacyCredentialFallback
+                    && !SharesVaultEntryWithTierVerification(
+                        trimmedPrimary,
+                        resolvedPrimaryId,
+                        cancellationToken);
 
                 return _onePasswordClient
                     .GetPrincipalIdentifierAsync(

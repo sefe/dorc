@@ -192,6 +192,14 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
+        public void Resolve_WhitespaceOnlyIdentityReference_RefusesInsteadOfFallingBackToTierDefault()
+        {
+            Assert.IsNull(_source.Resolve(DeploymentTier.Production, "   "));
+            _secrets.DidNotReceiveWithAnyArgs().GetPrincipalIdentifierByItemId(default!, default!);
+            _secrets.DidNotReceiveWithAnyArgs().GetSecureSecret(default!, default!);
+        }
+
+        [TestMethod]
         [DataRow("")]
         [DataRow("   ")]
         [DataRow("Not Found")]
@@ -550,7 +558,7 @@ namespace Dorc.Core.Tests
                   "category": "API_CREDENTIAL",
                   "title": "trading-tier-username",
                   "fields": [
-                    { "id": "credential", "value": "CORP\\svc-trading" }
+                    { "id": "username", "type": "STRING", "value": "CORP\\svc-trading" }
                   ]
                 }
                 """;
@@ -710,6 +718,70 @@ namespace Dorc.Core.Tests
                 passwordItemId: sharedUuid);
 
             Assert.IsNull(harness.Source.Resolve(DeploymentTier.Production));
+        }
+
+        [TestMethod]
+        public void VaultNamedIdentity_RefusesApiCredentialWithoutExplicitPrincipalField()
+        {
+            const string namedUserUuid = "bcdefghijklmnopqrstuvwxy34";
+            const string namedPassUuid = "cdefghijklmnopqrstuvwxyz56";
+            const string namedUserItemJson = """
+                {
+                  "id": "bcdefghijklmnopqrstuvwxy34",
+                  "title": "payments-prod-username",
+                  "category": "API_CREDENTIAL",
+                  "fields": [
+                    { "id": "credential", "type": "CONCEALED", "label": "credential", "value": "SecretOnly!42" }
+                  ]
+                }
+                """;
+            const string namedPassItemJson = """
+                {
+                  "id": "cdefghijklmnopqrstuvwxyz56",
+                  "title": "payments-prod-password",
+                  "category": "API_CREDENTIAL",
+                  "fields": [
+                    { "id": "credential", "type": "CONCEALED", "label": "credential", "value": "ValidPassword!99" }
+                  ]
+                }
+                """;
+
+            using var harness = CreateVaultHarness(
+                new Dictionary<string, string>
+                {
+                    [namedUserUuid] = namedUserItemJson,
+                    [namedPassUuid] = namedPassItemJson
+                },
+                userNameItemId: "prod-user-item",
+                passwordItemId: "prod-pass-item");
+
+            Assert.IsNull(harness.Source.Resolve(DeploymentTier.Production, "payments-prod"));
+        }
+
+        [TestMethod]
+        public async Task ResolveItemIdAsync_RejectsNonUuidSummaryIdFromConnectServer()
+        {
+            const string badIdItemJson = """
+                {
+                  "id": "../other-vault/items/secret",
+                  "title": "bad-id-item",
+                  "category": "LOGIN",
+                  "fields": []
+                }
+                """;
+
+            using var handler = new CannedVaultHttpMessageHandler(new Dictionary<string, string>
+            {
+                ["bad-id"] = badIdItemJson
+            });
+            using var httpClient = new HttpClient(handler)
+            {
+                BaseAddress = new Uri("https://onepassword.corp.local")
+            };
+            var client = new OnePasswordClient(httpClient);
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+                () => client.ResolveItemIdAsync("vault-1", "bad-id-item"));
         }
 
         private static VaultTestHarness CreateVaultHarness(

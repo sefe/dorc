@@ -269,6 +269,49 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void InstanceScopedPlanStorageIsolatesCoHostedMonitorRoots()
+        {
+            var prodSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
+            var nonProdSid = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var prodAccount = ((NTAccount)prodSid.Translate(typeof(NTAccount))).Value;
+            var nonProdAccount = ((NTAccount)nonProdSid.Translate(typeof(NTAccount))).Value;
+            var logger = Substitute.For<ILogger>();
+
+            var prodDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                401,
+                new ScriptGroupReaderIdentity(domain: null, prodAccount),
+                logger,
+                instanceScope: "DeploymentActionServiceProd");
+
+            var nonProdDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                402,
+                new ScriptGroupReaderIdentity(domain: null, nonProdAccount),
+                logger,
+                instanceScope: "DeploymentActionServiceNonProd");
+
+            var prodRoot = TerraformPlanStorage.ResolveInstanceRoot(_scratch, "DeploymentActionServiceProd", isProduction: true);
+            var nonProdRoot = TerraformPlanStorage.ResolveInstanceRoot(_scratch, "DeploymentActionServiceNonProd", isProduction: false);
+
+            Assert.AreNotEqual(prodRoot, nonProdRoot);
+            Assert.IsNotEmpty(RulesFor(prodRoot, prodSid));
+            Assert.IsEmpty(RulesFor(prodRoot, nonProdSid));
+            Assert.IsNotEmpty(RulesFor(nonProdRoot, nonProdSid));
+            Assert.IsEmpty(RulesFor(nonProdRoot, prodSid));
+
+            TerraformPlanStorage.ReconcileSharedRootTraverseAccess(_scratch, logger, "DeploymentActionServiceProd");
+            Assert.IsNotEmpty(RulesFor(nonProdRoot, nonProdSid));
+            Assert.IsTrue(Directory.Exists(prodDir));
+            Assert.IsTrue(Directory.Exists(nonProdDir));
+
+            TerraformPlanStorage.CleanupResultDirectory(prodDir, _scratch, logger, "DeploymentActionServiceProd");
+            Assert.IsFalse(Directory.Exists(prodDir));
+            Assert.IsEmpty(RulesFor(prodRoot, prodSid));
+            Assert.IsNotEmpty(RulesFor(nonProdRoot, nonProdSid));
+        }
+
+        [TestMethod]
         public void ConcurrentPlanDispatchesIsolatePerResultDirectoriesWithoutOverwritingSiblingOrRootAcl()
         {
             var firstSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
