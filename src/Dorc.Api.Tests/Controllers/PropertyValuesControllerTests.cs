@@ -278,31 +278,29 @@ namespace Dorc.Api.Tests.Controllers
 
             // 1. ResetAppPasswordController
             var dbSource = Substitute.For<IDatabasesPersistentSource>();
-            var sqlReset = Substitute.For<Dorc.Core.Interfaces.ISqlUserPasswordReset>();
-            var configValues = Substitute.For<IConfigValuesPersistentSource>();
             var resetLogger = Substitute.For<ILogger<ResetAppPasswordController>>();
             var securityChecker = Substitute.For<Dorc.Core.Interfaces.ISecurityPrivilegesChecker>();
-            var configSettings = Substitute.For<Dorc.Core.Configuration.IConfigurationSettings>();
             var claimsReader = Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>();
+            var resetWorkerClient = Substitute.For<Dorc.Api.Interfaces.IWindowsWorkerClient>();
             claimsReader.GetUserLogin(user).Returns("testlogin");
 
-            var resetController = new ResetAppPasswordController(dbSource, sqlReset, configValues, resetLogger, securityChecker, configSettings, claimsReader)
+            var resetController = new ResetAppPasswordController(dbSource, resetLogger, securityChecker, claimsReader, resetWorkerClient)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = user } }
             };
 
             // Self-service Put when db is null
             dbSource.GetApplicationDatabaseForEnvFilter("testlogin", "Endur", "Env1").Returns((DatabaseApiModel?)null);
-            var selfResetNullDb = (OkObjectResult)resetController.Put("Endur", "Env1");
+            var selfResetNullDb = (OkObjectResult)resetController.Put("Endur", "Env1").GetAwaiter().GetResult();
             Assert.IsFalse(((ApiBoolResult)selfResetNullDb.Value!).Result);
 
             // ForUser Put when forbidden vs authorized vs exception
             securityChecker.CanModifyEnvironment(user, "Env1").Returns(false);
-            Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)resetController.Put("Endur", "Env1", "targetuser")).StatusCode);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)resetController.Put("Endur", "Env1", "targetuser").GetAwaiter().GetResult()).StatusCode);
 
             securityChecker.CanModifyEnvironment(user, "Env1").Returns(true);
             dbSource.GetApplicationDatabaseForEnvFilter("targetuser", "Endur", "Env1").Returns(_ => throw new InvalidOperationException("DB lookup failed"));
-            var resetError = (ObjectResult)resetController.Put("Endur", "Env1", "targetuser");
+            var resetError = (ObjectResult)resetController.Put("Endur", "Env1", "targetuser").GetAwaiter().GetResult();
             Assert.AreEqual(StatusCodes.Status500InternalServerError, resetError.StatusCode);
             Assert.AreEqual("An error occurred while resetting the application password.", resetError.Value);
 
