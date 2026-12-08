@@ -73,19 +73,10 @@ namespace Dorc.PersistentData.Sources
                         if (pagedDataFilter.Path == "StartedTimeFrom" ||
                             pagedDataFilter.Path == "StartedTimeBefore")
                         {
-                            if (DateTimeOffset.TryParse(
-                                    pagedDataFilter.FilterValue,
-                                    CultureInfo.InvariantCulture,
-                                    DateTimeStyles.None,
-                                    out var startedTime))
-                            {
-                                Expression<Func<DeploymentRequestApiModel, bool>> startedTimePredicate =
-                                    pagedDataFilter.Path == "StartedTimeFrom"
-                                        ? req => req.StartedTime.HasValue && req.StartedTime.Value >= startedTime
-                                        : req => req.StartedTime.HasValue && req.StartedTime.Value < startedTime;
-                                reqStatusesQueryable = reqStatusesQueryable.Where(startedTimePredicate);
-                            }
-
+                            reqStatusesQueryable = ApplyStartedTimeFilter(
+                                reqStatusesQueryable,
+                                pagedDataFilter.Path,
+                                pagedDataFilter.FilterValue);
                             continue;
                         }
 
@@ -268,6 +259,33 @@ namespace Dorc.PersistentData.Sources
                 }
 
             return orderedQuery;
+        }
+
+        internal static IQueryable<DeploymentRequestApiModel> ApplyStartedTimeFilter(
+            IQueryable<DeploymentRequestApiModel> query,
+            string filterPath,
+            string? filterValue)
+        {
+            if (string.IsNullOrWhiteSpace(filterValue))
+            {
+                return query;
+            }
+
+            if (!DateTimeOffset.TryParse(
+                    filterValue,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out var startedTime))
+            {
+                return query.Where(_ => false);
+            }
+
+            Expression<Func<DeploymentRequestApiModel, bool>> startedTimePredicate =
+                filterPath == "StartedTimeFrom"
+                    ? req => req.StartedTime.HasValue && req.StartedTime.Value >= startedTime
+                    : req => req.StartedTime.HasValue && req.StartedTime.Value < startedTime;
+
+            return query.Where(startedTimePredicate);
         }
 
         private static Expression<Func<DeploymentRequestApiModel, R>> GetExpressionForOrdering<R>(MemberExpression prop, ParameterExpression param)
