@@ -71,7 +71,7 @@
        highest installed supported Microsoft.NETCore.App runtime so DacpacTool still executes. -->
   <Target Name="SelectSupportedDacpacToolTfm"
           BeforeTargets="ValidateEnvironment"
-          Condition="'$(DacpacToolExe)' == '' And $([MSBuild]::VersionGreaterThan('$(BundledNETCoreAppTargetFrameworkVersion)', '10.0'))">
+          Condition="'$(DacpacToolExe)' == '' And $([MSBuild]::VersionGreaterThanOrEquals('$(BundledNETCoreAppTargetFrameworkVersion)', '10.0'))">
     <ItemGroup>
       <_InstalledNet10Runtimes Include="$(NetCoreRoot)shared/Microsoft.NETCore.App/10.*/Microsoft.NETCore.App.deps.json" />
       <_InstalledNet9Runtimes Include="$(NetCoreRoot)shared/Microsoft.NETCore.App/9.*/Microsoft.NETCore.App.deps.json" />

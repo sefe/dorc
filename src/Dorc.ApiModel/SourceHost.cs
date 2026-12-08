@@ -210,8 +210,7 @@ namespace Dorc.ApiModel
                 || !IsSlash(value[3])
                 || !IsAsciiDriveLetter(value[4])
                 || value[5] != ':'
-                || !IsSlash(value[6])
-                || value.IndexOf('@') >= 0)
+                || !IsSlash(value[6]))
             {
                 return false;
             }

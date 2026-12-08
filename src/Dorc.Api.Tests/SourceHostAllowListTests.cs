@@ -255,6 +255,15 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
+        [DataRow(@"\\?\C:\Terraform\user@corp\module")]
+        [DataRow(@"\\?\C:\Terraform\module")]
+        public void RecognizesExtendedLocalDrivePathsEvenWithAtSignInPath(string localPath)
+        {
+            Assert.IsFalse(SourceHost.IsRemoteOrUnc(localPath));
+            Assert.IsNull(SourceHost.Of(localPath));
+        }
+
+        [TestMethod]
         public void ExposesConfiguredHostSetsForRunnerPropagation()
         {
             var allowList = Configured();
