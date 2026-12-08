@@ -218,54 +218,63 @@ if ($MsiInstalls)
         Write-Host "  Not tried:   $(if ($notAttempted) { $notAttempted -join ', ' } else { 'none' })"
         throw "Deployment stopped at $failed. The environment is part-installed: $(if ($installed) { $installed -join ', ' } else { 'nothing' }) present."
     }
+}
 
-    # Nothing restarted the services this run stopped, so a deployment that
-    # touched the monitors left them down until someone noticed.
-    if ($servicesInScope.Count -gt 0)
+# Restart any services stopped at the start of this run (whether MSI installs,
+# DACPAC installs, or both were requested).
+if ($servicesInScope.Count -gt 0)
+{
+    Write-Host "----------Starting services----------"
+    foreach ($serverName in $envSettings.TargetServers)
     {
-        Write-Host "----------Starting services----------"
-        foreach ($serverName in $envSettings.TargetServers)
-        {
-            Start-Services $servicesInScope $serverName
-        }
+        Start-Services $servicesInScope $serverName
+    }
 
-        # A service that is absent is not a failure: TargetServers is the whole
-        # environment, and only the servers the Monitors package installed on
-        # host these services at all. Failing on absence would fail every
-        # deployment to an environment with a server that does not run them.
-        # A service that exists and is not running is a failure - that is the
-        # state this step exists to catch.
-        $notRunning = @()
-        $absent = @()
-        foreach ($serverName in $envSettings.TargetServers)
+    # A service that is absent is not a failure: TargetServers is the whole
+    # environment, and only the servers the Monitors package installed on
+    # host these services at all. Failing on absence would fail every
+    # deployment to an environment with a server that does not run them.
+    # A service that exists and is not running — or a server that cannot be
+    # queried over WinRM — is a failure.
+    $notRunning = @()
+    $absent = @()
+    foreach ($serverName in $envSettings.TargetServers)
+    {
+        foreach ($service in $servicesInScope)
         {
-            foreach ($service in $servicesInScope)
+            try
             {
-                $state = Invoke-Command -ComputerName $serverName -ScriptBlock {
+                $state = Invoke-Command -ComputerName $serverName -ErrorAction Stop -ScriptBlock {
                     param($svc)
                     $service = Get-Service $svc -ErrorAction SilentlyContinue
-                    if ($service) { $service.Status.ToString() }
+                    if ($service) { $service.Status.ToString() } else { "NotInstalled" }
                 } -ArgumentList $service
+            }
+            catch
+            {
+                Write-Host "  ERROR querying $service on ${serverName}: $($_.Exception.Message)"
+                $notRunning += "$service on $serverName (unreachable: $($_.Exception.Message))"
+                continue
+            }
 
-                if (-not $state)
-                {
-                    Write-Host "  $service is not installed on $serverName"
-                    $absent += "$service on $serverName"
-                }
-                else
-                {
-                    Write-Host "  $service on $serverName is $state"
-                    if ($state -ne "Running") { $notRunning += "$service on $serverName" }
-                }
+            if ($state -eq "NotInstalled")
+            {
+                Write-Host "  $service is not installed on $serverName"
+                $absent += "$service on $serverName"
+            }
+            else
+            {
+                Write-Host "  $service on $serverName is $state"
+                if ($state -ne "Running") { $notRunning += "$service on $serverName" }
             }
         }
-        if ($absent.Count -gt 0)
-        {
-            Write-Host "Not installed, so not started: $($absent -join '; ')"
-        }
-        if ($notRunning.Count -gt 0)
-        {
-            throw "Deployment installed successfully but these services are installed and not running: $($notRunning -join '; ')"
-        }
+    }
+    if ($absent.Count -gt 0)
+    {
+        Write-Host "Not installed, so not started: $($absent -join '; ')"
+    }
+    if ($notRunning.Count -gt 0)
+    {
+        throw "Deployment installed successfully but these services are not running or could not be verified: $($notRunning -join '; ')"
     }
 }
