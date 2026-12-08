@@ -395,7 +395,9 @@ if (workerEnabled)
         .AddHttpClient<IWindowsWorkerClient, HttpWindowsWorkerClient>(client =>
         {
             client.BaseAddress = workerBaseAddress;
-            client.Timeout = TimeSpan.FromSeconds(30);
+            // Daemon restart waits up to 30s for Stop plus 30s for Start before re-probing,
+            // so the worker client timeout must exceed 60s to avoid returning 503 mid-restart.
+            client.Timeout = TimeSpan.FromSeconds(90);
         })
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
         {

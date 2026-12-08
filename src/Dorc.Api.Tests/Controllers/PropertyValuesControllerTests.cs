@@ -388,8 +388,10 @@ namespace Dorc.Api.Tests.Controllers
             // 5. RefDataAppServersController RBAC & reboot branches
             var serversSource = Substitute.For<IServersPersistentSource>();
             var roleChecker = Substitute.For<Dorc.PersistentData.IRolePrivilegesChecker>();
+            var workerClient = Substitute.For<Dorc.Api.Interfaces.IWindowsWorkerClient>();
             var appServersController = new RefDataAppServersController(
                 serversSource,
+                workerClient,
                 securityChecker,
                 roleChecker)
             {
@@ -398,7 +400,7 @@ namespace Dorc.Api.Tests.Controllers
 
             serversSource.GetServer("MissingSrv", nonAdminUser).Returns((ServerApiModel)null!);
             roleChecker.IsAdmin(nonAdminUser).Returns(false);
-            Assert.IsInstanceOfType<NotFoundObjectResult>(appServersController.PutServerReboot("MissingSrv"));
+            Assert.IsInstanceOfType<NotFoundObjectResult>(appServersController.PutServerReboot("MissingSrv").GetAwaiter().GetResult());
 
             serversSource.GetServer("SRV01", nonAdminUser).Returns(new ServerApiModel
             {
@@ -408,7 +410,11 @@ namespace Dorc.Api.Tests.Controllers
             });
             serversSource.GetEnvironmentNamesForServerId(1).Returns(new List<string> { "Env1" });
             securityChecker.CanModifyEnvironment(nonAdminUser, "Env1").Returns(false);
-            Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)appServersController.PutServerReboot("SRV01")).StatusCode);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)appServersController.PutServerReboot("SRV01").GetAwaiter().GetResult()).StatusCode);
+
+            securityChecker.CanModifyEnvironment(nonAdminUser, "Env1").Returns(true);
+            Assert.AreEqual(StatusCodes.Status200OK, ((ObjectResult)appServersController.PutServerReboot("SRV01").GetAwaiter().GetResult()).StatusCode);
+            workerClient.Received(1).RebootServerAsync("SRV01", Arg.Any<CancellationToken>());
 
             // 6. RefDataEnvironmentsHistoryController RBAC & null guards
             var envHistorySource = Substitute.For<IEnvironmentHistoryPersistentSource>();
