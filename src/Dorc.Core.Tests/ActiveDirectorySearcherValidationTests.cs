@@ -30,6 +30,23 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
+        public void IsValidPickerSearchName_MatchesSupportedPickerCharactersAndRejectsLdapMetacharacters()
+        {
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("user123"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("O'Brien"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("Smith & Co"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("alice@example.com"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("Bob Smith (External)"));
+
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("*"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("a\\b"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("a/b"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("alice\n"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName(""));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName(null));
+        }
+
+        [TestMethod]
         public void EscapeLdapFilter_EscapesMetacharacters()
         {
             Assert.AreEqual("\\2a", ActiveDirectorySearcher.EscapeLdapFilter("*"));
