@@ -151,9 +151,7 @@ describe('deployment confirmation', () => {
         BuildText: 'Release',
         BuildNum: '2026.08.12',
         RequestProperties: [],
-        Components: ['Database'],
-        ChangeRequestNumber: undefined,
-        OverrideCr: undefined
+        Components: ['Database']
       }
     });
 

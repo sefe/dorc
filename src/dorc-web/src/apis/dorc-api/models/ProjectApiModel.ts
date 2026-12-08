@@ -63,15 +63,15 @@ export interface ProjectApiModel {
      */
     TerraformGitRepoUrl?: string | null;
     /**
-     * @type {Array<TerraformStateBackendApiModel>}
-     * @memberof ProjectApiModel
-     */
-    TerraformStateBackends?: Array<TerraformStateBackendApiModel> | null;
-    /**
      * @type {string}
      * @memberof ProjectApiModel
      */
     NotificationEmail?: string | null;
+    /**
+     * @type {Array<TerraformStateBackendApiModel>}
+     * @memberof ProjectApiModel
+     */
+    TerraformStateBackends?: Array<TerraformStateBackendApiModel> | null;
     /**
      * @type {string}
      * @memberof ProjectApiModel
