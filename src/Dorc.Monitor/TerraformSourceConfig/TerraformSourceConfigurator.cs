@@ -314,7 +314,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
                         }
                     }
                 }
-                else if (!rejectedAllRelativeSubPaths)
+                else if (!rejectedAllRelativeSubPaths && anchoredSubRoots.Count == 0)
                 {
                     allowedRoots.AddRange(urlRoots);
                 }

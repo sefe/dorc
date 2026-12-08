@@ -91,41 +91,20 @@ namespace Dorc.ApiModel
 
         private static bool IsRemoteFileUri(string trimmed)
         {
-            if (!trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            if (HasAtSignInFileOrUncAuthority(trimmed))
-            {
-                return true;
-            }
-
+            var isFileScheme = trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase);
+            var hasAtSign = HasAtSignInFileOrUncAuthority(trimmed);
             var normalized = NormalizeExtendedUnc(trimmed);
-            if (!string.Equals(normalized, trimmed, StringComparison.Ordinal))
-            {
-                return true;
-            }
+            var changedByExtendedUnc = !string.Equals(normalized, trimmed, StringComparison.Ordinal);
 
-            Uri fileUri;
-            if (!Uri.TryCreate(normalized, UriKind.Absolute, out fileUri))
-            {
-                return true;
-            }
+            var parsedUri = Uri.TryCreate(normalized, UriKind.Absolute, out var fileUri);
+            var hasRemoteFileAuthority = !parsedUri
+                || !string.IsNullOrEmpty(fileUri.Host)
+                || fileUri.IsUnc
+                || (!string.IsNullOrEmpty(fileUri.LocalPath)
+                    && ((fileUri.LocalPath.Length >= 2 && IsSlash(fileUri.LocalPath[0]) && IsSlash(fileUri.LocalPath[1]))
+                        || HasNtDeviceNamespacePrefix(fileUri.LocalPath)));
 
-            if (!string.IsNullOrEmpty(fileUri.Host) || fileUri.IsUnc)
-            {
-                return true;
-            }
-
-            if (!string.IsNullOrEmpty(fileUri.LocalPath)
-                && ((fileUri.LocalPath.Length >= 2 && IsSlash(fileUri.LocalPath[0]) && IsSlash(fileUri.LocalPath[1]))
-                    || HasNtDeviceNamespacePrefix(fileUri.LocalPath)))
-            {
-                return true;
-            }
-
-            return false;
+            return isFileScheme & (hasAtSign | changedByExtendedUnc | hasRemoteFileAuthority);
         }
 
         private static bool HasRemoteSchemeAuthorityPrefix(string value)
