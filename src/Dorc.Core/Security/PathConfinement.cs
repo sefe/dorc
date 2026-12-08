@@ -494,5 +494,63 @@ namespace Dorc.Core.Security
 
             return Path.GetFileName(dropLocation);
         }
+
+        /// <summary>
+        /// Returns true when the path is invalid, contains parent-directory segments, or any
+        /// existing ancestor or leaf component is a filesystem reparse point (junction/symlink).
+        /// </summary>
+        public static bool HasExistingReparsePoint(string? localPath)
+        {
+            if (string.IsNullOrWhiteSpace(localPath) || localPath.Contains(".."))
+            {
+                return true;
+            }
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(localPath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return true;
+            }
+
+            var segments = new Stack<string>();
+            var current = fullPath;
+            while (!string.IsNullOrEmpty(current))
+            {
+                segments.Push(current);
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+
+            while (segments.Count > 0)
+            {
+                var candidate = segments.Pop();
+                var dirInfo = new DirectoryInfo(candidate);
+                if (dirInfo.Exists)
+                {
+                    if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0 || dirInfo.LinkTarget != null)
+                    {
+                        return true;
+                    }
+                    continue;
+                }
+
+                var fileInfo = new FileInfo(candidate);
+                if (fileInfo.Exists && ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0 || fileInfo.LinkTarget != null))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 }

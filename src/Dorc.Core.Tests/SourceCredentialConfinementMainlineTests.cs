@@ -252,7 +252,7 @@ namespace Dorc.Core.Tests
             var clientFactory = Substitute.For<IBuildServerClientFactory>();
             clientFactory.Create(SourceControlType.AzureDevOps).Returns(stubBuildClient);
 
-            var deployLibrary = new DeployLibrary(
+            var deployLibrary = new DeploymentRequestSubmitter(
                 projectsPds,
                 componentsPds,
                 Substitute.For<IManageProjectsPersistentSource>(),
@@ -609,7 +609,7 @@ namespace Dorc.Core.Tests
             envsPds.GetEnvironment("Dev", Arg.Any<ClaimsPrincipal>()).Returns(new EnvironmentApiModel { EnvironmentName = "Dev" });
             var requestsPds = Substitute.For<IRequestsPersistentSource>();
 
-            var sut = new DeployLibrary(
+            var sut = new DeploymentRequestSubmitter(
                 projectsPds,
                 componentsPds,
                 Substitute.For<IManageProjectsPersistentSource>(),
@@ -1044,6 +1044,138 @@ namespace Dorc.Core.Tests
                 {
                     Directory.Delete(scratchRoot, recursive: true);
                 }
+            }
+        }
+
+        [TestMethod]
+        public async Task AzureArtifactCodeSourceProvider_RefusesDownloadWhenAllowedArtefactHostsIsMissingOrEmpty()
+        {
+            var logger = Substitute.For<IRunnerLogger>();
+            logger.FileLogger.Returns(Substitute.For<ILogger>());
+            var workDir = Path.Join(Path.GetTempPath(), $"dorc-az-empty-{Guid.NewGuid():N}");
+            var stagingDir = Path.Join(workDir, "_staging");
+            Directory.CreateDirectory(workDir);
+            var provider = new AzureArtifactCodeSourceProvider(
+                logger,
+                new RecordingHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
+                stagingDir);
+
+            try
+            {
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                    provider.DownloadFromUrlAsync(
+                        "https://dev.azure.com/myorg/myproj/_apis/build/builds/42/artifacts",
+                        workDir,
+                        "azdo-token",
+                        new List<string>(),
+                        CancellationToken.None));
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                    provider.DownloadFromUrlAsync(
+                        "https://dev.azure.com/myorg/myproj/_apis/build/builds/42/artifacts",
+                        workDir,
+                        "azdo-token",
+                        null,
+                        CancellationToken.None));
+            }
+            finally
+            {
+                if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
+            }
+        }
+
+        [TestMethod]
+        public async Task GitHubArtifactCodeSourceProvider_RefusesDownloadWhenAllowedArtefactHostsIsMissingOrEmpty()
+        {
+            var logger = Substitute.For<IRunnerLogger>();
+            logger.FileLogger.Returns(Substitute.For<ILogger>());
+            var httpClientFactory = Substitute.For<IHttpClientFactory>();
+            httpClientFactory.CreateClient(Arg.Any<string>())
+                .Returns(_ => new HttpClient(new RecordingHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))));
+
+            var workDir = Path.Join(Path.GetTempPath(), $"dorc-gh-empty-{Guid.NewGuid():N}");
+            var stagingDir = Path.Join(workDir, "_staging");
+            Directory.CreateDirectory(workDir);
+            var provider = new GitHubArtifactCodeSourceProvider(logger, httpClientFactory, stagingDir);
+
+            var scriptGroup = new ScriptGroup
+            {
+                GitHubOwner = "sefe",
+                GitHubRepo = "dorc",
+                GitHubRunId = "99",
+                GitHubToken = "ghp_secret",
+                GitHubApiBaseUrl = "https://api.github.com",
+                AllowedArtefactHosts = new List<string>()
+            };
+
+            try
+            {
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                    provider.ProvisionCodeAsync(scriptGroup, workDir, CancellationToken.None));
+            }
+            finally
+            {
+                if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
+            }
+        }
+
+        [TestMethod]
+        public async Task AzureDevOpsServerWebClient_RejectsScopedIpv6RedirectForAllowListedIpv6Endpoint()
+        {
+            var allowList = BuildAllowList(new[] { "[fe80::1]" });
+            var requests = new List<string>();
+            var client = CreateAzureDevOpsClient(
+                allowList,
+                handlerFactory: _ => new RecordingHttpHandler(req =>
+                {
+                    requests.Add(req.RequestUri!.OriginalString);
+                    var redirect = new HttpResponseMessage(HttpStatusCode.Redirect);
+                    redirect.Headers.Location = new Uri("https://[fe80::1%253]/tfs/_apis/build/builds/1/artifacts");
+                    return redirect;
+                }),
+                serverUrl: "https://[fe80::1]/tfs");
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                client.TryReadArtifactFileTextAsync(
+                    "https://[fe80::1]/tfs/_apis/build/builds/1/artifacts",
+                    "manifest.json"));
+
+            Assert.AreEqual(1, requests.Count);
+        }
+
+        [TestMethod]
+        public void PathConfinement_HasExistingReparsePoint_DetectsDirectorySymlinkOrJunction()
+        {
+            var tempRoot = Path.Combine(Path.GetTempPath(), $"dorc-reparse-{Guid.NewGuid():N}");
+            var targetDir = Path.Combine(tempRoot, "target");
+            var linkDir = Path.Combine(tempRoot, "alias");
+            Directory.CreateDirectory(targetDir);
+            try
+            {
+                Assert.IsFalse(PathConfinement.HasExistingReparsePoint(targetDir));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(null));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Combine(targetDir, "..", "escape")));
+
+                try
+                {
+                    Directory.CreateSymbolicLink(linkDir, targetDir);
+                }
+                catch (IOException)
+                {
+                    // Symlink creation may require Developer Mode on Windows; skip link assertion if unavailable.
+                    return;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return;
+                }
+
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(linkDir));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Combine(linkDir, "child")));
+            }
+            finally
+            {
+                if (Directory.Exists(linkDir)) Directory.Delete(linkDir, false);
+                if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
             }
         }
 

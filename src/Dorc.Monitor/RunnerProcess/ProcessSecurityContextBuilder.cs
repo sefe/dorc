@@ -63,12 +63,13 @@ namespace Dorc.Monitor.RunnerProcess
             try
             {
                 primaryToken = DuplicateAsPrimaryToken(logonToken);
-                descriptor = DescribeProcessAccess(logonToken);
+                descriptor = DescribeProcessAccess(logonToken, out var principalSid);
 
                 var context = new ProcessSecurityContext(
                     primaryToken,
                     logonToken,
                     descriptor,
+                    principalSid,
                     ProcessAttributes(descriptor),
                     ThreadAttributes());
 
@@ -146,9 +147,12 @@ namespace Dorc.Monitor.RunnerProcess
         /// its user is the right principal by construction — and it needs no directory lookup,
         /// which keeps a transient directory-service fault from failing a deployment.
         /// </summary>
-        private static RunnerProcessSecurityDescriptor DescribeProcessAccess(SafeAccessTokenHandle logonToken)
+        private static RunnerProcessSecurityDescriptor DescribeProcessAccess(
+            SafeAccessTokenHandle logonToken,
+            out string principalSid)
         {
             using var runner = new WindowsIdentity(logonToken.DangerousGetHandle());
+            principalSid = runner.User!.Value;
 
             return RunnerProcessSecurityDescriptor.AdmittingOnly(
                 runner.User!,

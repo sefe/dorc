@@ -56,12 +56,13 @@ migrated — withholding `DORC_NonProdDeployPassword` would break any unscanned 
 
 Before declaring S-013 complete:
 
-1. Confirm every deployed `AppSettings:ScriptRoot` across production and non-production Monitor
-   hosts and include any additional roots in `$roots`.
-2. Run `S-016-off-share-script-paths.sql` (including manual inspection of the JSON-path worklist)
-   and either **remediate** the off-share rows first (relocating them onto the gated share or
-   disabling dead components per S-016) or include every active off-share script path/directory in
-   `$offSharePaths` below so no live execution location goes unscanned.
+1. Run query 0 of `S-016-off-share-script-paths.sql` against every database used by the production
+   and non-production Monitors (the Monitor reads `ScriptRoot` from `deploy.ConfigValue`, not
+   `AppSettings:ScriptRoot`) and include any additional roots in `$roots`.
+2. Run the remaining queries in `S-016-off-share-script-paths.sql` (including manual inspection of
+   the JSON-path worklist) and either **remediate** the off-share rows first (relocating them onto
+   the gated share or disabling dead components per S-016) or include every active off-share script
+   path/directory in `$offSharePaths` below so no live execution location goes unscanned.
 
 Run against all reconciled script roots and any remaining active off-share script paths. Read-only.
 
@@ -74,7 +75,8 @@ $keys = @(
     'DorcApiAccessPassword'
 )
 
-# Reconcile against every deployed Monitor AppSettings:ScriptRoot value.
+# Reconcile against query 0 of S-016-off-share-script-paths.sql (deploy.ConfigValue 'ScriptRoot')
+# across every database used by the Monitors.
 $roots = @(
     '\\itss.global\prod\GLO\APP\DORC\Scripts\Scripts.PR',
     '\\itss.global\prod\GLO\APP\DORC\Scripts\Scripts.ST'
@@ -96,7 +98,14 @@ foreach ($root in $roots) {
 
 foreach ($scriptPath in $offSharePaths) {
     Write-Host "=== Off-share: $scriptPath ==="
-    Get-Item -LiteralPath $scriptPath -ErrorAction Stop |
+    $item = Get-Item -LiteralPath $scriptPath -ErrorAction Stop
+    $targets = if ($item.PSIsContainer) {
+        Get-ChildItem -LiteralPath $item.FullName -Recurse -File -ErrorAction Stop |
+            Where-Object { $_.Extension -in '.ps1', '.psm1' }
+    } else {
+        @($item)
+    }
+    $targets |
         Select-String -Pattern ($keys -join '|') -ErrorAction Stop |
         Select-Object Path, LineNumber, Line |
         Format-List

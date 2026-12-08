@@ -46,6 +46,18 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void WhitespaceOnlyIdentityReference_IsNotTreatedAsTierFallback()
+        {
+            var message = RequestExecutionIdentityAdoption.FormatRefusalMessage(
+                "Prod-Env",
+                "   ",
+                "vault");
+
+            StringAssert.Contains(message, "execution identity");
+            Assert.IsFalse(message.Contains("no tier deployment credential", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [TestMethod]
         public void RefusedTierFallbackIsNotReportedAsFallbackInDispatchersAndRecordsRefusalLog()
         {
             var credentialSource = Substitute.For<IDeploymentCredentialSource>();

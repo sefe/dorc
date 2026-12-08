@@ -73,5 +73,11 @@ namespace Dorc.Core.Configuration
         /// </summary>
         string? GetDeploymentCredentialItemId(Security.DeploymentTier tier, bool forPassword);
         bool GetIsProduction();
+        string GetEnvironment(bool removeSpaces = false);
+        string? GetRefDataApiUrl();
+        string? GetRunnerLogPath();
+        string? GetDotNetFrameworkDeploymentRunnerPath();
+        string? GetDotNetCoreDeploymentRunnerPath();
+        string? GetTerraformDeploymentRunnerPath();
     }
 }
