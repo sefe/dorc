@@ -18,7 +18,7 @@ namespace Dorc.Core.Windows
     {
         private readonly DirectoryEntry _activeDirectoryRoot;
         private readonly ILogger _log;
-        private static readonly string[] adProps = { "cn", "displayname", "objectsid", "mail" };
+        private static readonly string[] adProps = { "cn", "displayname", "objectsid", "mail", "sAMAccountName" };
 
         public ActiveDirectorySearcher(string domainName, ILogger<ActiveDirectorySearcher> log)
         {
@@ -31,12 +31,17 @@ namespace Dorc.Core.Windows
             _activeDirectoryRoot = new DirectoryEntry(ldapRoot);
         }
 
+        internal static bool IsValidPickerSearchName(string? objectName)
+        {
+            return !string.IsNullOrEmpty(objectName)
+                && Regex.IsMatch(objectName, @"\A[a-zA-Z0-9'_&. @()-]+\z");
+        }
+
         public List<DirectoryPrincipalApiModel> Search(string objectName)
         {
             var output = new List<DirectoryPrincipalApiModel>();
 
-            // restrict the username and password to letters and parenthesis only
-            if (!Regex.IsMatch(objectName, "^[a-zA-Z-_. ()]+$"))
+            if (!IsValidPickerSearchName(objectName))
             {
                 return output;
             }

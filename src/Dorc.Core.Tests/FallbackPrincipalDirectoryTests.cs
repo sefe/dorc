@@ -63,16 +63,72 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void PrimaryThrows_FallbackAnswers()
+        public void PrimaryThrows_SearchFallsBack()
+        {
+            var primary = new StubDirectory { Throws = new InvalidOperationException("graph down") };
+            var fallback = new StubDirectory { SearchResult = new List<DirectoryPrincipalApiModel> { new() { Username = "bob" } } };
+
+            var users = Build(primary, fallback).Search("bob");
+
+            Assert.AreEqual(1, users.Count);
+            Assert.AreEqual("bob", users[0].Username);
+            Assert.AreEqual(1, primary.Calls);
+            Assert.AreEqual(1, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void FindByName_PrimaryThrows_DoesNotFallback_FailClosed()
         {
             var primary = new StubDirectory { Throws = new InvalidOperationException("graph down") };
             var fallback = new StubDirectory { Principal = new DirectoryPrincipalApiModel { Username = "bob" } };
 
-            var user = Build(primary, fallback).FindByName("bob");
-
-            Assert.AreEqual("bob", user.Username);
+            Assert.ThrowsExactly<InvalidOperationException>(() => Build(primary, fallback).FindByName("bob"));
             Assert.AreEqual(1, primary.Calls);
+            Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void FindById_EntraGuid_PrimaryThrows_DoesNotFallback()
+        {
+            var primary = new StubDirectory { Throws = new InvalidOperationException("graph down") };
+            var fallback = new StubDirectory { Principal = new DirectoryPrincipalApiModel { Username = "bob" } };
+
+            Assert.ThrowsExactly<InvalidOperationException>(() => Build(primary, fallback).FindById(Guid.NewGuid().ToString()));
+            Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void HttpClientTimeout_FallsBackToSecondary()
+        {
+            var primary = new StubDirectory { Throws = new TaskCanceledException("timeout", new TimeoutException()) };
+            var fallback = new StubDirectory { SearchResult = new List<DirectoryPrincipalApiModel> { new() { Username = "bob" } } };
+
+            var users = Build(primary, fallback).Search("bob");
+
+            Assert.AreEqual(1, users.Count);
             Assert.AreEqual(1, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void CallerCancellation_PropagatesWithoutFallback()
+        {
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            var primary = new StubDirectory { Throws = new OperationCanceledException(cts.Token) };
+            var fallback = new StubDirectory { SearchResult = new List<DirectoryPrincipalApiModel> { new() { Username = "bob" } } };
+
+            Assert.ThrowsExactly<OperationCanceledException>(() => Build(primary, fallback).Search("bob"));
+            Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void ArgumentException_PropagatesWithoutFallback()
+        {
+            var primary = new StubDirectory { Throws = new ArgumentException("not found") };
+            var fallback = new StubDirectory { SearchResult = new List<DirectoryPrincipalApiModel> { new() { Username = "bob" } } };
+
+            Assert.ThrowsExactly<ArgumentException>(() => Build(primary, fallback).Search("bob"));
+            Assert.AreEqual(0, fallback.Calls);
         }
 
         [TestMethod]
@@ -98,14 +154,13 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void IdentifiersForUser_PrimaryThrows_FallbackUsed()
+        public void IdentifiersForUser_PrimaryThrows_DoesNotFallback_FailClosed()
         {
             var primary = new StubDirectory { Throws = new InvalidOperationException("graph down") };
             var fallback = new StubDirectory { Identifiers = new List<string> { "S-1-5-21-1-2-3-1104" } };
 
-            var identifiers = Build(primary, fallback).GetIdentifiersForUser("alice");
-
-            CollectionAssert.AreEqual(new List<string> { "S-1-5-21-1-2-3-1104" }, identifiers);
+            Assert.ThrowsExactly<InvalidOperationException>(() => Build(primary, fallback).GetIdentifiersForUser("alice"));
+            Assert.AreEqual(0, fallback.Calls);
         }
     }
 }
