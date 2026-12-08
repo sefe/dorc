@@ -2,7 +2,9 @@ using Dorc.Monitor.Pipes;
 using Microsoft.Extensions.Logging;
 using System.Globalization;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 
 namespace Dorc.Monitor.Security
 {
@@ -23,12 +25,13 @@ namespace Dorc.Monitor.Security
     /// </summary>
     internal static class TerraformPlanStorage
     {
-        internal const string DirectoryName = "terraform-plans";
+        internal const string DirectoryName = "terraform-plans-v2";
 
         /// <summary>
-        /// Computes an instance-scoped staging root so co-hosted Monitor services (for example
-        /// Production and Non-Production) never share a plan root DACL or race on startup/cleanup
-        /// traverse reconciliation.
+        /// Computes an instance-scoped staging root under a fresh Monitor-controlled parent
+        /// directory so co-hosted Monitor services (for example Production and Non-Production)
+        /// never share a plan root DACL, never collide on punctuation-distinct service names,
+        /// and never reuse or delete leftover plans in the legacy <c>terraform-plans</c> parent.
         /// </summary>
         public static string ResolveInstanceRoot(
             string dorcProgramDataRoot,
@@ -42,13 +45,15 @@ namespace Dorc.Monitor.Security
             var sanitizedChars = rawSegment
                 .Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_')
                 .ToArray();
-            var sanitized = new string(sanitizedChars).Trim('_');
+            var sanitized = new string(sanitizedChars).Trim('_').ToLowerInvariant();
             if (string.IsNullOrEmpty(sanitized))
             {
                 sanitized = isProduction ? "prod" : "nonprod";
             }
 
-            return Path.Join(dorcProgramDataRoot, DirectoryName, sanitized);
+            var normalized = rawSegment.ToUpperInvariant();
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..16].ToLowerInvariant();
+            return Path.Join(dorcProgramDataRoot, DirectoryName, $"{sanitized}-{hash}");
         }
 
         /// <summary>

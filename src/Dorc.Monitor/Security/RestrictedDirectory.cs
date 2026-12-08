@@ -30,6 +30,8 @@ namespace Dorc.Monitor.Security
         /// </summary>
         public static DirectoryInfo Ensure(string path, params IdentityReference[] additionalModifyIdentities)
         {
+            RejectReparsePointsInHierarchy(path);
+
             var security = BuildSecurity(additionalModifyIdentities);
 
             if (!Directory.Exists(path))
@@ -60,6 +62,8 @@ namespace Dorc.Monitor.Security
         {
             lock (SharedRootAclLock)
             {
+                RejectReparsePointsInHierarchy(path);
+
                 var traverseIdentities = new HashSet<IdentityReference>();
 
                 if (Directory.Exists(path))
@@ -151,6 +155,8 @@ namespace Dorc.Monitor.Security
                     return;
                 }
 
+                RejectReparsePointsInHierarchy(path);
+
                 var privileged = PrivilegedIdentities().ToHashSet();
                 var activeIdentities = new HashSet<IdentityReference>();
 
@@ -196,6 +202,33 @@ namespace Dorc.Monitor.Security
                 }
 
                 new DirectoryInfo(path).SetAccessControl(security);
+            }
+        }
+
+        private static void RejectReparsePointsInHierarchy(string path)
+        {
+            var fullPath = Path.GetFullPath(path);
+            var current = fullPath;
+
+            while (!string.IsNullOrEmpty(current))
+            {
+                if (Directory.Exists(current) || File.Exists(current))
+                {
+                    var attributes = File.GetAttributes(current);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"Refusing to apply restricted directory permissions to reparse point path '{current}'.");
+                    }
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+                {
+                    break;
+                }
+
+                current = parent;
             }
         }
 

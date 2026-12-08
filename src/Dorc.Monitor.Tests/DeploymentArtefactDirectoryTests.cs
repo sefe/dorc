@@ -169,7 +169,7 @@ namespace Dorc.Monitor.Tests
                 new ScriptGroupReaderIdentity(domain: null, CurrentAccountName),
                 Substitute.For<ILogger>());
 
-            var planStorageRoot = Path.Join(_scratch, "terraform-plans");
+            var planStorageRoot = Path.Join(_scratch, TerraformPlanStorage.DirectoryName);
             Assert.AreEqual(planStorageRoot, Path.GetDirectoryName(planDirectory));
             StringAssert.StartsWith(Path.GetFileName(planDirectory), "42-");
             Assert.IsTrue(IsProtected(planStorageRoot));
@@ -227,7 +227,7 @@ namespace Dorc.Monitor.Tests
                 new ScriptGroupReaderIdentity(domain: null, secondAccount),
                 logger);
 
-            var planStorageRoot = Path.Join(_scratch, "terraform-plans");
+            var planStorageRoot = Path.Join(_scratch, TerraformPlanStorage.DirectoryName);
             Assert.IsNotEmpty(RulesFor(planStorageRoot, firstSid));
             Assert.IsNotEmpty(RulesFor(planStorageRoot, secondSid));
 
@@ -257,7 +257,7 @@ namespace Dorc.Monitor.Tests
                 new ScriptGroupReaderIdentity(domain: null, activeAccount),
                 logger);
 
-            var planStorageRoot = Path.Join(_scratch, "terraform-plans");
+            var planStorageRoot = Path.Join(_scratch, TerraformPlanStorage.DirectoryName);
             RestrictedDirectory.EnsureSharedRootWithTraverse(planStorageRoot, staleSid);
             Assert.IsNotEmpty(RulesFor(planStorageRoot, staleSid));
 
@@ -331,7 +331,7 @@ namespace Dorc.Monitor.Tests
                 new ScriptGroupReaderIdentity(domain: null, secondAccount),
                 Substitute.For<ILogger>());
 
-            var planStorageRoot = Path.Join(_scratch, "terraform-plans");
+            var planStorageRoot = Path.Join(_scratch, TerraformPlanStorage.DirectoryName);
             foreach (var sid in new[] { firstSid, secondSid })
             {
                 var rootRule = RulesFor(planStorageRoot, sid).Single();
@@ -407,6 +407,70 @@ namespace Dorc.Monitor.Tests
 
             Assert.IsTrue(IsProtected(planDirectory));
             Assert.IsEmpty(RulesFor(planDirectory, Everyone));
+        }
+
+        [TestMethod]
+        public void ResolveInstanceRootDistinguishesPunctuationVariantServiceNamesAndNormalizesCase()
+        {
+            var dotRoot = TerraformPlanStorage.ResolveInstanceRoot(_scratch, "DOrc.Prod", isProduction: true);
+            var underscoreRoot = TerraformPlanStorage.ResolveInstanceRoot(_scratch, "DOrc_Prod", isProduction: true);
+            var lowerDotRoot = TerraformPlanStorage.ResolveInstanceRoot(_scratch, "dorc.prod", isProduction: true);
+
+            Assert.AreNotEqual(dotRoot, underscoreRoot);
+            Assert.AreEqual(dotRoot, lowerDotRoot);
+        }
+
+        [TestMethod]
+        public void FreshPlanStorageParentPreservesLegacyTerraformPlansDirectoryOnUpgrade()
+        {
+            var legacyDir = Path.Join(_scratch, "terraform-plans");
+            Directory.CreateDirectory(legacyDir);
+            var legacyPlan = Path.Join(legacyDir, "legacy.tfplan");
+            File.WriteAllText(legacyPlan, "legacy-plan");
+
+            var newDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                501,
+                new ScriptGroupReaderIdentity(domain: null, CurrentAccountName),
+                Substitute.For<ILogger>(),
+                instanceScope: "DOrc.Prod");
+
+            Assert.IsTrue(File.Exists(legacyPlan));
+            StringAssert.Contains(newDir, TerraformPlanStorage.DirectoryName);
+        }
+
+        [TestMethod]
+        public void RestrictedDirectoryRejectsReparsePointJunctions()
+        {
+            var targetDir = Path.Join(_scratch, "junction-target");
+            var junctionDir = Path.Join(_scratch, "junction-link");
+            Directory.CreateDirectory(targetDir);
+
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{junctionDir}\" \"{targetDir}\"",
+                CreateNoWindow = true,
+                UseShellExecute = false
+            })!;
+            process.WaitForExit();
+            Assert.AreEqual(0, process.ExitCode, "Expected mklink /J to create a test junction.");
+
+            try
+            {
+                var childUnderJunction = Path.Join(junctionDir, "42-plan");
+                Assert.ThrowsExactly<InvalidOperationException>(() => RestrictedDirectory.Ensure(junctionDir));
+                Assert.ThrowsExactly<InvalidOperationException>(() => RestrictedDirectory.Ensure(childUnderJunction));
+                Assert.ThrowsExactly<InvalidOperationException>(() => RestrictedDirectory.EnsureSharedRootWithTraverse(junctionDir, CurrentUser));
+                Assert.ThrowsExactly<InvalidOperationException>(() => RestrictedDirectory.ReconcileSharedRootTraverseAccess(junctionDir));
+            }
+            finally
+            {
+                if (Directory.Exists(junctionDir))
+                {
+                    Directory.Delete(junctionDir, recursive: false);
+                }
+            }
         }
     }
 

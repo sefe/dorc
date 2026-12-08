@@ -84,7 +84,7 @@ namespace Dorc.PersistentData.Sources
             }
 
             var configValue = matchingValues.Count == 1 ? matchingValues[0] : null;
-            if (configValue == null)
+            if (configValue == null || !string.Equals(configValue.Key, key, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }

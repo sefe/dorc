@@ -285,6 +285,9 @@ namespace Dorc.Monitor
                         TerraformPlanArtifactIntegrity.Verify(
                             _requestsPersistentSource.GetTerraformPlanApproval(deploymentResult.Id),
                             requestId, deploymentResult.Id, terraformPlanFilePath, planSourceArchiveFilePath);
+                        TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(
+                            _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id),
+                            securityContext.PrincipalSid);
                         postApplyOutcome = new Dorc.PersistentData.Model.TerraformDeploymentOutcome
                         {
                             DeploymentResultId = deploymentResult.Id
@@ -384,7 +387,8 @@ namespace Dorc.Monitor
                                 EnvironmentId = _environmentsPersistentSource.GetEnvironment(environmentName)?.EnvironmentId,
                                 ProjectName = projectName,
                                 EnvironmentName = environmentName,
-                                ComponentName = component.ComponentName
+                                ComponentName = component.ComponentName,
+                                ExecutionPrincipalSid = securityContext.PrincipalSid
                             };
                             TerraformReceiptCapture.ReadPlannedSource(receipt,
                                 planSourceArchiveFilePath, terraformPlanContentFilePath, terraformPlanFilePath);

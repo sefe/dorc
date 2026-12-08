@@ -170,11 +170,16 @@ namespace Dorc.Core
         /// </summary>
         private DeploymentCredential? GetCredential(EnvironmentApiModel? environment)
         {
+            if (environment == null)
+            {
+                return null;
+            }
+
             return _credentialSource.Resolve(
-                environment?.EnvironmentIsProd == true
+                environment.EnvironmentIsProd
                     ? DeploymentTier.Production
                     : DeploymentTier.NonProduction,
-                environment?.ExecutionIdentityReference);
+                environment.ExecutionIdentityReference);
         }
 
         private List<DaemonStatus> BuildDaemonList(EnvironmentApiModel? environment,
@@ -381,6 +386,23 @@ namespace Dorc.Core
             var environment =
                 _environmentsPersistentSource.GetEnvironment(daemonStatus.EnvName, principal);
 
+            if (environment == null)
+            {
+                _logger.LogError("Environment '{EnvironmentName}' was not found for daemon action.",
+                    LogText.SingleLine(daemonStatus.EnvName));
+                return null;
+            }
+
+            if (!TryResolveMappedTarget(environment, daemonStatus, out var matchedServer, out var matchedDaemon))
+            {
+                _logger.LogError(
+                    "Refusing daemon action for unmapped target server '{ServerName}' / daemon '{DaemonName}' on environment '{EnvironmentName}'.",
+                    LogText.SingleLine(daemonStatus.ServerName),
+                    LogText.SingleLine(daemonStatus.DaemonName),
+                    LogText.SingleLine(environment.EnvironmentName));
+                return null;
+            }
+
             using var credential = GetCredential(environment);
 
             if (credential == null)
@@ -398,20 +420,20 @@ namespace Dorc.Core
                 safeAccessTokenHandle,
                 () =>
                 {
-                    using var sc = new ServiceController(daemonStatus.DaemonName, daemonStatus.ServerName);
+                    using var sc = new ServiceController(matchedDaemon.Name, matchedServer.Name);
                     switch (daemonStatus.Status)
                     {
                         case "Starting":
                             {
                                 sc.Start();
                                 sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
-                                return GetDaemonStatus(daemonStatus.EnvName, daemonStatus.ServerName, daemonStatus.DaemonName);
+                                return GetDaemonStatus(environment.EnvironmentName, matchedServer.Name, matchedDaemon.Name);
                             }
                         case "Stopping":
                             {
                                 sc.Stop();
                                 sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
-                                return GetDaemonStatus(daemonStatus.EnvName, daemonStatus.ServerName, daemonStatus.DaemonName);
+                                return GetDaemonStatus(environment.EnvironmentName, matchedServer.Name, matchedDaemon.Name);
                             }
                         case "Restarting":
                             {
@@ -421,7 +443,7 @@ namespace Dorc.Core
                                     sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
                                     sc.Start();
                                     sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
-                                    return GetDaemonStatus(daemonStatus.EnvName, daemonStatus.ServerName, daemonStatus.DaemonName);
+                                    return GetDaemonStatus(environment.EnvironmentName, matchedServer.Name, matchedDaemon.Name);
                                 }
 
                                 return new DaemonStatus();
@@ -433,6 +455,44 @@ namespace Dorc.Core
                     }
                 }
             );
+        }
+
+        private bool TryResolveMappedTarget(
+            EnvironmentApiModel environment,
+            DaemonStatus daemonStatus,
+            out ServerApiModel matchedServer,
+            out DaemonApiModel matchedDaemon)
+        {
+            matchedServer = null!;
+            matchedDaemon = null!;
+
+            var servers = _serversPersistentSource.GetServersForEnvId(environment.EnvironmentId);
+            var server = servers.FirstOrDefault(s =>
+                (!daemonStatus.ServerId.HasValue || s.ServerId == daemonStatus.ServerId.Value) &&
+                (string.IsNullOrWhiteSpace(daemonStatus.ServerName)
+                    ? daemonStatus.ServerId.HasValue
+                    : string.Equals(s.Name, daemonStatus.ServerName, StringComparison.OrdinalIgnoreCase)));
+
+            if (server == null || string.IsNullOrWhiteSpace(server.Name))
+            {
+                return false;
+            }
+
+            var daemons = _daemonsPersistentSource.GetDaemonsForServer(server.ServerId);
+            var daemon = daemons.FirstOrDefault(d =>
+                (!daemonStatus.DaemonId.HasValue || d.Id == daemonStatus.DaemonId.Value) &&
+                (string.IsNullOrWhiteSpace(daemonStatus.DaemonName)
+                    ? daemonStatus.DaemonId.HasValue
+                    : string.Equals(d.Name, daemonStatus.DaemonName, StringComparison.OrdinalIgnoreCase)));
+
+            if (daemon == null || string.IsNullOrWhiteSpace(daemon.Name))
+            {
+                return false;
+            }
+
+            matchedServer = server;
+            matchedDaemon = daemon;
+            return true;
         }
 
         private DaemonStatus? GetDaemonStatus(string envName, string server, string daemonName)
