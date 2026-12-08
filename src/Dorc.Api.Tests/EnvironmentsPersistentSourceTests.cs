@@ -467,7 +467,7 @@ namespace Dorc.Api.Tests
             var user = new ClaimsPrincipal(new ClaimsIdentity());
             _claimsPrincipalReader.GetUserId(user).Returns("user-sid-123");
             _claimsPrincipalReader.GetUserLogin(user).Returns("jdoe");
-            _claimsPrincipalReader.GetSidsForUser(user).Returns(new List<string> { "user-sid-123", "S-1-5-21-TEAM-GROUP" });
+            _claimsPrincipalReader.GetIdentifiersForUser(user).Returns(new List<string> { "user-sid-123", "S-1-5-21-TEAM-GROUP" });
 
             Assert.IsTrue(_environmentsPersistentSource.IsEnvironmentOwner("TeamEnv", user));
         }
@@ -489,7 +489,7 @@ namespace Dorc.Api.Tests
             var user = new ClaimsPrincipal(new ClaimsIdentity());
             _claimsPrincipalReader.GetUserId(user).Returns("user-sid-123");
             _claimsPrincipalReader.GetUserLogin(user).Returns("jdoe");
-            _claimsPrincipalReader.GetSidsForUser(user).Returns(new List<string> { "user-sid-123", "S-1-5-21-TEAM-GROUP" });
+            _claimsPrincipalReader.GetIdentifiersForUser(user).Returns(new List<string> { "user-sid-123", "S-1-5-21-TEAM-GROUP" });
 
             Assert.IsFalse(_environmentsPersistentSource.IsEnvironmentOwner("TeamEnv", user));
         }
@@ -539,7 +539,7 @@ namespace Dorc.Api.Tests
 
             var user = new ClaimsPrincipal(new ClaimsIdentity("TestAuth"));
             _claimsPrincipalReader.GetUserLogin(user).Returns("user1");
-            _claimsPrincipalReader.GetSidsForUser(user).Returns(new List<string> { "user-sid" });
+            _claimsPrincipalReader.GetIdentifiersForUser(user).Returns(new List<string> { "user-sid" });
 
             // 1. AccessibleEnvironmentsAccessLevel: Admin does NOT bypass ReadSecrets, and Owner/Write on AllowedEnv does NOT grant ReadSecrets
             _rolePrivilegesChecker.IsAdmin(user).Returns(true);
@@ -812,7 +812,7 @@ namespace Dorc.Api.Tests
 
             // IsEnvironmentOwner all principal match branches (Pid == userId, Pid == userOid, Sid == userId, Sid == userlogin, Sid in userSids, null userSids)
             var claimUser = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("oid", "oid-claim") }));
-            _claimsPrincipalReader.GetSidsForUser(claimUser).Returns((List<string>)null!);
+            _claimsPrincipalReader.GetIdentifiersForUser(claimUser).Returns((List<string>)null!);
             _claimsPrincipalReader.GetUserId(claimUser).Returns("uid-1");
             _claimsPrincipalReader.GetUserLogin(claimUser).Returns("login-1");
 
@@ -828,7 +828,7 @@ namespace Dorc.Api.Tests
                 Assert.IsTrue(_environmentsPersistentSource.IsEnvironmentOwner("DeniedEnv", claimUser));
             }
 
-            _claimsPrincipalReader.GetSidsForUser(claimUser).Returns(new List<string> { "group-sid" });
+            _claimsPrincipalReader.GetIdentifiersForUser(claimUser).Returns(new List<string> { "group-sid" });
             _accessControlPersistentSource.GetAccessControls(objA).Returns(new List<AccessControlApiModel>
             {
                 new AccessControlApiModel { Sid = "group-sid", Allow = (int)AccessLevel.Owner },
@@ -906,7 +906,7 @@ namespace Dorc.Api.Tests
             var srvAllow = new Server { Id = 1, Name = "SrvAllow", Environments = new List<Environment> { envAllow }, TagLinks = new List<ServerTag>() };
             var srvDeny = new Server { Id = 2, Name = "SrvDeny", Environments = new List<Environment> { envDeny }, TagLinks = new List<ServerTag>() };
 
-            _claimsPrincipalReader.GetSidsForUser(user).Returns(new List<string> { "sid-1" });
+            _claimsPrincipalReader.GetIdentifiersForUser(user).Returns(new List<string> { "sid-1" });
             _claimsPrincipalReader.GetUserLogin(user).Returns("user1");
             _rolePrivilegesChecker.IsAdmin(user).Returns(false);
 
