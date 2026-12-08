@@ -127,7 +127,7 @@ namespace Tests.Acceptance.DatabaseTests
             public string GetUserFullDomainName(IPrincipal user) => throw new NotSupportedException();
             public string GetUserSafeIdentifier(IPrincipal user) => throw new NotSupportedException();
             public string GetUserEmail(ClaimsPrincipal user) => throw new NotSupportedException();
-            public List<string> GetSidsForUser(IPrincipal user) => throw new NotSupportedException();
+            public List<string> GetIdentifiersForUser(IPrincipal user) => throw new NotSupportedException();
         }
     }
 }

@@ -282,25 +282,25 @@ public sealed class DorcApiFixture : IDisposable
                         sp.GetRequiredService<ILogger<Dorc.Terraform.Catalog.GitTemplateCatalog>>()));
 
                 var fakeGroupReader = Substitute.For<IUserGroupReader>();
-                fakeGroupReader.GetSidsForUser(Arg.Any<string>()).Returns(call => new List<string>
+                fakeGroupReader.GetIdentifiersForUser(Arg.Any<string>()).Returns(call => new List<string>
                 {
                     call.Arg<string>(),
                     "S-1-5-21-TEST-GROUP"
                 });
                 fakeGroupReader.GetUserMail(Arg.Any<string>()).Returns(call => $"{call.Arg<string>()}@sefe.eu");
-                fakeGroupReader.GetUserData(Arg.Any<string>()).Returns(call => new UserElementApiModel
+                fakeGroupReader.FindByName(Arg.Any<string>()).Returns(call => new DirectoryPrincipalApiModel
                 {
                     Username = call.Arg<string>(),
                     DisplayName = call.Arg<string>(),
-                    Pid = call.Arg<string>(),
-                    Sid = call.Arg<string>(),
+                    PrincipalId = call.Arg<string>(),
+                    OnPremisesSid = call.Arg<string>(),
                     Email = $"{call.Arg<string>()}@sefe.eu"
                 });
 
                 services.RemoveAll<IUserGroupReader>();
                 services.AddSingleton(fakeGroupReader);
 
-                var fakeSearcher = Substitute.For<IActiveDirectorySearcher>();
+                var fakeSearcher = Substitute.For<IPrincipalDirectory>();
                 static string ResolveDeterministicUserId(string identifier)
                 {
                     if (string.IsNullOrWhiteSpace(identifier))
@@ -309,39 +309,39 @@ public sealed class DorcApiFixture : IDisposable
                         return "admin-oid";
                     return identifier;
                 }
-                fakeSearcher.GetUserData(Arg.Any<string>()).Returns(call =>
+                fakeSearcher.FindByName(Arg.Any<string>()).Returns(call =>
                 {
                     var input = call.Arg<string>();
                     var resolvedId = ResolveDeterministicUserId(input);
-                    return new UserElementApiModel
+                    return new DirectoryPrincipalApiModel
                     {
                         Username = input,
                         DisplayName = input,
-                        Pid = resolvedId,
-                        Sid = resolvedId,
+                        PrincipalId = resolvedId,
+                        OnPremisesSid = resolvedId,
                         Email = input.Contains('@') ? input : $"{input}@sefe.eu",
                         IsGroup = false
                     };
                 });
-                fakeSearcher.GetUserDataById(Arg.Any<string>()).Returns(call =>
+                fakeSearcher.FindById(Arg.Any<string>()).Returns(call =>
                 {
                     var id = call.Arg<string>();
-                    return new UserElementApiModel
+                    return new DirectoryPrincipalApiModel
                     {
                         Username = id,
                         DisplayName = id,
-                        Pid = id,
-                        Sid = id,
+                        PrincipalId = id,
+                        OnPremisesSid = id,
                         Email = id == "admin-oid" ? "admin.user@sefe.eu" : $"{id}@sefe.eu",
                         IsGroup = false
                     };
                 });
-                fakeSearcher.Search(Arg.Any<string>()).Returns(new List<UserElementApiModel>
+                fakeSearcher.Search(Arg.Any<string>()).Returns(new List<DirectoryPrincipalApiModel>
                 {
-                    new() { DisplayName = "Admin User", Username = "admin.user@sefe.eu", Pid = "admin-oid", Sid = "admin-oid", Email = "admin.user@sefe.eu" }
+                    new() { DisplayName = "Admin User", Username = "admin.user@sefe.eu", PrincipalId = "admin-oid", OnPremisesSid = "admin-oid", Email = "admin.user@sefe.eu" }
                 });
 
-                services.RemoveAll<IActiveDirectorySearcher>();
+                services.RemoveAll<IPrincipalDirectory>();
                 services.AddSingleton(fakeSearcher);
 
                 var fakeLogService = Substitute.For<IDeploymentLogService>();

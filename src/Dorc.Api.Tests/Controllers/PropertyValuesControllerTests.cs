@@ -22,7 +22,7 @@ namespace Dorc.Api.Tests.Controllers
         private IVariableResolver _variableResolver = null!;
         private IEnvironmentsPersistentSource _environmentsPersistentSource = null!;
         private IVariableScopeOptionsResolver _variableScopeOptionsResolver = null!;
-        private IActiveDirectorySearcher _directorySearcher = null!;
+        private IPrincipalDirectory _directorySearcher = null!;
         private ILogger<PropertyValuesController> _logger = null!;
         private PropertyValuesController _controller = null!;
 
@@ -34,7 +34,7 @@ namespace Dorc.Api.Tests.Controllers
             _variableResolver = Substitute.For<IVariableResolver>();
             _environmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
             _variableScopeOptionsResolver = Substitute.For<IVariableScopeOptionsResolver>();
-            _directorySearcher = Substitute.For<IActiveDirectorySearcher>();
+            _directorySearcher = Substitute.For<IPrincipalDirectory>();
             _logger = Substitute.For<ILogger<PropertyValuesController>>();
 
             _controller = new PropertyValuesController(
@@ -309,7 +309,7 @@ namespace Dorc.Api.Tests.Controllers
             // 2. RefDataEnvironmentsUsersController
             var manageUsers = Substitute.For<IManageUsers>();
             var envSource = Substitute.For<IEnvironmentsPersistentSource>();
-            var adSearcher = Substitute.For<IActiveDirectorySearcher>();
+            var adSearcher = Substitute.For<IPrincipalDirectory>();
             var envMapper = Substitute.For<IEnvironmentMapper>();
 
             var envUsersController = new RefDataEnvironmentsUsersController(manageUsers, securityChecker, envSource, adSearcher, envMapper)
@@ -322,16 +322,16 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual(string.Empty, ((EnvironmentOwnerApiModel)emptyOwnerResult.Value!).DisplayName);
 
             envSource.GetEnvironmentOwnerId(11).Returns("S-1-5-21-123");
-            adSearcher.GetUserDataById("S-1-5-21-123").Returns(new UserElementApiModel { DisplayName = "Owner Name" });
+            adSearcher.FindById("S-1-5-21-123").Returns(new DirectoryPrincipalApiModel { DisplayName = "Owner Name" });
             var foundOwnerResult = (ObjectResult)envUsersController.GetOwner(11);
             Assert.AreEqual("Owner Name", ((EnvironmentOwnerApiModel)foundOwnerResult.Value!).DisplayName);
 
-            adSearcher.GetUserDataById("S-1-5-21-123").Returns((UserElementApiModel)null!);
+            adSearcher.FindById("S-1-5-21-123").Returns((DirectoryPrincipalApiModel)null!);
             var nullOwnerResult = (ObjectResult)envUsersController.GetOwner(11);
             Assert.AreEqual(string.Empty, ((EnvironmentOwnerApiModel)nullOwnerResult.Value!).DisplayName);
 
             envSource.GetEnvironmentOwnerId(11).Returns("dorc-cli");
-            adSearcher.GetUserDataById("dorc-cli").Returns(_ => throw new ArgumentException("User with ID 'dorc-cli' not found in any source"));
+            adSearcher.FindById("dorc-cli").Returns(_ => throw new ArgumentException("User with ID 'dorc-cli' not found in any source"));
             var m2mOwnerResult = (ObjectResult)envUsersController.GetOwner(11);
             Assert.AreEqual("dorc-cli", ((EnvironmentOwnerApiModel)m2mOwnerResult.Value!).DisplayName);
 
@@ -346,8 +346,8 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)envUsersController.UpdateOwner(11, new EnvironmentOwnerApiModel { DisplayName = "NewOwner" })).StatusCode);
 
             securityChecker.IsEnvironmentOwnerOrAdmin(user, "Env1").Returns(true);
-            var ownerElement = new UserElementApiModel { Pid = "sid-1", DisplayName = "NewOwner" };
-            adSearcher.GetUserData("NewOwner").Returns(ownerElement);
+            var ownerElement = new DirectoryPrincipalApiModel { PrincipalId = "sid-1", DisplayName = "NewOwner" };
+            adSearcher.FindByName("NewOwner").Returns(ownerElement);
             envSource.SetEnvironmentOwner(user, 11, ownerElement).Returns(true);
             Assert.AreEqual(StatusCodes.Status200OK, ((ObjectResult)envUsersController.UpdateOwner(11, new EnvironmentOwnerApiModel { DisplayName = "NewOwner" })).StatusCode);
 
