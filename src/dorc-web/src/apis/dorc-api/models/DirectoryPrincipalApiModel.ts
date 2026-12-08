@@ -22,6 +22,7 @@ export interface DirectoryPrincipalApiModel {
      */
     DisplayName?: string | null;
     /**
+     * @deprecated
      * @type {string}
      * @memberof DirectoryPrincipalApiModel
      */
