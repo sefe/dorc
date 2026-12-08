@@ -22,6 +22,7 @@ namespace Dorc.Api.Tests.Controllers
         private IVariableResolver _variableResolver = null!;
         private IEnvironmentsPersistentSource _environmentsPersistentSource = null!;
         private IVariableScopeOptionsResolver _variableScopeOptionsResolver = null!;
+        private ISecurityPrivilegesChecker _securityPrivilegesChecker = null!;
         private IDirectorySearcherFactory _directorySearcherFactory = null!;
         private IActiveDirectorySearcher _directorySearcher = null!;
         private ILogger<PropertyValuesController> _logger = null!;
@@ -35,6 +36,7 @@ namespace Dorc.Api.Tests.Controllers
             _variableResolver = Substitute.For<IVariableResolver>();
             _environmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
             _variableScopeOptionsResolver = Substitute.For<IVariableScopeOptionsResolver>();
+            _securityPrivilegesChecker = Substitute.For<ISecurityPrivilegesChecker>();
             _directorySearcherFactory = Substitute.For<IDirectorySearcherFactory>();
             _directorySearcher = Substitute.For<IActiveDirectorySearcher>();
             _directorySearcherFactory.GetEntraSearcher().Returns(_directorySearcher);
@@ -46,7 +48,7 @@ namespace Dorc.Api.Tests.Controllers
                 _variableResolver,
                 _environmentsPersistentSource,
                 _variableScopeOptionsResolver,
-                Substitute.For<ISecurityPrivilegesChecker>(),
+                _securityPrivilegesChecker,
                 _directorySearcherFactory,
                 _logger)
             {
@@ -499,6 +501,139 @@ namespace Dorc.Api.Tests.Controllers
             });
             var usersController = new RefDataUsersController(manageUsersForController);
             Assert.AreEqual("DOMAIN\\alice", usersController.GetByName("domain\\ALICE").LanId);
+        }
+
+        [TestMethod]
+        public void GetPropertyValues_WithEnvironment_MasksSecureValuesOnlyWhenReadSecretsDenied()
+        {
+            _environmentsPersistentSource.EnvironmentExists("ProdEnv").Returns(true);
+            _environmentsPersistentSource.EnvironmentExists("MissingEnv").Returns(false);
+
+            var badEnv = (ObjectResult)_controller.GetPropertyValues("SecretProp", "MissingEnv");
+            Assert.AreEqual(StatusCodes.Status400BadRequest, badEnv.StatusCode);
+
+            _securityPrivilegesChecker.CanReadSecrets(Arg.Any<ClaimsPrincipal>(), "ProdEnv").Returns(false);
+            _scopedPropertyValueEditor.GetPropertyValues("SecretProp", "ProdEnv", Arg.Any<ClaimsPrincipal>())
+                .Returns(new[]
+                {
+                    new PropertyValueDto { Property = new PropertyApiModel { Name = "SecretProp", Secure = true }, Value = "top-secret", PropertyValueFilter = "ProdEnv" },
+                    new PropertyValueDto { Property = new PropertyApiModel { Name = "PlainProp", Secure = false }, Value = "plain", PropertyValueFilter = "ProdEnv" }
+                });
+
+            var deniedResult = (OkObjectResult)_controller.GetPropertyValues("SecretProp", "ProdEnv");
+            var deniedValues = (PropertyValueDto[])deniedResult.Value!;
+            Assert.IsNull(deniedValues.Single(v => v.Property.Secure).Value);
+            Assert.AreEqual("plain", deniedValues.Single(v => !v.Property.Secure).Value);
+
+            _securityPrivilegesChecker.CanReadSecrets(Arg.Any<ClaimsPrincipal>(), "ProdEnv").Returns(true);
+            _scopedPropertyValueEditor.GetPropertyValues("SecretProp", "ProdEnv", Arg.Any<ClaimsPrincipal>())
+                .Returns(new[]
+                {
+                    new PropertyValueDto { Property = new PropertyApiModel { Name = "SecretProp", Secure = true }, Value = "top-secret", PropertyValueFilter = "ProdEnv" }
+                });
+
+            var allowedResult = (OkObjectResult)_controller.GetPropertyValues("SecretProp", "ProdEnv");
+            var allowedValues = (PropertyValueDto[])allowedResult.Value!;
+            Assert.AreEqual("top-secret", allowedValues[0].Value);
+        }
+
+        [TestMethod]
+        public void GetPropertyValues_WithoutEnvironment_ChecksReadSecretsPerScope()
+        {
+            _securityPrivilegesChecker.CanReadSecrets(
+                Arg.Any<ClaimsPrincipal>(),
+                Arg.Is<string>(s => string.Equals(s, "AllowedEnv", StringComparison.OrdinalIgnoreCase))).Returns(true);
+            _securityPrivilegesChecker.CanReadSecrets(Arg.Any<ClaimsPrincipal>(), "DeniedEnv").Returns(false);
+            _scopedPropertyValueEditor.GetPropertyValues("SecretProp", null, Arg.Any<ClaimsPrincipal>())
+                .Returns(new[]
+                {
+                    new PropertyValueDto { Property = new PropertyApiModel { Name = "SecretProp", Secure = true }, Value = "global-secret", PropertyValueFilter = null },
+                    new PropertyValueDto { Property = new PropertyApiModel { Name = "SecretProp", Secure = true }, Value = "allowed-secret", PropertyValueFilter = "AllowedEnv" },
+                    new PropertyValueDto { Property = new PropertyApiModel { Name = "SecretProp", Secure = true }, Value = "allowed-secret-2", PropertyValueFilter = "allowedenv" },
+                    new PropertyValueDto { Property = new PropertyApiModel { Name = "SecretProp", Secure = true }, Value = "denied-secret", PropertyValueFilter = "DeniedEnv" }
+                });
+
+            var result = (OkObjectResult)_controller.GetPropertyValues("SecretProp", null);
+            var values = (PropertyValueDto[])result.Value!;
+
+            Assert.IsNull(values.Single(v => v.PropertyValueFilter == null).Value);
+            Assert.AreEqual("allowed-secret", values.Single(v => v.PropertyValueFilter == "AllowedEnv").Value);
+            Assert.AreEqual("allowed-secret-2", values.Single(v => v.PropertyValueFilter == "allowedenv").Value);
+            Assert.IsNull(values.Single(v => v.PropertyValueFilter == "DeniedEnv").Value);
+            _securityPrivilegesChecker.Received(1).CanReadSecrets(
+                Arg.Any<ClaimsPrincipal>(),
+                Arg.Is<string>(s => string.Equals(s, "AllowedEnv", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        [TestMethod]
+        public void RefDataScopedAndSearchPropertyValuesControllers_MaskSecureValuesBasedOnCanReadSecrets()
+        {
+            var propSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var envSource = Substitute.For<IEnvironmentsPersistentSource>();
+            var roleChecker = Substitute.For<Dorc.PersistentData.IRolePrivilegesChecker>();
+            var securityChecker = Substitute.For<ISecurityPrivilegesChecker>();
+            var user = new ClaimsPrincipal(new ClaimsIdentity("TestAuth"));
+
+            envSource.EnvironmentExists("EnvA").Returns(true);
+            envSource.GetEnvironment("EnvA", user).Returns(new EnvironmentApiModel { EnvironmentName = "EnvA" });
+
+            // Scoped controller: masks secure value & array when denied, preserves when allowed
+            var scopedController = new RefDataScopedPropertyValuesController(propSource, envSource, roleChecker, securityChecker)
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = user } }
+            };
+            securityChecker.CanReadSecrets(user, "EnvA").Returns(false);
+            propSource.GetPropertyValuesForScopeByPage(10, 1, Arg.Any<PagedDataOperators>(), Arg.Any<EnvironmentApiModel>(), user)
+                .Returns(new GetScopedPropertyValuesResponseDto
+                {
+                    Items = new List<FlatPropertyValueApiModel>
+                    {
+                        new FlatPropertyValueApiModel { Secure = true, PropertyValue = "sec", PropertyArrayValue = new[] { "a" }, PropertyValueScope = "EnvA" },
+                        new FlatPropertyValueApiModel { Secure = false, PropertyValue = "pub", PropertyValueScope = "EnvA" }
+                    }
+                });
+
+            var scopedDenied = (ObjectResult)scopedController.Put(new PagedDataOperators(), "EnvA", page: 1, limit: 10);
+            var scopedDeniedItems = ((GetScopedPropertyValuesResponseDto)scopedDenied.Value!).Items;
+            Assert.IsNull(scopedDeniedItems[0].PropertyValue);
+            Assert.IsNull(scopedDeniedItems[0].PropertyArrayValue);
+            Assert.AreEqual("pub", scopedDeniedItems[1].PropertyValue);
+
+            securityChecker.CanReadSecrets(user, "EnvA").Returns(true);
+            propSource.GetPropertyValuesForScopeByPage(10, 1, Arg.Any<PagedDataOperators>(), Arg.Any<EnvironmentApiModel>(), user)
+                .Returns(new GetScopedPropertyValuesResponseDto
+                {
+                    Items = new List<FlatPropertyValueApiModel>
+                    {
+                        new FlatPropertyValueApiModel { Secure = true, PropertyValue = "sec", PropertyArrayValue = new[] { "a" }, PropertyValueScope = "EnvA" }
+                    }
+                });
+            var scopedAllowed = (ObjectResult)scopedController.Put(new PagedDataOperators(), "EnvA", page: 1, limit: 10);
+            Assert.AreEqual("sec", ((GetScopedPropertyValuesResponseDto)scopedAllowed.Value!).Items[0].PropertyValue);
+
+            // Search controller: per-scope caching & masking
+            var searchController = new RefDataSearchPropertyValuesController(propSource, roleChecker, securityChecker)
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = user } }
+            };
+            securityChecker.CanReadSecrets(user, "EnvB").Returns(false);
+            propSource.GetPropertyValuesForSearchValueByPage(10, 1, Arg.Any<PagedDataOperators>(), user)
+                .Returns(new GetScopedPropertyValuesResponseDto
+                {
+                    Items = new List<FlatPropertyValueApiModel>
+                    {
+                        new FlatPropertyValueApiModel { Secure = true, PropertyValue = "ok-a", PropertyValueScope = "EnvA" },
+                        new FlatPropertyValueApiModel { Secure = true, PropertyValue = "mask-b", PropertyArrayValue = new[] { "b" }, PropertyValueScope = "EnvB" },
+                        new FlatPropertyValueApiModel { Secure = true, PropertyValue = "mask-global", PropertyValueScope = "" }
+                    }
+                });
+
+            var searchResult = (OkObjectResult)searchController.Put(new PagedDataOperators(), page: 1, limit: 10);
+            var searchItems = ((GetScopedPropertyValuesResponseDto)searchResult.Value!).Items;
+            Assert.AreEqual("ok-a", searchItems[0].PropertyValue);
+            Assert.IsNull(searchItems[1].PropertyValue);
+            Assert.IsNull(searchItems[1].PropertyArrayValue);
+            Assert.IsNull(searchItems[2].PropertyValue);
         }
     }
 }

@@ -156,15 +156,14 @@ namespace Dorc.Api.Controllers
         {
             try
             {
-                // Compute environment-scoped privilege once
-                var canReadSecrets = false;
+                bool? environmentCanReadSecrets = null;
                 if (!string.IsNullOrWhiteSpace(environmentName))
                 {
                     if (!_environmentsPersistentSource.EnvironmentExists(environmentName))
                         return StatusCode(StatusCodes.Status400BadRequest,
                             $"'environmentName' must include a valid environment name, '{environmentName}' not located");
 
-                    canReadSecrets = _securityPrivilegesChecker.CanReadSecrets(User, environmentName);
+                    environmentCanReadSecrets = _securityPrivilegesChecker.CanReadSecrets(User, environmentName);
                 }
 
                 var propertyValues = _scopedPropertyValueEditor.GetPropertyValues(propertyName, environmentName,
@@ -177,29 +176,50 @@ namespace Dorc.Api.Controllers
                     return NotFound();
                 }
 
-                if (!canReadSecrets)
+                if (environmentCanReadSecrets.HasValue)
                 {
+                    if (!environmentCanReadSecrets.Value)
+                    {
+                        foreach (var pv in propertyValues.Where(
+                                     propertyValue => propertyValue?.Property?.Secure == true))
+                        {
+                            pv.Value = null;
+                        }
+                    }
+                }
+                else
+                {
+                    var canReadCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                     foreach (var pv in propertyValues.Where(
                                  propertyValue => propertyValue?.Property?.Secure == true))
                     {
-                        pv.Value = null;
+                        var scopeName = pv.PropertyValueFilter;
+                        var canReadForScope = false;
+                        if (!string.IsNullOrWhiteSpace(scopeName) &&
+                            !canReadCache.TryGetValue(scopeName, out canReadForScope))
+                        {
+                            canReadForScope = _securityPrivilegesChecker.CanReadSecrets(User, scopeName);
+                            canReadCache[scopeName] = canReadForScope;
+                        }
+
+                        if (!canReadForScope)
+                        {
+                            pv.Value = null;
+                        }
                     }
                 }
 
                 return Ok(propertyValues);
             }
-
             catch (NonEnoughRightsException e)
             {
                 return StatusCode(StatusCodes.Status403Forbidden, e.Message);
             }
-
             catch (Exception e)
             {
                 return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
             }
         }
-
 
         /// <summary>
         /// Download non-secure property values for an environment as CSV
