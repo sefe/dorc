@@ -79,7 +79,7 @@ namespace Dorc.PersistentData.Sources
                                     DateTimeStyles.None,
                                     out var startedTime))
                             {
-                                Expression<Func<DeploymentRequest, bool>> startedTimePredicate =
+                                Expression<Func<DeploymentRequestApiModel, bool>> startedTimePredicate =
                                     pagedDataFilter.Path == "StartedTimeFrom"
                                         ? req => req.StartedTime.HasValue && req.StartedTime.Value >= startedTime
                                         : req => req.StartedTime.HasValue && req.StartedTime.Value < startedTime;
