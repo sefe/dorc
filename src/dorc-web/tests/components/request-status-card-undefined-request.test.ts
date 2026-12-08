@@ -9,7 +9,9 @@ const { projectsGetSpy, environmentsGetSpy } = vi.hoisted(() => ({
       ArtefactsSubPaths: request.projectName
     })
   ),
-  environmentsGetSpy: vi.fn((_request: { env?: string }) => of([]))
+  environmentsGetSpy: vi.fn<(request: { env?: string }) => unknown>(() =>
+    of([])
+  )
 }));
 
 vi.mock('../../src/apis/dorc-api', async importOriginal => {
