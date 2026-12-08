@@ -254,8 +254,19 @@ namespace Dorc.Api.Controllers
                 }
             }
 
-            var env = environmentsPersistentSource.UpdateEnvironment(content, User);
-            return StatusCode(StatusCodes.Status200OK, env);
+            try
+            {
+                var env = environmentsPersistentSource.UpdateEnvironment(content, User);
+                return StatusCode(StatusCodes.Status200OK, env);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, ex.Message);
+            }
+            catch (ArgumentException ex)
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, ex.Message);
+            }
         }
 
         /// <summary>

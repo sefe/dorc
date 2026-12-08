@@ -1192,6 +1192,20 @@ namespace Dorc.Core.Tests
             Assert.AreEqual("Traveler DV 01 Renamed", renamedNonEph.EnvironmentName);
             environments.Single(e => e.Id == 1).Name = "Traveler DV 01";
 
+            // UpdateEnvironment blocks promoting a base environment to production while it has active ephemeral children
+            var originalParentId = eph100.ParentId;
+            eph100.ParentId = 1;
+            var promoteEx = Assert.Throws<InvalidOperationException>(() =>
+                sut.UpdateEnvironment(new EnvironmentApiModel
+                {
+                    EnvironmentId = 1,
+                    EnvironmentName = "Traveler DV 01",
+                    EnvironmentIsProd = true,
+                    Details = new EnvironmentDetailsApiModel { EnvironmentOwner = "owner" }
+                }, adminUser));
+            StringAssert.Contains(promoteEx.Message, "active ephemeral child environments");
+            eph100.ParentId = originalParentId;
+
             // MapToEnvironment rejects ephemeral + prod (both when env.IsEphemeral and when existing entity e.IsEphemeral)
             var mapMethod = typeof(EnvironmentsPersistentSource)
                 .GetMethod("MapToEnvironment", BindingFlags.NonPublic | BindingFlags.Static)!;

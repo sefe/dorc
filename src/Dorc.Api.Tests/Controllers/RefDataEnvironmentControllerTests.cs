@@ -230,6 +230,29 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
+        public void Put_WhenPromotingBaseWithActiveEphemeralChildren_Returns400BadRequest()
+        {
+            var request = new EnvironmentApiModel
+            {
+                EnvironmentId = 10,
+                EnvironmentName = "DevEnv",
+                EnvironmentIsProd = true
+            };
+            _environmentsPersistentSource.GetEnvironment(10, Arg.Any<ClaimsPrincipal>())
+                .Returns(new EnvironmentApiModel { EnvironmentId = 10, EnvironmentName = "DevEnv", EnvironmentIsProd = false });
+            _securityPrivilegesChecker.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), "DevEnv").Returns(true);
+            _rolePrivilegesChecker.IsAdmin(Arg.Any<ClaimsPrincipal>()).Returns(true);
+            _environmentsPersistentSource.UpdateEnvironment(request, Arg.Any<ClaimsPrincipal>())
+                .Returns(_ => throw new InvalidOperationException("Environment 'DevEnv' cannot be marked as production while it has active ephemeral child environments."));
+
+            var result = _controller.Put(request) as ObjectResult;
+
+            Assert.IsNotNull(result);
+            Assert.AreEqual(StatusCodes.Status400BadRequest, result.StatusCode);
+            StringAssert.Contains(result.Value?.ToString(), "active ephemeral child environments");
+        }
+
+        [TestMethod]
         public void Clone_WhenPowerUserCopiesInfrastructureMappingsFromProd_Returns403Forbidden()
         {
             // Arrange

@@ -713,6 +713,16 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                 }
                 if (env.EnvironmentIsProd != environment.IsProd)
                 {
+                    if (env.EnvironmentIsProd && !environment.IsEphemeral &&
+                        context.Environments.Any(e =>
+                            e.ParentId == environment.Id &&
+                            e.IsEphemeral &&
+                            e.EphemeralState != EphemeralEnvironmentStates.TornDown))
+                    {
+                        throw new InvalidOperationException(
+                            $"Environment '{environment.Name}' cannot be marked as production while it has active ephemeral child environments.");
+                    }
+
                     string username = _claimsPrincipalReader.GetUserFullDomainName(user);
                     EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.IsProd.ToString(),
                         env.EnvironmentIsProd.ToString(), username, "Env IsProd Update", "Environment IsProd Updated to " + env.EnvironmentIsProd + " from " + environment.IsProd, context);
@@ -932,7 +942,12 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
 
         private string xPathToString(string value)
         {
-            var reader = XmlReader.Create(new StringReader(value));
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null
+            };
+            using var reader = XmlReader.Create(new StringReader(value), settings);
             var doc = XDocument.Load(reader);
             var query = "/DeploymentRequestDetail//BuildDetail//BuildNumber";
             var xPathSelectElement = doc.XPathSelectElement(query);

@@ -404,10 +404,10 @@ namespace Dorc.TerraformRunner.State
                 }
             }
 
-            var cliExe = FirstNonEmptyEnv("DORC_AZ_CLI_PATH", "AZ_CLI_PATH") ?? DefaultAzCliExecutableResolver();
+            var cliExe = DefaultAzCliExecutableResolver();
             return await TryAcquireCliTokenFromProcessAsync(
                 cliExe,
-                "account get-access-token --resource https://storage.azure.com/ --query accessToken -o tsv",
+                new[] { "account", "get-access-token", "--resource", "https://storage.azure.com/", "--query", "accessToken", "-o", "tsv" },
                 cancellationToken);
         }
 
@@ -451,26 +451,43 @@ namespace Dorc.TerraformRunner.State
             return await TryReadAccessTokenAsync(tokenResponse, cancellationToken);
         }
 
-        public static async Task<string?> TryAcquireCliTokenFromProcessAsync(
+        internal static async Task<string?> TryAcquireCliTokenFromProcessAsync(
             string fileName,
-            string arguments,
+            IReadOnlyList<string> arguments,
             CancellationToken cancellationToken)
         {
-            Process? process = null;
+            string resolvedFileName;
+            if (string.Equals(fileName, "az", StringComparison.OrdinalIgnoreCase))
+            {
+                resolvedFileName = "az";
+            }
+            else if (string.Equals(fileName, "az.cmd", StringComparison.OrdinalIgnoreCase))
+            {
+                resolvedFileName = "az.cmd";
+            }
+            else
+            {
+                return null;
+            }
+
+            using var process = new Process();
             try
             {
                 using var psiCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 psiCts.CancelAfter(CliTimeout);
-                var startInfo = new ProcessStartInfo
+                process.StartInfo.FileName = resolvedFileName;
+                process.StartInfo.RedirectStandardOutput = true;
+                process.StartInfo.RedirectStandardError = true;
+                process.StartInfo.UseShellExecute = false;
+                process.StartInfo.CreateNoWindow = true;
+                foreach (var argument in arguments)
                 {
-                    FileName = fileName,
-                    Arguments = arguments,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                process = Process.Start(startInfo)!;
+                    process.StartInfo.ArgumentList.Add(argument);
+                }
+                if (!process.Start())
+                {
+                    return null;
+                }
 
                 var output = await process.StandardOutput.ReadToEndAsync(psiCts.Token);
                 await process.WaitForExitAsync(psiCts.Token);
@@ -484,16 +501,19 @@ namespace Dorc.TerraformRunner.State
             }
             catch
             {
-                if (process is not null && !process.HasExited)
+                try
                 {
-                    process.Kill(entireProcessTree: true);
+                    if (!process.HasExited)
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    // Process never started.
                 }
 
                 return null;
-            }
-            finally
-            {
-                process?.Dispose();
             }
         }
 

@@ -500,13 +500,12 @@ namespace Dorc.TerraformRunner.Tests
                 });
             Assert.IsTrue(await directOidcCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
 
-            // Cover TryAcquireCliTokenFromProcessAsync timeout/cancellation killing the process
+            // Cover TryAcquireCliTokenFromProcessAsync allowlist and cancellation paths
             using var cancelledCts = new CancellationTokenSource();
             cancelledCts.Cancel();
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("dotnet", "--info", cancelledCts.Token));
-
-            using var shortCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("ping", "127.0.0.1 -n 10", shortCts.Token));
+            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("az", new[] { "--version" }, cancelledCts.Token));
+            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("az.cmd", new[] { "--version" }, cancelledCts.Token));
+            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("ping", new[] { "127.0.0.1", "-n", "10" }, CancellationToken.None));
 
             // Explicit ARM_USE_MSI=true when IMDS returns 404 fails closed (false)
             var imdsFailCleaner = new TerraformStateBlobCleaner(
@@ -568,12 +567,10 @@ namespace Dorc.TerraformRunner.Tests
                 key => key == "ARM_USE_CLI" ? "true" : null);
             _ = await cliDefaultExeCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState);
 
-            // Cover TryAcquireCliTokenFromProcessAsync: success (dotnet --version), non-zero exit code, blank output, and missing binary
-            var dotnetToken = await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("dotnet", "--version", CancellationToken.None);
-            Assert.IsFalse(string.IsNullOrWhiteSpace(dotnetToken));
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("dotnet", "nonexistent-subcommand-xyz", CancellationToken.None));
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("cmd.exe", "/c echo.", CancellationToken.None));
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("nonexistent-cli-exe-xyz", "", CancellationToken.None));
+            // Cover TryAcquireCliTokenFromProcessAsync disallowing non-az binaries
+            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("dotnet", new[] { "--version" }, CancellationToken.None));
+            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("cmd.exe", new[] { "/c", "echo." }, CancellationToken.None));
+            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("nonexistent-cli-exe-xyz", Array.Empty<string>(), CancellationToken.None));
 
             // Cover HasRemainingResourcesInState
             Assert.IsFalse(TerraformStateBlobCleaner.HasRemainingResourcesInState(null));
