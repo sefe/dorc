@@ -1195,28 +1195,32 @@ namespace Dorc.Core.Tests
             // MapToEnvironment rejects ephemeral + prod (both when env.IsEphemeral and when existing entity e.IsEphemeral)
             var mapMethod = typeof(EnvironmentsPersistentSource)
                 .GetMethod("MapToEnvironment", BindingFlags.NonPublic | BindingFlags.Static)!;
-            var targetIssue = Assert.Throws<TargetInvocationException>(() => mapMethod.Invoke(null, new object[]
+            var targetIssue = Assert.Throws<TargetInvocationException>(() => mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel { EnvironmentName = "bad", IsEphemeral = true, EnvironmentIsProd = true },
                 new Environment(),
                 true,
                 1440,
-                240
+                240,
+                null,
+                null
             }));
             Assert.IsInstanceOfType<ArgumentException>(targetIssue.InnerException);
 
-            var existingEphemeralIssue = Assert.Throws<TargetInvocationException>(() => mapMethod.Invoke(null, new object[]
+            var existingEphemeralIssue = Assert.Throws<TargetInvocationException>(() => mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel { EnvironmentName = "bad", IsEphemeral = false, EnvironmentIsProd = true },
                 new Environment { IsEphemeral = true },
                 false,
                 1440,
-                240
+                240,
+                null,
+                null
             }));
             Assert.IsInstanceOfType<ArgumentException>(existingEphemeralIssue.InnerException);
 
             var nonEphemeralProdEntity = new Environment { IsEphemeral = false };
-            mapMethod.Invoke(null, new object[]
+            mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel
                 {
@@ -1228,12 +1232,14 @@ namespace Dorc.Core.Tests
                 nonEphemeralProdEntity,
                 false,
                 1440,
-                240
+                240,
+                null,
+                null
             });
             Assert.IsTrue(nonEphemeralProdEntity.IsProd);
 
             var mappedEntity = new Environment();
-            mapMethod.Invoke(null, new object[]
+            mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel
                 {
@@ -1249,7 +1255,9 @@ namespace Dorc.Core.Tests
                 mappedEntity,
                 true,
                 1440,
-                240
+                240,
+                null,
+                null
             });
             Assert.IsTrue(mappedEntity.IsEphemeral);
             Assert.AreEqual("ephemeral", mappedEntity.EnvironmentTier);
@@ -1258,7 +1266,7 @@ namespace Dorc.Core.Tests
 
             // MapToEnvironment on new ephemeral environment with null/expired ExpiresAtUtc defaults to DefaultTtlHours, and > MaxTtlHours clamps to MaxTtlHours
             var mappedNullExpiry = new Environment();
-            mapMethod.Invoke(null, new object[]
+            mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel
                 {
@@ -1270,12 +1278,14 @@ namespace Dorc.Core.Tests
                 mappedNullExpiry,
                 true,
                 1440,
-                240
+                240,
+                null,
+                null
             });
             Assert.IsNotNull(mappedNullExpiry.ExpiresAtUtc);
 
             var mappedPastExpiry = new Environment();
-            mapMethod.Invoke(null, new object[]
+            mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel
                 {
@@ -1287,12 +1297,14 @@ namespace Dorc.Core.Tests
                 mappedPastExpiry,
                 true,
                 1440,
-                240
+                240,
+                null,
+                null
             });
             Assert.IsTrue(mappedPastExpiry.ExpiresAtUtc > DateTime.UtcNow);
 
             var mappedOverMaxExpiry = new Environment();
-            mapMethod.Invoke(null, new object[]
+            mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel
                 {
@@ -1304,12 +1316,14 @@ namespace Dorc.Core.Tests
                 mappedOverMaxExpiry,
                 true,
                 1440,
-                240
+                240,
+                null,
+                null
             });
             Assert.IsTrue(mappedOverMaxExpiry.ExpiresAtUtc <= DateTime.UtcNow.AddMinutes(1441));
 
             var mappedNonEphCreation = new Environment();
-            mapMethod.Invoke(null, new object[]
+            mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel
                 {
@@ -1320,13 +1334,15 @@ namespace Dorc.Core.Tests
                 mappedNonEphCreation,
                 true,
                 1440,
-                240
+                240,
+                null,
+                null
             });
             Assert.IsNull(mappedNonEphCreation.ExpiresAtUtc);
 
             // B5: MapToEnvironment on existing environment (Id > 0) does NOT overwrite ephemeral fields
             var existingNonEph = new Environment { Id = 42, IsEphemeral = false, EnvironmentTier = null, TemplateId = null };
-            mapMethod.Invoke(null, new object[]
+            mapMethod.Invoke(null, new object?[]
             {
                 new EnvironmentApiModel
                 {
@@ -1342,7 +1358,9 @@ namespace Dorc.Core.Tests
                 existingNonEph,
                 false,
                 1440,
-                240
+                240,
+                null,
+                null
             });
             Assert.IsFalse(existingNonEph.IsEphemeral);
             Assert.IsNull(existingNonEph.EnvironmentTier);
@@ -2829,6 +2847,8 @@ namespace Dorc.Core.Tests
             };
             var envsSet = CreateMockDbSet(envs);
             context.Environments.Returns(_ => envsSet);
+            var accessControlsSet = CreateMockDbSet(new List<AccessControl>());
+            context.AccessControls.Returns(_ => accessControlsSet);
 
             var projectsSource = new ProjectsPersistentSource(
                 factory,

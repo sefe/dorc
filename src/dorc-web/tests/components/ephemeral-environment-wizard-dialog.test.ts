@@ -179,7 +179,8 @@ function findButton(root: ParentNode, textMatch: string): HTMLElement {
 }
 
 describe('EphemeralEnvironmentWizardDialog', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
     vi.clearAllMocks();
     mocks.getProjects.mockReturnValue(of(sampleProjects));
     mocks.getEnvironments.mockReturnValue(of(sampleEnvironments));
