@@ -20,6 +20,39 @@ async function deletingEnvironment(): Promise<EnvControlCenter> {
 }
 
 describe('EnvControlCenter delete status', () => {
+  it('does not check ownership until the environment name is available', async () => {
+    const el = await fixture<EnvControlCenter>(
+      html`<env-control-center></env-control-center>`
+    );
+    let ownershipChecks = 0;
+    el.isEnvironmentOwner = () => {
+      ownershipChecks += 1;
+    };
+
+    el.notifyEnvironmentReady();
+    expect(ownershipChecks).to.equal(0);
+
+    el.environment = { EnvironmentName: 'ADS IT 01' };
+    await el.updateComplete;
+    expect(ownershipChecks).to.equal(1);
+  });
+
+  it('keeps the control-center icon aligned with its summary text', async () => {
+    const el = await fixture<EnvControlCenter>(
+      html`<env-control-center></env-control-center>`
+    );
+
+    const summaryLayout = el.shadowRoot!.querySelector(
+      '.control-center-summary'
+    ) as HTMLElement | null;
+
+    expect(summaryLayout).to.not.equal(null);
+    const summaryStyle = getComputedStyle(summaryLayout!);
+    expect(summaryStyle.display).to.equal('inline-flex');
+    expect(summaryStyle.alignItems).to.equal('center');
+    expect(summaryStyle.whiteSpace).to.equal('nowrap');
+  });
+
   it('shows delete in progress state on delete button', async () => {
     const el = await deletingEnvironment();
 
@@ -57,13 +90,42 @@ describe('EnvControlCenter delete status', () => {
   it('hides the in progress state once the delete finishes', async () => {
     const el = await deletingEnvironment();
 
-    (el as unknown as { isDeletingEnvironment: boolean }).isDeletingEnvironment =
-      false;
+    (
+      el as unknown as { isDeletingEnvironment: boolean }
+    ).isDeletingEnvironment = false;
     await el.updateComplete;
 
     expect(
       el.shadowRoot!.querySelector('dorc-spinner')!.hasAttribute('hidden')
     ).to.equal(true);
     expect(el.shadowRoot!.querySelector('.delete-progress')).to.equal(null);
+  });
+
+  it('includes plain-string error-alert results in the error notification message', async () => {
+    const el = await fixture<EnvControlCenter>(
+      html`<env-control-center></env-control-center>`
+    );
+    await el.updateComplete;
+
+    const mlpDialog = el.shadowRoot!.querySelector(
+      '#make-like-prod-dialog'
+    ) as HTMLElement;
+    mlpDialog.dispatchEvent(
+      new CustomEvent('error-alert', {
+        detail: {
+          description: 'Unable to queue Bundle Request:',
+          result:
+            "Only an Owner of environment 'Endur DV 10' (current owner: Jane Doe) or a DOrc Admin can queue a Bundle Request."
+        },
+        bubbles: true,
+        composed: true
+      })
+    );
+
+    const notification = el.shadowRoot!.querySelector('error-notification');
+    expect(notification).to.not.equal(null);
+    expect(notification!.getAttribute('errorMessage')).to.equal(
+      "Unable to queue Bundle Request: Only an Owner of environment 'Endur DV 10' (current owner: Jane Doe) or a DOrc Admin can queue a Bundle Request."
+    );
   });
 });
