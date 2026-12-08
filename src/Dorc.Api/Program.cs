@@ -312,7 +312,8 @@ if (workerEnabled)
         })
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
         {
-            AllowAutoRedirect = false
+            AllowAutoRedirect = false,
+            UseProxy = false
         })
         .RedactLoggedHeaders(new[] { WorkerKeyDelegatingHandler.HeaderName })
         .AddHttpMessageHandler<WorkerKeyDelegatingHandler>();
