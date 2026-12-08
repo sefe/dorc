@@ -109,7 +109,7 @@ namespace Dorc.Api.Controllers
             catch (Exception ex)
             {
                 const string error = "Error while creating bundled request.";
-                _logger.LogError(ex, "Error creating bundled request");
+                _logger.LogError("Error creating bundled request: {Error}", LogSanitizer.Sanitize(ex.ToString()));
                 return BadRequest(error + " - " + ex);
             }
         }
@@ -146,7 +146,7 @@ namespace Dorc.Api.Controllers
             catch (Exception ex)
             {
                 const string error = "Error while updating bundled request.";
-                _logger.LogError(ex, "Error updating bundled request");
+                _logger.LogError("Error updating bundled request: {Error}", LogSanitizer.Sanitize(ex.ToString()));
                 return BadRequest(error + " - " + ex);
             }
         }
