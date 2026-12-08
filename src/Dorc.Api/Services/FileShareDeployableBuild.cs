@@ -82,7 +82,7 @@ namespace Dorc.Api.Services
                 return false;
             }
 
-            if (!isRemote && PathConfinement.HasExistingReparsePoint(resolvedLocalPath))
+            if (PathConfinement.HasExistingReparsePoint(resolvedLocalPath))
             {
                 _validationMessage = "File share build location contains a reparse point and was refused.";
                 return false;
