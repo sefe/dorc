@@ -93,7 +93,6 @@ var configBuilder = new ConfigurationBuilder()
     .AddJsonFile("appsettings.json")
     .AddJsonFile("loggerSettings.json", optional:false, reloadOnChange: true)
     .AddConfiguration(builder.Configuration)
-    .AddEnvironmentVariables()
     .Build();
 
 var configurationSettings = new ConfigurationSettings(configBuilder);

@@ -1,0 +1,12 @@
+.git
+.github
+.vs
+.vscode
+docs
+**/bin
+**/obj
+**/node_modules
+src/dorc-web
+*.user
+*.suo
+*.log

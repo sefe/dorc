@@ -48,8 +48,14 @@ docker run --rm -p 8080:8080 \
   -e AppSettings__OAuth2__Authority=https://login.microsoftonline.com/TENANT_ID/v2.0 \
   -e AppSettings__OAuth2__ApiResourceName=YOUR_API_APP_ID \
   -e AppSettings__OAuth2__ApiGlobalScope=YOUR_SCOPE \
+  -e AppSettings__AadTenant=TENANT_ID \
+  -e AppSettings__AadClientId=YOUR_GRAPH_CLIENT_ID \
+  -e AppSettings__AadSecret=YOUR_GRAPH_CLIENT_SECRET \
   -e ConnectionStrings__DOrcConnectionString='YOUR_SQL_CONNECTION' \
   -e OpenSearchSettings__ConnectionUri='YOUR_OPENSEARCH_URI' \
+  -e OpenSearchSettings__Username='YOUR_OPENSEARCH_USER' \
+  -e OpenSearchSettings__Password='YOUR_OPENSEARCH_PASSWORD' \
+  -e OpenSearchSettings__IndexName='YOUR_OPENSEARCH_INDEX' \
   -e WindowsWorker__Enabled=false \
   dorc-api
 ```
@@ -68,11 +74,16 @@ permissions with tenant admin consent:
 - `GroupMember.Read.All`
 - `Application.Read.All`
 
+Provide the Graph client credentials via `AppSettings:AadTenant`,
+`AppSettings:AadClientId`, and `AppSettings:AadSecret` so `PrincipalDirectory` can
+query Microsoft Graph for directory search and ACL resolution.
+
 Configure the API resource/scope and authority, then configure the UI client to request
 that scope. Configure app roles named `Admin` and `PowerUser` (as applicable to the
-installation) and assign them to the relevant users/groups so access tokens contain
-the `role` claim consumed by DOrc authorization. The legacy `ActiveDirectoryRoles`
-settings are removed and no longer affect authorization.
+installation) and assign them to the relevant users/groups. `Dorc.Api` accepts both
+`scope` and Entra v2 `scp` scope claims and mirrors Entra `roles` claims to `role`
+during token validation. The legacy `ActiveDirectoryRoles` settings are removed and no
+longer affect authorization.
 
 Existing installations whose `AccessControl.Sid` rows contain on-premises SIDs require
 Entra Connect (or equivalent synchronization) so Graph exposes
