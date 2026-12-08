@@ -29,21 +29,6 @@ internal static class TerraformCatalogRequestSnapshot
         var properties = new Dictionary<string, VariableValue>(inherited, StringComparer.Ordinal);
         var explicitNames = new HashSet<string>(StringComparer.Ordinal);
 
-        if (!string.IsNullOrWhiteSpace(receiptEffectiveInputsJson))
-        {
-            var effectiveInputs = JsonSerializer.Deserialize<Dictionary<string, string>>(receiptEffectiveInputsJson);
-            if (effectiveInputs is not null)
-            {
-                foreach (var input in effectiveInputs)
-                {
-                    if (!TerraformDestroyOperationConstants.IsReservedLifecycleProperty(input.Key))
-                    {
-                        properties[input.Key] = new VariableValue { Value = input.Value, Type = typeof(string) };
-                    }
-                }
-            }
-        }
-
         if (!string.IsNullOrWhiteSpace(requestDetails))
         {
             foreach (var prop in new DeploymentRequestDetailSerializer().Deserialize(requestDetails).Properties)
@@ -62,24 +47,58 @@ internal static class TerraformCatalogRequestSnapshot
                 if (!explicitNames.Contains(input.Key))
                     properties[input.Key] = new VariableValue { Value = input.Value, Type = typeof(string) };
         }
+
+        // Apply the receipt's resolved non-sensitive values last so they win over
+        // unresolved placeholder strings in request properties (e.g. $ApplicationCode$_db).
+        if (!string.IsNullOrWhiteSpace(receiptEffectiveInputsJson))
+        {
+            var effectiveInputs = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(receiptEffectiveInputsJson);
+            if (effectiveInputs is not null)
+            {
+                foreach (var input in effectiveInputs)
+                {
+                    if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(input.Key))
+                        continue;
+
+                    if (input.Value.ValueKind == JsonValueKind.String)
+                    {
+                        properties[input.Key] = new VariableValue { Value = input.Value.GetString() ?? string.Empty, Type = typeof(string) };
+                    }
+                    else if (input.Value.ValueKind == JsonValueKind.Array)
+                    {
+                        var items = input.Value.EnumerateArray()
+                            .Select(e => e.ValueKind == JsonValueKind.String
+                                ? e.GetString() ?? string.Empty
+                                : e.GetRawText())
+                            .ToArray();
+                        properties[input.Key] = new VariableValue { Value = items, Type = typeof(string[]) };
+                    }
+                }
+            }
+        }
+
         return properties;
     }
 
     internal static string? CaptureEffectiveNonSensitiveInputsJson(
         IDictionary<string, VariableValue> properties,
-        IEnumerable<string>? sensitivePropertyNames)
+        IEnumerable<string>? sensitivePropertyNames,
+        IEnumerable<string>? allowedNonSensitiveParameterNames)
     {
+        if (allowedNonSensitiveParameterNames is null)
+        {
+            return null;
+        }
+
+        var allowed = new HashSet<string>(allowedNonSensitiveParameterNames, StringComparer.Ordinal);
         var sensitive = new HashSet<string>(sensitivePropertyNames ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
-        var captured = new Dictionary<string, string>(StringComparer.Ordinal);
+        var captured = new Dictionary<string, object>(StringComparer.Ordinal);
         foreach (var kvp in properties)
         {
             if (string.IsNullOrWhiteSpace(kvp.Key) ||
+                !allowed.Contains(kvp.Key) ||
                 TerraformDestroyOperationConstants.IsReservedLifecycleProperty(kvp.Key) ||
-                sensitive.Contains(kvp.Key) ||
-                kvp.Key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
-                kvp.Key.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-                kvp.Key.Contains("token", StringComparison.OrdinalIgnoreCase) ||
-                kvp.Key.EndsWith("_key", StringComparison.OrdinalIgnoreCase))
+                sensitive.Contains(kvp.Key))
             {
                 continue;
             }
@@ -91,6 +110,14 @@ internal static class TerraformCatalogRequestSnapshot
             else if (kvp.Value?.Value is bool or int or long or double or decimal)
             {
                 captured[kvp.Key] = Convert.ToString(kvp.Value.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+            }
+            else if (kvp.Value?.Value is string[] stringArray)
+            {
+                captured[kvp.Key] = stringArray;
+            }
+            else if (kvp.Value?.Value is IEnumerable<string> stringEnumerable)
+            {
+                captured[kvp.Key] = stringEnumerable.ToArray();
             }
         }
 

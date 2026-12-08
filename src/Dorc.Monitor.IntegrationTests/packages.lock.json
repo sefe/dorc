@@ -2676,6 +2676,7 @@
           "Dorc.Core": "[1.0.0, )",
           "Dorc.Kafka.Events": "[1.0.0, )",
           "Dorc.Kafka.Lock": "[1.0.0, )",
+          "Dorc.Terraform.Catalog": "[1.0.0, )",
           "Microsoft.AspNetCore.SignalR.Client": "[9.0.22, )",
           "Microsoft.Bot.Connector": "[4.22.3, )",
           "Microsoft.Bot.Schema": "[4.22.3, )",

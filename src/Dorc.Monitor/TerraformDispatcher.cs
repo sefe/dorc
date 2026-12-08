@@ -9,6 +9,7 @@ using Dorc.Monitor.RunnerProcess;
 using Dorc.Monitor.RunnerProcess.Interop.Windows.Kernel32;
 using Dorc.Monitor.Terraform;
 using Dorc.Core.Terraform;
+using Dorc.Terraform.Catalog;
 using Dorc.Monitor.Security;
 using Dorc.Monitor.TerraformSourceConfig;
 using Dorc.PersistentData.Sources.Interfaces;
@@ -38,6 +39,7 @@ namespace Dorc.Monitor
         private readonly TerraformSourceConfigurator _sourceConfigurator;
         private readonly ITerraformCloudResourceRegistrar _cloudResourceRegistrar;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
+        private readonly ITemplateCatalog? _templateCatalog;
 
         internal Func<ProcessSecurityContextBuilder, ProcessSecurityContextBuilder.ProcessSecurityContext?> SecurityContextFactory { get; set; } = static b => b.Build();
         internal Func<TerraformRunnerProcessStarter, ProcessSecurityContextBuilder.ProcessSecurityContext?, int, string, CancellationToken, uint> RunnerProcessRunner { get; set; }
@@ -59,7 +61,8 @@ namespace Dorc.Monitor
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IDatabasesPersistentSource databasesPersistentSource,
             IPropertiesPersistentSource propertiesPersistentSource,
-            ITerraformCloudResourceRegistrar? cloudResourceRegistrar = null)
+            ITerraformCloudResourceRegistrar? cloudResourceRegistrar = null,
+            ITemplateCatalog? templateCatalog = null)
         {
             this.logger = logger;
             this._requestsPersistentSource = requestsPersistentSource;
@@ -71,6 +74,7 @@ namespace Dorc.Monitor
             this._azureStorageAccountWorker = azureStorageAccountWorker;
             this._projectsPersistentSource = projectsPersistentSource;
             _environmentsPersistentSource = environmentsPersistentSource;
+            _templateCatalog = templateCatalog;
             this._sourceConfigurator = new TerraformSourceConfigurator(logger, _configurationSettingsEngine, gitHubHostValidator);
             this._cloudResourceRegistrar = cloudResourceRegistrar ?? new TerraformCloudResourceRegistrar(
                 logger,
@@ -406,9 +410,11 @@ namespace Dorc.Monitor
                                 ComponentName = component.ComponentName,
                                 EffectiveInputsJson = terreformOperation == TerraformRunnerOperations.CreatePlan &&
                                                       component.TerraformSourceType == TerraformSourceType.Catalog
-                                    ? TerraformCatalogRequestSnapshot.CaptureEffectiveNonSensitiveInputsJson(
+                                    ? CaptureCatalogEffectiveInputsJson(
+                                        component,
                                         properties,
-                                        scriptGroup.SensitivePropertyNames)
+                                        scriptGroup.SensitivePropertyNames,
+                                        cancellationToken)
                                     : null
                             };
                             TerraformReceiptCapture.ReadPlannedSource(receipt,
@@ -693,6 +699,47 @@ namespace Dorc.Monitor
             using var entryStream = zip.CreateEntry(Path.GetFileName(fullPath)).Open();
             using var fileStream = File.OpenRead(fullPath);
             fileStream.CopyTo(entryStream);
+        }
+
+        private string? CaptureCatalogEffectiveInputsJson(
+            ComponentApiModel component,
+            IDictionary<string, VariableValue> properties,
+            IEnumerable<string>? sensitivePropertyNames,
+            CancellationToken cancellationToken)
+        {
+            if (_templateCatalog is null ||
+                string.IsNullOrWhiteSpace(component.TerraformTemplateName) ||
+                string.IsNullOrWhiteSpace(component.TerraformTemplateVersion))
+            {
+                return null;
+            }
+
+            try
+            {
+                var manifest = _templateCatalog
+                    .GetAsync(component.TerraformTemplateName, component.TerraformTemplateVersion, cancellationToken)
+                    .GetAwaiter()
+                    .GetResult();
+                if (manifest is null)
+                {
+                    return null;
+                }
+
+                var allowedNonSensitive = manifest.Parameters
+                    .Where(p => !p.Sensitive)
+                    .Select(p => p.Name);
+                return TerraformCatalogRequestSnapshot.CaptureEffectiveNonSensitiveInputsJson(
+                    properties,
+                    sensitivePropertyNames,
+                    allowedNonSensitive);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex,
+                    "Unable to resolve catalog manifest {TemplateName}@{TemplateVersion} when capturing effective inputs; skipping receipt input capture.",
+                    component.TerraformTemplateName, component.TerraformTemplateVersion);
+                return null;
+            }
         }
 
         internal bool TryStagePriorAppliedSourceArchive(
