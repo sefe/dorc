@@ -97,15 +97,21 @@ namespace Dorc.TerraformRunner
                 .ToList();
         }
 
-        private string RedactSensitiveValues(string text)
+        internal bool ShouldStreamOutput(TerraformCommand command) =>
+            command != TerraformCommand.Show &&
+            !_sensitiveValues.Any(v => v.Contains('\n') || v.Contains('\r'));
+
+        internal string RedactSensitiveValues(string text)
         {
             if (string.IsNullOrEmpty(text) || _sensitiveValues.Count == 0) return text;
             var representations = _sensitiveValues.SelectMany(value =>
             {
+                var lfNormalized = value.Replace("\r\n", "\n");
+                var crlfNormalized = lfNormalized.Replace("\n", "\r\n");
                 var jsonEscaped = JsonSerializer.Serialize(value)[1..^1];
                 var jsonNetEscaped = Newtonsoft.Json.JsonConvert.SerializeObject(value)[1..^1];
                 var hclEscaped = QuoteHclString(value)[1..^1];
-                return new[] { value, jsonEscaped, jsonNetEscaped, hclEscaped };
+                return new[] { value, lfNormalized, crlfNormalized, jsonEscaped, jsonNetEscaped, hclEscaped };
             }).Where(value => value.Length > 0).Distinct().OrderByDescending(value => value.Length);
             foreach (var representation in representations)
                 text = text.Replace(representation, "[REDACTED]");
@@ -556,12 +562,16 @@ namespace Dorc.TerraformRunner
 
             var outputBuilder = new StringBuilder();
             var errorBuilder = new StringBuilder();
+            var streamOutput = ShouldStreamOutput(command);
 
             process.OutputDataReceived += (_, e) =>
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
-                    logger.Information($"terraform:{RedactSensitiveValues(e.Data)}");
+                    if (streamOutput)
+                    {
+                        logger.Information($"terraform:{RedactSensitiveValues(e.Data)}");
+                    }
                     outputBuilder.AppendLine(e.Data);
                 }
             };
@@ -570,7 +580,10 @@ namespace Dorc.TerraformRunner
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
-                    logger.Warning($"terraform-error:{RedactSensitiveValues(e.Data)}");
+                    if (streamOutput)
+                    {
+                        logger.Warning($"terraform-error:{RedactSensitiveValues(e.Data)}");
+                    }
                     errorBuilder.AppendLine(e.Data);
                 }
             };

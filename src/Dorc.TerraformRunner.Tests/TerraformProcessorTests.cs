@@ -292,6 +292,27 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
+        public async Task ShouldStreamOutput_ExcludesShowCommand_AndMultilineSensitiveValues()
+        {
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "single-line-secret" };
+            Assert.IsTrue(await Plan());
+
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Init));
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "alpha-secret\nbeta-secret" };
+            Assert.IsTrue(await Plan());
+
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
+            Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\r\nbeta-secret"));
+            Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\nbeta-secret"));
+        }
+
+        [TestMethod]
         public async Task CancellationMarker_CancelsRunnerOperation()
         {
             var marker = Path.Join(_root, "plan.cancel");
