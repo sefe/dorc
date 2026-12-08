@@ -52,6 +52,20 @@ namespace Dorc.Api.Controllers
         }
 
         /// <summary>
+        /// Reset the password for the current user
+        /// </summary>
+        /// <param name="envFilter"></param>
+        /// <param name="envName"></param>
+        /// <returns></returns>
+        [Produces(typeof(ApiBoolResult))]
+        [HttpPut]
+        public IActionResult Put(string envFilter, string envName)
+        {
+            string username = _claimsPrincipalReader.GetUserLogin(User);
+            return Put(envFilter, envName, username);
+        }
+
+        /// <summary>
         /// Reset the password for the specified user
         /// </summary>
         /// <param name="envFilter"></param>

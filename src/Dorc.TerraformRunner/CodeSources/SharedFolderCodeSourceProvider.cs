@@ -32,6 +32,7 @@ namespace Dorc.TerraformRunner.CodeSources
             }
 
             scriptsLocation = SourceHost.NormalizeExtendedUnc(scriptsLocation);
+            DirectoryTreeCopy.RejectReparsePointsInPathAncestors(scriptsLocation);
 
             // Copy Terraform files from component script path to working directory
             if (Directory.Exists(scriptsLocation))

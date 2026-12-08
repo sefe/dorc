@@ -36,7 +36,9 @@ namespace Dorc.PersistentData.Sources
             using (var context = _contextFactory.GetContext())
             {
                 return MapToDatabaseApiModel(context.Databases
+                    .Include(x => x.Group)
                     .Include(x => x.TagLinks)
+                    .Include(x => x.Environments)
                     .SingleOrDefault(x => x.Id == id));
             }
         }
@@ -58,7 +60,11 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = _contextFactory.GetContext())
             {
-                return context.Databases.Include(d => d.Group).Include(d => d.TagLinks).Where(d => d.Name != null).ToList()
+                return context.Databases
+                    .Include(d => d.Group)
+                    .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
+                    .Where(d => d.Name != null).ToList()
                     .Select(MapToDatabaseApiModel).ToList();
 
             }
@@ -524,7 +530,9 @@ namespace Dorc.PersistentData.Sources
                 // disagree with the DatabaseTagMatch-based one on whether 'endur'
                 // finds a database tagged 'Endur'.
                 var matches = context.Databases
+                    .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .Where(d => d.Environments.Any(e => e.Name == envName))
                     .Where(DatabaseTagMatch.HasTag(tag))
                     .ToList();
@@ -561,7 +569,9 @@ namespace Dorc.PersistentData.Sources
             var database =
                 MapToDatabaseApiModel(
                 context.Databases
+                    .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .SingleOrDefault(d => d.Name.Equals(db.Name)
                                                        &&
                                                        d.ServerName.Equals(db.ServerName)));
@@ -635,6 +645,7 @@ namespace Dorc.PersistentData.Sources
                 var result = context.Databases
                     .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .Where(database => database.Environments
                         .Any(env => env.Name == environmentName))
                     .OrderBy(database => database.Name).ToList();
@@ -809,16 +820,23 @@ namespace Dorc.PersistentData.Sources
             using (var context = _contextFactory.GetContext())
             {
                 var environmentDetails = context.Environments.Include(ed => ed.Databases)
-                    .First(environmentDetails =>
+                    .FirstOrDefault(environmentDetails =>
                         EF.Functions.Collate(environmentDetails.Name, DeploymentContext.CaseInsensitiveCollation)
                         == EF.Functions.Collate(envName, DeploymentContext.CaseInsensitiveCollation)
                         && EF.Functions.Collate(environmentDetails.ThinClientServer, DeploymentContext.CaseInsensitiveCollation)
                         == EF.Functions.Collate(envFilter, DeploymentContext.CaseInsensitiveCollation));
 
+                if (environmentDetails == null)
+                {
+                    return null;
+                }
+
                 var dbIds = environmentDetails.Databases.Select(d => d.Id).ToList();
 
                 var database = context.EnvironmentUsers
                     .Include(eu => eu.Database).ThenInclude(d => d.TagLinks)
+                    .Include(eu => eu.Database).ThenInclude(d => d.Group)
+                    .Include(eu => eu.Database).ThenInclude(d => d.Environments)
                     .Include(eu => eu.User)
                     .Where(eu =>
                         dbIds.Contains(eu.Database.Id)
@@ -828,7 +846,7 @@ namespace Dorc.PersistentData.Sources
                     .Select(eu => eu.Database)
                     .FirstOrDefault();
 
-                return MapToDatabaseApiModel(database);
+                return database != null ? MapToDatabaseApiModel(database) : null;
             }
         }
 
@@ -843,7 +861,9 @@ namespace Dorc.PersistentData.Sources
                 // this it sees an empty set, re-inserts every tag the database
                 // already carries (PK violation) and never issues the deletes.
                 var existingDatabase = context.Databases
+                    .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .FirstOrDefault(d => d.Id == database.Id);
 
                 if (existingDatabase == null)
