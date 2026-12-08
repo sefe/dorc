@@ -286,7 +286,7 @@ namespace Dorc.Api.Tests.Controllers
                 {
                     new Claim(ClaimTypes.Name, "DOMAIN\\testuser")
                 },
-                Microsoft.AspNetCore.Authentication.Negotiate.NegotiateDefaults.AuthenticationScheme);
+                "Negotiate");
             var winPrincipal = new ClaimsPrincipal(winIdentity);
             httpContext.User = winPrincipal;
 
