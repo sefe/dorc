@@ -733,7 +733,7 @@ namespace Dorc.Api.Tests.Controllers
         {
             var projSource = Substitute.For<IProjectsPersistentSource>();
             var claimsReader = Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>();
-            var adSearcher = Substitute.For<IActiveDirectorySearcher>();
+            var adSearcher = Substitute.For<IPrincipalDirectory>();
             var roleChecker = Substitute.For<Dorc.PersistentData.IRolePrivilegesChecker>();
             var secChecker = Substitute.For<ISecurityPrivilegesChecker>();
             var defsService = Substitute.For<IDeploymentDefinitions>();
@@ -756,7 +756,7 @@ namespace Dorc.Api.Tests.Controllers
             projSource.ProjectArtifactsUriHttpValid(model).Returns(true);
             claimsReader.GetUserLogin(_user).Returns("puser");
             claimsReader.GetUserFullDomainName(_user).Returns("DOMAIN\\puser");
-            adSearcher.GetUserData("puser").Returns(new UserElementApiModel { Sid = "sid-puser", Pid = "pid-puser", DisplayName = "Power User" });
+            adSearcher.FindByName("puser").Returns(new DirectoryPrincipalApiModel { OnPremisesSid = "sid-puser", PrincipalId = "pid-puser", DisplayName = "Power User" });
 
             AccessControlApiModel? capturedAcl = null;
             defsService.CreateProject(model, "DOMAIN\\puser", Arg.Do<AccessControlApiModel>(ac => capturedAcl = ac), Arg.Any<Action>())

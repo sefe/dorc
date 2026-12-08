@@ -677,11 +677,11 @@ Write-Output ""LIFECYCLE_SCRIPT_EXECUTION_VERIFIED_$cid""
             });
             if (usersResp.StatusCode == HttpStatusCode.OK)
             {
-                var users = DorcApiClient.Deserialize<List<UserElementApiModel>>(usersResp.Content);
-                var first = users?.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u.Pid));
+                var users = DorcApiClient.Deserialize<List<DirectoryPrincipalApiModel>>(usersResp.Content);
+                var first = users?.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u.PrincipalId));
                 if (first != null)
                 {
-                    return (first.DisplayName ?? first.Username ?? "DirectoryIdentity", first.Pid);
+                    return (first.DisplayName ?? first.Username ?? "DirectoryIdentity", first.PrincipalId);
                 }
             }
 

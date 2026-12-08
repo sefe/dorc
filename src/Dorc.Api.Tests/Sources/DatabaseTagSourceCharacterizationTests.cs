@@ -449,7 +449,7 @@ namespace Dorc.Api.Tests.Sources
             var claimsReader = Substitute.For<IClaimsPrincipalReader>();
             var user = new System.Security.Claims.ClaimsPrincipal();
             roleChecker.IsAdmin(user).Returns(false);
-            claimsReader.GetSidsForUser(user).Returns(new List<string> { "sid-write" });
+            claimsReader.GetIdentifiersForUser(user).Returns(new List<string> { "sid-write" });
             claimsReader.GetUserLogin(user).Returns("test.user");
 
             var source = new ServersPersistentSource(FactoryFor(context), roleChecker, claimsReader);
@@ -460,10 +460,10 @@ namespace Dorc.Api.Tests.Sources
             Assert.IsTrue(byId.UserEditable);
 
             // When user lacks Write privilege on the attached environment, UserEditable must be false (not vacuously true!)
-            claimsReader.GetSidsForUser(user).Returns(new List<string> { "sid-other" });
+            claimsReader.GetIdentifiersForUser(user).Returns(new List<string> { "sid-other" });
             var byIdUneditable = source.GetServer(10, user) ?? throw new InvalidOperationException("Expected GetServer(10) to return a server.");
             Assert.IsFalse(byIdUneditable.UserEditable);
-            claimsReader.GetSidsForUser(user).Returns(new List<string> { "sid-write" });
+            claimsReader.GetIdentifiersForUser(user).Returns(new List<string> { "sid-write" });
 
             // 2. GetServersForEnvId and GetEnvContentAppServersForEnvId populate EnvironmentNames and Tags
             var byEnvId = source.GetServersForEnvId(42).ToList();
