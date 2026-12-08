@@ -206,6 +206,37 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(Build.StatusEnum.Completed, builds[1].Status);
         }
 
+        private sealed class NonNullableEnumContainer
+        {
+            [JsonConverter(typeof(Newtonsoft.Json.Converters.StringEnumConverter))]
+            public Build.StatusEnum Status { get; set; }
+        }
+
+        [TestMethod]
+        public void TolerantStringEnumConverter_FallsBackToDefaultForNonNullableEnumAndPreservesKnownValues()
+        {
+            var fromUnknownString = JsonConvert.DeserializeObject<NonNullableEnumContainer>(
+                @"{""status"":""abandoned""}",
+                ProductionSettings());
+            Assert.IsNotNull(fromUnknownString);
+            Assert.AreEqual(default(Build.StatusEnum), fromUnknownString.Status);
+
+            var fromKnownString = JsonConvert.DeserializeObject<NonNullableEnumContainer>(
+                @"{""status"":""completed""}",
+                ProductionSettings());
+            Assert.IsNotNull(fromKnownString);
+            Assert.AreEqual(Build.StatusEnum.Completed, fromKnownString.Status);
+        }
+
+        [TestMethod]
+        public void TolerantStringEnumConverter_ThrowsOnUnexpectedStructuralToken()
+        {
+            Assert.ThrowsExactly<JsonSerializationException>(() =>
+                JsonConvert.DeserializeObject<NonNullableEnumContainer>(
+                    @"{""status"":{""nested"":true}}",
+                    ProductionSettings()));
+        }
+
         [TestMethod]
         public void ExtractContinuationToken_ReturnsTokenOnlyWhenHeaderPresent()
         {
@@ -226,6 +257,28 @@ namespace Dorc.Core.Tests
             };
             Assert.IsNull(
                 Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient.ExtractContinuationToken(page2Headers));
+        }
+
+        [TestMethod]
+        public void FilterDefinitionsByRegex_HandlesBlankRegexAndNullNames()
+        {
+            var definitions = new List<BuildDefinitionReference>
+            {
+                new BuildDefinitionReference(name: "alpha-build"),
+                new BuildDefinitionReference(name: "beta-build"),
+                new BuildDefinitionReference(name: null)
+            };
+
+            var all = Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient
+                .FilterDefinitionsByRegex(definitions, "   ")
+                .ToList();
+            Assert.HasCount(3, all);
+
+            var filtered = Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient
+                .FilterDefinitionsByRegex(definitions, "^ALPHA")
+                .ToList();
+            Assert.HasCount(1, filtered);
+            Assert.AreEqual("alpha-build", filtered[0].Name);
         }
     }
 }

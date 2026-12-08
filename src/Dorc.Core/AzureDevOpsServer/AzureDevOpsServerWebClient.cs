@@ -79,19 +79,24 @@ namespace Dorc.Core.AzureDevOpsServer
 
                 } while (!string.IsNullOrEmpty(continuationToken));
 
-                if (string.IsNullOrWhiteSpace(projectRegex))
-                {
-                    output.AddRange(buildDefinitions);
-                }
-                else
-                {
-                    var regexs = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
-                    output.AddRange(buildDefinitions.Where(x => x?.Name != null && regexs.IsMatch(x.Name)));
-                }
+                output.AddRange(FilterDefinitionsByRegex(buildDefinitions, projectRegex));
                 buildDefinitions.Clear();
             }
 
             return output;
+        }
+
+        internal static IEnumerable<BuildDefinitionReference> FilterDefinitionsByRegex(
+            IEnumerable<BuildDefinitionReference> buildDefinitions,
+            string? projectRegex)
+        {
+            if (string.IsNullOrWhiteSpace(projectRegex))
+            {
+                return buildDefinitions;
+            }
+
+            var regex = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
+            return buildDefinitions.Where(x => x?.Name != null && regex.IsMatch(x.Name));
         }
 
         /// <summary>
