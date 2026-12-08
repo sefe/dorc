@@ -972,10 +972,10 @@ namespace Dorc.TerraformRunner
             try
             {
                 using var provenance = JsonDocument.Parse(File.ReadAllText(provenancePath));
-                return provenance.RootElement.TryGetProperty("HasSensitiveInputs", out var prop)
-                    && prop.ValueKind == JsonValueKind.True;
+                return !(provenance.RootElement.TryGetProperty("HasSensitiveInputs", out var prop)
+                    && prop.ValueKind == JsonValueKind.False);
             }
-            catch
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 return true;
             }

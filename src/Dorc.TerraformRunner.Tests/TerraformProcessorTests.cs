@@ -445,6 +445,23 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
+        public async Task Apply_LegacyProvenanceWithoutHasSensitiveInputs_DefaultsToSensitiveAndSuppressesStreaming()
+        {
+            Assert.IsTrue(await Plan());
+            var archivePath = TerraformSourceArchive.PlanArchivePath(Path.Join(_root, "plan.bin"));
+            using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Update))
+            {
+                zip.GetEntry(TerraformSourceArchive.ProvenanceEntryName)!.Delete();
+                var entry = zip.CreateEntry(TerraformSourceArchive.ProvenanceEntryName);
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write("""{"RequestId":1}""");
+            }
+
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
         public async Task CancellationMarker_CancelsRunnerOperation()
         {
             var marker = Path.Join(_root, "plan.cancel");
