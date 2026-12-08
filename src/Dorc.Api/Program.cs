@@ -96,8 +96,8 @@ var configBuilder = new ConfigurationBuilder()
     .AddJsonFile("appsettings.json")
     .AddJsonFile($"appsettings.{aspNetEnv}.json", optional: true)
     .AddJsonFile("loggerSettings.json", optional:false, reloadOnChange: true)
-    .AddConfiguration(builder.Configuration)
     .AddEnvironmentVariables()
+    .AddConfiguration(builder.Configuration)
     .Build();
 
 var configurationSettings = new ConfigurationSettings(configBuilder);
