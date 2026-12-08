@@ -5,6 +5,7 @@ namespace Dorc.Core.AzureDevOpsServer
     public interface IAzureDevOpsServerWebClient
     {
         List<BuildDefinitionReference> GetBuildDefinitionsForProjects(string collection, string adosProjects, string projectRegex);
+        Task<List<BuildDefinitionReference>> GetBuildDefinitionsForProjectsAsync(string collection, string adosProjects, string projectRegex, CancellationToken cancellationToken = default);
         Task<List<Build>> GetBuildsFromDefinitionsAsync(string collection, List<BuildDefinitionReference> buildDefinitions, int requestSize = 10, CancellationToken cancellationToken = default);
         List<Build> FilterBuildsByRegex(List<string> regexList, List<Build> buildsForProject);
         List<BuildArtifact> GetBuildArtifacts(string collection, string project, string buildUri);

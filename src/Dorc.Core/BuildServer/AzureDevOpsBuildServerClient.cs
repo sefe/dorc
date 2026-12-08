@@ -45,7 +45,8 @@ namespace Dorc.Core.BuildServer
 
             var (azureDevOpsProjectName, azureDevOpsBuildDefinitionName) = ParseDefinitionName(definitionName);
 
-            var buildDefsForProject = client.GetBuildDefinitionsForProjects(serverUrl, projectPaths, buildRegex);
+            var buildDefsForProject = await client.GetBuildDefinitionsForProjectsAsync(
+                serverUrl, projectPaths, buildRegex, cancellationToken).ConfigureAwait(false);
 
             var buildDefinitionReference = buildDefsForProject.First(def =>
                 def.Name.Equals(azureDevOpsBuildDefinitionName) && def.Project.Name.Equals(azureDevOpsProjectName));
@@ -74,7 +75,8 @@ namespace Dorc.Core.BuildServer
 
             var (azureDevOpsProjectName, azureDevOpsBuildDefinitionName) = ParseDefinitionName(definitionName);
 
-            var buildDefsForProject = client.GetBuildDefinitionsForProjects(serverUrl, projectPaths, buildRegex);
+            var buildDefsForProject = await client.GetBuildDefinitionsForProjectsAsync(
+                serverUrl, projectPaths, buildRegex, cancellationToken).ConfigureAwait(false);
 
             var buildDefinitionReference = buildDefsForProject.First(def =>
                 def.Name.Equals(azureDevOpsBuildDefinitionName) && def.Project.Name.Equals(azureDevOpsProjectName));
@@ -112,7 +114,8 @@ namespace Dorc.Core.BuildServer
             var client = CreateClient(serverUrl);
             var builds = new List<Build>();
 
-            var buildDefsForProject = client.GetBuildDefinitionsForProjects(serverUrl, projectPaths, buildRegex);
+            var buildDefsForProject = await client.GetBuildDefinitionsForProjectsAsync(
+                serverUrl, projectPaths, buildRegex, cancellationToken).ConfigureAwait(false);
 
             if (buildText != null && buildText.Contains(";"))
             {

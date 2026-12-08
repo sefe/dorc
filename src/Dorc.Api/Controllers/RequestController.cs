@@ -145,6 +145,11 @@ namespace Dorc.Api.Controllers
 
                 return Ok(output);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _log.LogInformation("api/Request/Builds cancelled by client");
+                throw;
+            }
             catch (Exception e)
             {
                 _log.LogError(e, "api/Request/Builds");

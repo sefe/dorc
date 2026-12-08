@@ -51,6 +51,17 @@ namespace Dorc.Core.AzureDevOpsServer
 
         public List<BuildDefinitionReference> GetBuildDefinitionsForProjects(string collection, string adosProjects, string projectRegex)
         {
+            return GetBuildDefinitionsForProjectsAsync(collection, adosProjects, projectRegex)
+                .GetAwaiter()
+                .GetResult();
+        }
+
+        public async Task<List<BuildDefinitionReference>> GetBuildDefinitionsForProjectsAsync(
+            string collection,
+            string adosProjects,
+            string projectRegex,
+            CancellationToken cancellationToken = default)
+        {
             var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
 
             var (config, apiClient) = ConnectTo(azureEndpoint);
@@ -66,9 +77,15 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = instance.DefinitionsListWithHttpInfoAsync(coll, project, ApiVersion, continuationToken: continuationToken, includeLatestBuilds: true);
+                    var response = await instance.DefinitionsListWithHttpInfoAsync(
+                        coll,
+                        project,
+                        ApiVersion,
+                        continuationToken: continuationToken,
+                        includeLatestBuilds: true,
+                        cancellationToken: cancellationToken).ConfigureAwait(false);
 
-                    foreach (var header in response.Result.Headers)
+                    foreach (var header in response.Headers)
                     {
                         if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
                         {
@@ -77,7 +94,7 @@ namespace Dorc.Core.AzureDevOpsServer
                         }
                     }
 
-                    buildDefinitions.AddRange(response.Result.Data);
+                    buildDefinitions.AddRange(response.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
 
