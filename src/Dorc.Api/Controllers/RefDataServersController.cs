@@ -207,8 +207,22 @@ namespace Dorc.Api.Controllers
         [Route("GetServerOperatingFromTarget")]
         public async Task<IActionResult> GetServerOperatingFromTarget(string serverName, CancellationToken cancellationToken)
         {
+            if (string.IsNullOrWhiteSpace(serverName))
+            {
+                return BadRequest(new { error = "serverName is required" });
+            }
+
             var registeredServer = _serversPersistentSource.GetServer(serverName, User);
-            if (registeredServer == null)
+            string targetServerName;
+            if (registeredServer != null)
+            {
+                targetServerName = registeredServer.Name;
+            }
+            else if (User.IsInRole("Admin") || User.IsInRole("PowerUser"))
+            {
+                targetServerName = serverName.Trim();
+            }
+            else
             {
                 return NotFound("Server is not registered or is not visible to the current user.");
             }
@@ -217,7 +231,7 @@ namespace Dorc.Api.Controllers
             // On Linux installs the WorkerUnavailableClient throws and the global
             // WorkerUnavailableExceptionFilter renders a 503 with the documented body.
             var output = await _windowsWorkerClient.GetServerOperatingSystemAsync(
-                registeredServer.Name,
+                targetServerName,
                 cancellationToken);
             return Ok(output);
         }

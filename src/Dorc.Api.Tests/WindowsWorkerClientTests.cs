@@ -126,6 +126,55 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
+        public async Task Transport_Unauthorized_ThrowsWorkerUnavailable()
+        {
+            using var client = NewTransportClient(new CannedHandler(
+                HttpStatusCode.Unauthorized,
+                "{\"error\":\"worker_key_invalid\"}"));
+
+            var ex = await Assert.ThrowsExactlyAsync<WorkerUnavailableException>(
+                () => client.SendTestRequestAsync("password-reset"));
+
+            Assert.AreEqual("password-reset", ex.Endpoint);
+        }
+
+        [TestMethod]
+        public async Task Transport_Success_DeserializesJsonPayload()
+        {
+            using var client = NewTransportClient(new CannedHandler(
+                HttpStatusCode.OK,
+                "{\"result\":true}"));
+
+            var response = await client.SendTestRequestAsync("remote-server/operating-system");
+
+            Assert.IsTrue(response.Result);
+        }
+
+        [TestMethod]
+        public async Task Transport_BadRequest_PlainTextFallback_PreservesBody()
+        {
+            using var client = NewTransportClient(new CannedHandler(
+                HttpStatusCode.BadRequest,
+                "plain text validation failure"));
+
+            var ex = await Assert.ThrowsExactlyAsync<WorkerRequestRejectedException>(
+                () => client.SendTestRequestAsync("remote-server/operating-system"));
+
+            Assert.AreEqual("plain text validation failure", ex.Message);
+        }
+
+        [TestMethod]
+        public async Task Transport_CallerCancellation_PropagatesTaskCanceledException()
+        {
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            using var client = NewTransportClient(new ThrowingHandler(new TaskCanceledException("cancelled", null, cts.Token)));
+
+            await Assert.ThrowsExactlyAsync<TaskCanceledException>(
+                () => client.SendTestRequestAsync("daemons/probe", cts.Token));
+        }
+
+        [TestMethod]
         public async Task Transport_EmptySuccessBody_IsContractFailure()
         {
             using var client = NewTransportClient(new CannedHandler(HttpStatusCode.OK, ""));
@@ -177,10 +226,11 @@ namespace Dorc.Api.Tests
                 _httpClient = httpClient;
             }
 
-            public Task<TestResponse> SendTestRequestAsync(string endpoint)
+            public Task<TestResponse> SendTestRequestAsync(string endpoint, CancellationToken cancellationToken = default)
                 => SendAsync<TestResponse>(
                     endpoint,
-                    cancellationToken => _httpClient.GetAsync(endpoint, cancellationToken));
+                    ct => _httpClient.GetAsync(endpoint, ct),
+                    cancellationToken);
 
             public void Dispose() => _httpClient.Dispose();
         }
