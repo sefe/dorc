@@ -491,17 +491,27 @@ namespace Dorc.Monitor
             {
                 foreach (var scriptProperties in scriptGroup.ScriptProperties)
                 {
-                    if (!string.IsNullOrWhiteSpace(scriptProperties.ScriptPath)
-                        && PathConfinement.IsWithin(scriptProperties.ScriptPath, scriptsLocation))
+                    if (string.IsNullOrWhiteSpace(scriptProperties.ScriptPath)
+                        || !PathConfinement.IsWithin(scriptProperties.ScriptPath, scriptsLocation))
                     {
+                        confined = false;
+                        if (!alreadyReported)
+                        {
+                            Report(enforcing, scriptProperties.ScriptPath, scriptsLocation,
+                                "the resolved execution path does not lie beneath the script root.");
+                        }
+
                         continue;
                     }
 
-                    confined = false;
-                    if (!alreadyReported)
+                    if (PathConfinement.HasExistingReparsePoint(scriptProperties.ScriptPath))
                     {
-                        Report(enforcing, scriptProperties.ScriptPath, scriptsLocation,
-                            "the resolved execution path does not lie beneath the script root.");
+                        confined = false;
+                        if (!alreadyReported)
+                        {
+                            Report(enforcing, scriptProperties.ScriptPath, scriptsLocation,
+                                "the resolved execution path traverses a symbolic link or junction.");
+                        }
                     }
                 }
             }

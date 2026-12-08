@@ -30,6 +30,8 @@ namespace Dorc.Core.VariableResolution
     /// </summary>
     public static class PropertyExpressionGrammar
     {
+        internal const int MaxOutputLength = 1_048_576;
+
         /// <summary>
         /// Evaluates an expression, with the <c>fn:</c> marker already stripped.
         /// </summary>
@@ -190,6 +192,24 @@ namespace Dorc.Core.VariableResolution
                             // Replacing the empty string is not something the estate does, and
                             // .NET throws for it. Refuse it here so the failure names the reason.
                             throw Refuse("Replace was called with an empty first argument.");
+                        }
+
+                        if (to.Length > from.Length)
+                        {
+                            var delta = (long)(to.Length - from.Length);
+                            long projectedLength = value.Length;
+                            var searchIndex = 0;
+                            while ((searchIndex = value.IndexOf(from, searchIndex, StringComparison.Ordinal)) >= 0)
+                            {
+                                projectedLength += delta;
+                                if (projectedLength > MaxOutputLength)
+                                {
+                                    throw Refuse(
+                                        $"Replace output would exceed the maximum permitted length of {MaxOutputLength} characters.");
+                                }
+
+                                searchIndex += from.Length;
+                            }
                         }
 
                         return value.Replace(from, to, StringComparison.Ordinal);
