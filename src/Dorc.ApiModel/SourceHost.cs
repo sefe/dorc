@@ -90,6 +90,11 @@ namespace Dorc.ApiModel
                 return true;
             }
 
+            if (HasRemoteSchemeAuthorityPrefix(trimmed))
+            {
+                return true;
+            }
+
             if (Of(trimmed) != null)
             {
                 return true;
@@ -131,6 +136,40 @@ namespace Dorc.ApiModel
 
             return false;
         }
+
+        private static bool HasRemoteSchemeAuthorityPrefix(string value)
+        {
+            var sepIndex = value.IndexOf("://", StringComparison.Ordinal);
+            if (sepIndex <= 0)
+            {
+                return false;
+            }
+
+            var scheme = value.Substring(0, sepIndex);
+            if (string.Equals(scheme, "file", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (!IsAsciiLetter(scheme[0]))
+            {
+                return false;
+            }
+
+            for (var i = 1; i < scheme.Length; i++)
+            {
+                var ch = scheme[i];
+                if (!IsAsciiLetter(ch) && !char.IsDigit(ch) && ch != '+' && ch != '-' && ch != '.')
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsAsciiLetter(char ch) =>
+            (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
 
         /// <summary>
         /// Extracts the remote host from <paramref name="value"/> when it is remote/UNC and its

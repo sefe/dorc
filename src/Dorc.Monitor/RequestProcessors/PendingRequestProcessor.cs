@@ -138,6 +138,8 @@ namespace Dorc.Monitor.RequestProcessors
 
                         SetUpRequestDetailsPropertiesAsProperties(requestDetail.Properties);
 
+                        ValidateResolvedDropFolderProperty();
+
                         var deploymentStartedTime = DateTimeOffset.Now;
 
                         if (!InitializeDeploymentRequest(requestToExecute.Request, deploymentStartedTime))
@@ -635,12 +637,32 @@ namespace Dorc.Monitor.RequestProcessors
 
             foreach (var propertyPair in properties)
             {
+                if (string.Equals(propertyPair.Name, PropertyValueScopeOptionsFixed.DropFolder, StringComparison.OrdinalIgnoreCase))
+                {
+                    logger.LogWarning(
+                        "Ignoring request-supplied override of reserved property '{PropertyName}'.",
+                        PropertyValueScopeOptionsFixed.DropFolder);
+                    continue;
+                }
+
                 // Supplied on the deployment request, so recorded as such: these values, and
                 // any curated value that interpolates them, must never reach the expression
                 // evaluator. It compiles and runs C# inside this process, which holds both
                 // deployment credential pairs.
                 _variableResolver.SetRequestSuppliedPropertyValue(propertyPair.Name, propertyPair.Value);
             }
+        }
+
+        private void ValidateResolvedDropFolderProperty()
+        {
+            var resolvedDropFolder = _variableResolver.GetPropertyValue(PropertyValueScopeOptionsFixed.DropFolder)?.Value?.ToString();
+            if (string.IsNullOrWhiteSpace(resolvedDropFolder)
+                || resolvedDropFolder.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            RequirePermittedRemoteDropFolder(resolvedDropFolder);
         }
 
         private void SetUpEnvironmentAsProperty(EnvironmentApiModel environment)

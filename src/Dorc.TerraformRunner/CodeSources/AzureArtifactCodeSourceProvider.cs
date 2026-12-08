@@ -216,7 +216,8 @@ namespace Dorc.TerraformRunner.CodeSources
             CancellationToken cancellationToken)
         {
             var sourcePath = fileUri.LocalPath;
-            
+            DirectoryTreeCopy.RejectReparsePointsInPathAncestors(sourcePath);
+
             if (!File.Exists(sourcePath) && !Directory.Exists(sourcePath))
             {
                 throw new FileNotFoundException($"File or directory not found: {sourcePath}");

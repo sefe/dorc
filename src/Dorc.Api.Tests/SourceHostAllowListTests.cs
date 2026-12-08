@@ -264,6 +264,18 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
+        [DataRow("https://[fe80::1%253]/repo.git")]
+        [DataRow("ssh://bad host/repo.git")]
+        [DataRow("git://[invalid/repo.git")]
+        public void ClassifiesMalformedRemoteSchemeUrlsAsRemoteAndRefusesHostExtraction(string malformedUrl)
+        {
+            Assert.IsTrue(SourceHost.IsRemoteOrUnc(malformedUrl), malformedUrl);
+            Assert.IsFalse(SourceHost.TryExtractRemoteHost(malformedUrl, out _), malformedUrl);
+            Assert.IsFalse(Configured().CheckTerraformSource(malformedUrl).Allowed, malformedUrl);
+            Assert.IsFalse(Configured().CheckArtefactSource(malformedUrl).Allowed, malformedUrl);
+        }
+
+        [TestMethod]
         public void ExposesConfiguredHostSetsForRunnerPropagation()
         {
             var allowList = Configured();
