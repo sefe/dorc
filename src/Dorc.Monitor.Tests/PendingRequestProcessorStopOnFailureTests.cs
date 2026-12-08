@@ -2130,5 +2130,63 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<DateTimeOffset>(),
                 Arg.Any<string?>());
         }
+
+        [TestMethod]
+        public void IsComponentScopedPropertyOverride_MatchesOnlyRequestComponentPrefixes()
+        {
+            var components = new[] { "Infra-Postgres", "App:Worker" };
+
+            Assert.IsTrue(PendingRequestProcessor.IsComponentScopedPropertyOverride("Infra-Postgres:sku", components));
+            Assert.IsTrue(PendingRequestProcessor.IsComponentScopedPropertyOverride("infra-postgres:sku", components));
+            Assert.IsTrue(PendingRequestProcessor.IsComponentScopedPropertyOverride("App:Worker:replicas", components));
+
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride("Logging:LogLevel:Default", components));
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride("ConnectionStrings:Main", components));
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride("PlainKey", components));
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride(":leading", components));
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride("Infra-Postgres:", components));
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride("", components));
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride(null, components));
+            Assert.IsFalse(PendingRequestProcessor.IsComponentScopedPropertyOverride("Infra-Postgres:sku", null));
+        }
+
+        [TestMethod]
+        public void Execute_WithColonContainingRequestProperties_PreservesOrdinaryKeysAndSkipsComponentScopedOverrides()
+        {
+            var comp = new ComponentApiModel
+            {
+                ComponentId = 1,
+                ComponentName = "Infra-Postgres",
+                IsEnabled = true,
+                ComponentType = ComponentType.PowerShell
+            };
+            var components = new List<ComponentApiModel> { comp };
+            SetupOrderedComponents(components);
+            mockPropertyEvaluator.Evaluate(Arg.Any<IVariableResolver>(), Arg.Any<string>())
+                .Returns(ci => new VariableValue { Value = ci.ArgAt<string>(1), Type = typeof(string) });
+
+            IDictionary<string, VariableValue>? capturedProps = null;
+            mockComponentProcessor.DeployComponent(
+                comp, Arg.Any<DeploymentResultApiModel>(),
+                Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
+                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Do<IDictionary<string, VariableValue>>(p => capturedProps = p),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            var dto = CreateRequest(components);
+            dto.Details.Properties = new List<PropertyPair>
+            {
+                new("Logging:LogLevel:Default", "Debug"),
+                new("Infra-Postgres:sku", "B_Gen5_1")
+            };
+
+            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+
+            Assert.IsNotNull(capturedProps);
+            Assert.IsTrue(capturedProps.ContainsKey("Logging:LogLevel:Default"));
+            Assert.AreEqual("Debug", capturedProps["Logging:LogLevel:Default"].Value);
+            Assert.IsFalse(capturedProps.ContainsKey("Infra-Postgres:sku"));
+        }
     }
 }

@@ -177,7 +177,7 @@ namespace Dorc.Monitor.RequestProcessors
 
                         SetUpEnvOwnerEmailAsProperty(requestToExecute.Request);
 
-                        SetUpRequestDetailsPropertiesAsProperties(requestDetail.Properties);
+                        SetUpRequestDetailsPropertiesAsProperties(requestDetail.Properties, requestDetail.Components);
 
                         var deploymentStartedTime = DateTimeOffset.Now;
 
@@ -790,7 +790,28 @@ namespace Dorc.Monitor.RequestProcessors
             return commonProperties;
         }
 
-        private void SetUpRequestDetailsPropertiesAsProperties(List<PropertyPair> properties)
+        internal static bool IsComponentScopedPropertyOverride(
+            string? propertyName,
+            IEnumerable<string>? componentNames)
+        {
+            if (string.IsNullOrEmpty(propertyName) || componentNames == null)
+            {
+                return false;
+            }
+
+            var colonIndex = propertyName.LastIndexOf(':');
+            if (colonIndex <= 0 || colonIndex >= propertyName.Length - 1)
+            {
+                return false;
+            }
+
+            var componentPrefix = propertyName.Substring(0, colonIndex);
+            return componentNames.Any(c => string.Equals(c, componentPrefix, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void SetUpRequestDetailsPropertiesAsProperties(
+            List<PropertyPair> properties,
+            IEnumerable<string>? componentNames = null)
         {
             if (properties == null)
             {
@@ -800,7 +821,7 @@ namespace Dorc.Monitor.RequestProcessors
             foreach (var propertyPair in properties)
             {
                 if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(propertyPair.Name) ||
-                    propertyPair.Name.Contains(':'))
+                    IsComponentScopedPropertyOverride(propertyPair.Name, componentNames))
                 {
                     continue;
                 }
