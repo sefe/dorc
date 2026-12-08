@@ -9,7 +9,7 @@ const { projectsGetSpy, environmentsGetSpy } = vi.hoisted(() => ({
       ArtefactsSubPaths: request.projectName
     })
   ),
-  environmentsGetSpy: vi.fn(() => of([]))
+  environmentsGetSpy: vi.fn((_request: { env?: string }) => of([]))
 }));
 
 vi.mock('../../src/apis/dorc-api', async importOriginal => {
@@ -30,7 +30,10 @@ await import('../../src/components/request-status-card');
 type StatusCard = HTMLElement & {
   deployRequest: unknown;
   updateComplete: Promise<unknown>;
+  selectedLog: string;
+  dialogOpened: boolean;
   openEnvironmentDetails: () => void;
+  copyUncLogPath?: () => void;
 };
 
 const controls = (el: StatusCard) =>
@@ -120,5 +123,58 @@ describe('request-status-card with an undefined deployRequest', () => {
     await el.updateComplete;
     el.openEnvironmentDetails();
     expect(environmentsGetSpy.mock.calls).to.have.length(0);
+
+    el.deployRequest = { Id: 42, Project: 'Bermuda', Status: 'Running', EnvironmentName: 'Env-1' };
+    await el.updateComplete;
+    el.openEnvironmentDetails();
+    expect(environmentsGetSpy.mock.calls).to.have.length(1);
+    expect(environmentsGetSpy.mock.calls[0][0]).to.deep.equal({ env: 'Env-1' });
+  });
+
+  it('hides View Log when Log is "0" and handles action methods safely when deployRequest is undefined', async () => {
+    const el = await fixture<StatusCard>(
+      html`<request-status-card></request-status-card>`
+    );
+
+    expect(controls(el).canRestart).to.be.false;
+
+    // Exercise private/action handlers with undefined deployRequest
+    (el as unknown as { viewLog: () => void }).viewLog();
+    expect(el.selectedLog).to.equal('');
+    expect(el.dialogOpened).to.be.true;
+
+    const copyButton = el.shadowRoot!.querySelector(
+      'vaadin-button[aria-label="Copy UNC Log Path"]'
+    ) as HTMLElement | null;
+    if (copyButton) {
+      copyButton.click();
+    }
+
+    el.deployRequest = {
+      Id: 43,
+      Project: 'Bermuda',
+      Status: 'Pending',
+      UserEditable: true,
+      Log: '0'
+    };
+    await el.updateComplete;
+    expect(viewLogButton(el)).to.be.null;
+    expect(controls(el).canPause).to.be.true;
+    expect(controls(el).canRestart).to.be.false;
+    expect(controls(el).canResume).to.be.false;
+
+    el.deployRequest = {
+      Id: 43,
+      Project: 'Bermuda',
+      Status: 'Paused',
+      UserEditable: true,
+      Log: 'log-output'
+    };
+    await el.updateComplete;
+    expect(controls(el).canResume).to.be.true;
+    expect(controls(el).canPause).to.be.false;
+    expect(controls(el).canRestart).to.be.false;
+    (viewLogButton(el) as HTMLElement).click();
+    expect(el.selectedLog).to.equal('log-output');
   });
 });
