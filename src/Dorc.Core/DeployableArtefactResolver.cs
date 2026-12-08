@@ -166,6 +166,12 @@ namespace Dorc.Core
                         ? folderUri.LocalPath
                         : normalizedPath;
 
+                    if (Security.PathConfinement.HasExistingReparsePoint(folder))
+                    {
+                        throw new InvalidOperationException(
+                            $"Refusing to enumerate artefact share '{rawPath}': path contains a reparse point.");
+                    }
+
                     var builds = Directory.EnumerateDirectories(folder)
                         .Select(f => new DeployableArtefact
                         {

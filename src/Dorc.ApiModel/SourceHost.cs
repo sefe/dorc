@@ -80,50 +80,49 @@ namespace Dorc.ApiModel
                 return false;
             }
 
-            if (Of(trimmed) != null)
+            var hasParsedHost = Of(trimmed) != null;
+            var hasDoubleSlashPrefix = trimmed.Length >= 2 && IsSlash(trimmed[0]) && IsSlash(trimmed[1]);
+            var hasDevicePrefix = HasNtDeviceNamespacePrefix(trimmed);
+            var hasRemoteScheme = HasRemoteSchemeAuthorityPrefix(trimmed);
+            var isRemoteFileUri = IsRemoteFileUri(trimmed);
+
+            return hasParsedHost | hasDoubleSlashPrefix | hasDevicePrefix | hasRemoteScheme | isRemoteFileUri;
+        }
+
+        private static bool IsRemoteFileUri(string trimmed)
+        {
+            if (!trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             {
-                return true;
-            }
-
-            if ((trimmed.Length >= 2 && IsSlash(trimmed[0]) && IsSlash(trimmed[1]))
-                || HasNtDeviceNamespacePrefix(trimmed)
-                || HasRemoteSchemeAuthorityPrefix(trimmed))
-            {
-                return true;
-            }
-
-            if (trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
-            {
-                if (HasUserInfoInFileOrUncPath(trimmed))
-                {
-                    return true;
-                }
-
-                var normalized = NormalizeExtendedUnc(trimmed);
-                if (!string.Equals(normalized, trimmed, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-
-                Uri fileUri;
-                if (!Uri.TryCreate(normalized, UriKind.Absolute, out fileUri))
-                {
-                    return true;
-                }
-
-                if (!string.IsNullOrEmpty(fileUri.Host) || fileUri.IsUnc)
-                {
-                    return true;
-                }
-
-                if (!string.IsNullOrEmpty(fileUri.LocalPath)
-                    && ((fileUri.LocalPath.Length >= 2 && IsSlash(fileUri.LocalPath[0]) && IsSlash(fileUri.LocalPath[1]))
-                        || HasNtDeviceNamespacePrefix(fileUri.LocalPath)))
-                {
-                    return true;
-                }
-
                 return false;
+            }
+
+            if (HasAtSignInFileOrUncAuthority(trimmed))
+            {
+                return true;
+            }
+
+            var normalized = NormalizeExtendedUnc(trimmed);
+            if (!string.Equals(normalized, trimmed, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            Uri fileUri;
+            if (!Uri.TryCreate(normalized, UriKind.Absolute, out fileUri))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(fileUri.Host) || fileUri.IsUnc)
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(fileUri.LocalPath)
+                && ((fileUri.LocalPath.Length >= 2 && IsSlash(fileUri.LocalPath[0]) && IsSlash(fileUri.LocalPath[1]))
+                    || HasNtDeviceNamespacePrefix(fileUri.LocalPath)))
+            {
+                return true;
             }
 
             return false;
@@ -205,7 +204,7 @@ namespace Dorc.ApiModel
                 return null;
             }
 
-            if (HasUserInfoInFileOrUncPath(normalized))
+            if (HasAtSignInFileOrUncAuthority(normalized))
             {
                 return null;
             }
@@ -375,7 +374,7 @@ namespace Dorc.ApiModel
             return false;
         }
 
-        private static bool HasUserInfoInFileOrUncPath(string value)
+        private static bool HasAtSignInFileOrUncAuthority(string value)
         {
             if (value.Length >= 2 && IsSlash(value[0]) && IsSlash(value[1]))
             {
