@@ -18,7 +18,7 @@ namespace Dorc.Core.Windows
     {
         private readonly DirectoryEntry _activeDirectoryRoot;
         private readonly ILogger _log;
-        private static readonly string[] adProps = { "cn", "displayname", "objectsid", "mail" };
+        private static readonly string[] adProps = { "cn", "displayname", "objectsid", "mail", "sAMAccountName" };
 
         public ActiveDirectorySearcher(string domainName, ILogger<ActiveDirectorySearcher> log)
         {
@@ -31,12 +31,17 @@ namespace Dorc.Core.Windows
             _activeDirectoryRoot = new DirectoryEntry(ldapRoot);
         }
 
+        internal static bool IsValidPickerSearchName(string? objectName)
+        {
+            return !string.IsNullOrEmpty(objectName)
+                && Regex.IsMatch(objectName, @"\A[a-zA-Z0-9'_&. @()-]+\z");
+        }
+
         public List<UserElementApiModel> Search(string objectName)
         {
             var output = new List<UserElementApiModel>();
 
-            // restrict the username and password to letters and parenthesis only
-            if (!Regex.IsMatch(objectName, "^[a-zA-Z-_. ()]+$"))
+            if (!IsValidPickerSearchName(objectName))
             {
                 return output;
             }
@@ -122,9 +127,12 @@ namespace Dorc.Core.Windows
                 displayName = GetSafeString(de.Properties, "cn");
             }
 
+            var samAccountName = GetSafeString(de.Properties, "SAMAccountName");
+
             return new UserElementApiModel()
             {
-                Username = GetSafeString(de.Properties, "SAMAccountName"),
+                Username = samAccountName,
+                SamAccountName = samAccountName,
                 DisplayName = displayName,
                 Sid = GetSidString((byte[])de.Properties["objectSid"].Value),
                 IsGroup = de.Properties["objectClass"]?.Contains("group") == true,
@@ -175,7 +183,7 @@ namespace Dorc.Core.Windows
             using (var dirSearcher = new DirectorySearcher(new DirectoryEntry())
             {
                 SearchScope = SearchScope.Subtree,
-                Filter = $"(objectSid={Encoding.ASCII.GetString(sidBytes)})"
+                Filter = $"(objectSid={FormatSidForLdapFilter(sidBytes)})"
             })
             {
                 dirSearcher.PropertiesToLoad.Add("mail");        // smtp mail address
@@ -204,6 +212,9 @@ namespace Dorc.Core.Windows
 
             throw new ArgumentException($"Failed to locate an entity with SID: {sid}");
         }
+
+        internal static string FormatSidForLdapFilter(byte[] sidBytes) =>
+            string.Concat(sidBytes.Select(b => $"\\{b:X2}"));
 
         // Allowed characters for a directory search term. NOTE: the hyphen is intentionally last
         // so it is a literal, not a range. A previous version used "'-_" which is a character
