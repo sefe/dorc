@@ -4,6 +4,9 @@ using Newtonsoft.Json;
 using Microsoft.Extensions.Logging;
 using System.Management.Automation.Runspaces;
 using System.Management.Automation;
+using System.Runtime.CompilerServices;
+
+[assembly: InternalsVisibleTo("Dorc.PowerShell.Tests")]
 
 namespace Dorc.PowerShell
 {
@@ -178,9 +181,13 @@ namespace Dorc.PowerShell
             logMessage(msg, MessageType.Error);
         }
 
-        void Powershell_Progress_DataAdded(object sender, DataAddedEventArgs e)
+        internal void Powershell_Progress_DataAdded(object? sender, DataAddedEventArgs e)
         {
-            var data = (PSDataCollection<ProgressRecord>)sender;
+            if (sender is not PSDataCollection<ProgressRecord> data || e.Index < 0 || e.Index >= data.Count)
+            {
+                return;
+            }
+
             var msg = data[e.Index]?.StatusDescription;
             logMessage(msg, MessageType.Info);
         }
