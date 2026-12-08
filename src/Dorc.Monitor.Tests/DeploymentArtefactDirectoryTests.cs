@@ -170,12 +170,102 @@ namespace Dorc.Monitor.Tests
                 Substitute.For<ILogger>());
 
             var planStorageRoot = Path.Join(_scratch, "terraform-plans");
-            Assert.AreEqual(Path.Join(planStorageRoot, "42"), planDirectory);
+            Assert.AreEqual(planStorageRoot, Path.GetDirectoryName(planDirectory));
+            StringAssert.StartsWith(Path.GetFileName(planDirectory), "42-");
             Assert.IsTrue(IsProtected(planStorageRoot));
             Assert.IsEmpty(RulesFor(planStorageRoot, Everyone));
             Assert.IsTrue(IsProtected(planDirectory));
             Assert.IsEmpty(RulesFor(planDirectory, Everyone));
             Assert.IsNotEmpty(RulesFor(planDirectory, CurrentUser));
+        }
+
+        [TestMethod]
+        public void RepeatedDispatchesForSameResultCreateDistinctRestrictedDirectories()
+        {
+            var firstSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
+            var secondSid = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var firstAccount = ((NTAccount)firstSid.Translate(typeof(NTAccount))).Value;
+            var secondAccount = ((NTAccount)secondSid.Translate(typeof(NTAccount))).Value;
+
+            var planDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                77,
+                new ScriptGroupReaderIdentity(domain: null, firstAccount),
+                Substitute.For<ILogger>());
+
+            var applyDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                77,
+                new ScriptGroupReaderIdentity(domain: null, secondAccount),
+                Substitute.For<ILogger>());
+
+            Assert.AreNotEqual(planDir, applyDir);
+            Assert.IsNotEmpty(RulesFor(planDir, firstSid));
+            Assert.IsEmpty(RulesFor(planDir, secondSid));
+            Assert.IsNotEmpty(RulesFor(applyDir, secondSid));
+            Assert.IsEmpty(RulesFor(applyDir, firstSid));
+        }
+
+        [TestMethod]
+        public void CleanupResultDirectoryRemovesRetiredTraverseGrantWhilePreservingActiveSibling()
+        {
+            var firstSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
+            var secondSid = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var firstAccount = ((NTAccount)firstSid.Translate(typeof(NTAccount))).Value;
+            var secondAccount = ((NTAccount)secondSid.Translate(typeof(NTAccount))).Value;
+            var logger = Substitute.For<ILogger>();
+
+            var firstDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                201,
+                new ScriptGroupReaderIdentity(domain: null, firstAccount),
+                logger);
+
+            var secondDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                202,
+                new ScriptGroupReaderIdentity(domain: null, secondAccount),
+                logger);
+
+            var planStorageRoot = Path.Join(_scratch, "terraform-plans");
+            Assert.IsNotEmpty(RulesFor(planStorageRoot, firstSid));
+            Assert.IsNotEmpty(RulesFor(planStorageRoot, secondSid));
+
+            TerraformPlanStorage.CleanupResultDirectory(firstDir, _scratch, logger);
+
+            Assert.IsFalse(Directory.Exists(firstDir));
+            Assert.IsEmpty(RulesFor(planStorageRoot, firstSid));
+            Assert.IsNotEmpty(RulesFor(planStorageRoot, secondSid));
+
+            TerraformPlanStorage.CleanupResultDirectory(secondDir, _scratch, logger);
+
+            Assert.IsFalse(Directory.Exists(secondDir));
+            Assert.IsEmpty(RulesFor(planStorageRoot, secondSid));
+        }
+
+        [TestMethod]
+        public void ReconcileSharedRootTraverseAccessRemovesStaleGrantsOnStartup()
+        {
+            var staleSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
+            var activeSid = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var activeAccount = ((NTAccount)activeSid.Translate(typeof(NTAccount))).Value;
+            var logger = Substitute.For<ILogger>();
+
+            var activeDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                301,
+                new ScriptGroupReaderIdentity(domain: null, activeAccount),
+                logger);
+
+            var planStorageRoot = Path.Join(_scratch, "terraform-plans");
+            RestrictedDirectory.EnsureSharedRootWithTraverse(planStorageRoot, staleSid);
+            Assert.IsNotEmpty(RulesFor(planStorageRoot, staleSid));
+
+            TerraformPlanStorage.ReconcileSharedRootTraverseAccess(_scratch, logger);
+
+            Assert.IsEmpty(RulesFor(planStorageRoot, staleSid));
+            Assert.IsNotEmpty(RulesFor(planStorageRoot, activeSid));
+            Assert.IsTrue(Directory.Exists(activeDir));
         }
 
         [TestMethod]

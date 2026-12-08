@@ -287,4 +287,7 @@ builder.Services.AddHostedService<MonitorService>();
 builder.Services.AddTransient<IClaimsPrincipalReader, DirectToolClaimsPrincipalReader>();
 
 IHost host = builder.Build();
+Dorc.Monitor.Security.TerraformPlanStorage.ReconcileSharedRootTraverseAccess(
+    DorcProgramData.Root,
+    host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TerraformPlanStorage"));
 host.Run();

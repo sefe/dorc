@@ -46,9 +46,9 @@ namespace Dorc.Monitor.Security
             ArgumentOutOfRangeException.ThrowIfNegative(deploymentResultId);
 
             var planStorageRoot = Path.Join(dorcProgramDataRoot, DirectoryName);
-            var resultDir = Path.Join(
-                planStorageRoot,
-                deploymentResultId.ToString(CultureInfo.InvariantCulture));
+            var dispatchDirectoryName =
+                $"{deploymentResultId.ToString(CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)}";
+            var resultDir = Path.Join(planStorageRoot, dispatchDirectoryName);
 
             if (!OperatingSystem.IsWindows())
             {
@@ -61,6 +61,27 @@ namespace Dorc.Monitor.Security
 
             Restrict(planStorageRoot, resultDir, readerIdentity, logger);
             return resultDir;
+        }
+
+        public static void ReconcileSharedRootTraverseAccess(string dorcProgramDataRoot, ILogger logger)
+        {
+            if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(dorcProgramDataRoot))
+            {
+                return;
+            }
+
+            var planStorageRoot = Path.Join(dorcProgramDataRoot, DirectoryName);
+            try
+            {
+                RestrictedDirectory.ReconcileSharedRootTraverseAccess(planStorageRoot);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Could not reconcile traverse ACL entries on Terraform plan storage root '{PlanStorageRoot}'.",
+                    planStorageRoot);
+            }
         }
 
         public static void CleanupResultDirectory(
@@ -98,6 +119,10 @@ namespace Dorc.Monitor.Security
                 if (!Directory.EnumerateFileSystemEntries(candidatePath).Any())
                 {
                     Directory.Delete(candidatePath, recursive: false);
+                    if (OperatingSystem.IsWindows())
+                    {
+                        RestrictedDirectory.ReconcileSharedRootTraverseAccess(expectedRoot);
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -118,11 +143,7 @@ namespace Dorc.Monitor.Security
         {
             var deploymentAccount = ResolveDeploymentAccount(readerIdentity, logger);
 
-            RestrictedDirectory.EnsureSharedRootWithTraverse(planStorageRoot, deploymentAccount);
-
-            RestrictedDirectory.Ensure(
-                resultDir,
-                deploymentAccount is null ? [] : [deploymentAccount]);
+            RestrictedDirectory.EnsureIsolatedChild(planStorageRoot, resultDir, deploymentAccount);
         }
 
         [SupportedOSPlatform("windows")]

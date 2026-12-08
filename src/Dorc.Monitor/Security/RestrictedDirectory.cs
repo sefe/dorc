@@ -115,6 +115,90 @@ namespace Dorc.Monitor.Security
             }
         }
 
+        /// <summary>
+        /// Atomically admits <paramref name="additionalIdentity"/> for non-inheriting traverse on
+        /// <paramref name="sharedRoot"/> and creates/restricts <paramref name="childPath"/> beneath
+        /// it under <see cref="SharedRootAclLock"/> so concurrent traverse reconciliation never
+        /// strips a grant before its child directory exists.
+        /// </summary>
+        public static DirectoryInfo EnsureIsolatedChild(
+            string sharedRoot,
+            string childPath,
+            IdentityReference? additionalIdentity)
+        {
+            lock (SharedRootAclLock)
+            {
+                EnsureSharedRootWithTraverse(sharedRoot, additionalIdentity);
+                return Ensure(
+                    childPath,
+                    additionalIdentity is null ? [] : [additionalIdentity]);
+            }
+        }
+
+        /// <summary>
+        /// Rebuilds the protected DACL on <paramref name="path"/> so that non-inheriting
+        /// traverse-only grants exist solely for non-privileged accounts referenced by at least
+        /// one currently active child staging directory. Call after removing a staging directory
+        /// and on Monitor startup to prevent retired Runner accounts from accumulating in the
+        /// Windows ACL.
+        /// </summary>
+        public static void ReconcileSharedRootTraverseAccess(string path)
+        {
+            lock (SharedRootAclLock)
+            {
+                if (!Directory.Exists(path))
+                {
+                    return;
+                }
+
+                var privileged = PrivilegedIdentities().ToHashSet();
+                var activeIdentities = new HashSet<IdentityReference>();
+
+                foreach (var childPath in Directory.EnumerateDirectories(path))
+                {
+                    try
+                    {
+                        var childInfo = new DirectoryInfo(childPath);
+                        if (!childInfo.Exists || (childInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            continue;
+                        }
+
+                        var childRules = childInfo
+                            .GetAccessControl()
+                            .GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+                            .Cast<FileSystemAccessRule>();
+
+                        foreach (var rule in childRules)
+                        {
+                            if (rule.AccessControlType == AccessControlType.Allow
+                                && !privileged.Contains(rule.IdentityReference))
+                            {
+                                activeIdentities.Add(rule.IdentityReference);
+                            }
+                        }
+                    }
+                    catch (Exception ex) when (ex is DirectoryNotFoundException or UnauthorizedAccessException or IOException)
+                    {
+                        // Child disappeared concurrently or cannot be inspected; skip.
+                    }
+                }
+
+                var security = BuildSecurity([]);
+                foreach (var identity in activeIdentities)
+                {
+                    security.AddAccessRule(new FileSystemAccessRule(
+                        identity,
+                        TraverseOnlyRights,
+                        InheritanceFlags.None,
+                        PropagationFlags.None,
+                        AccessControlType.Allow));
+                }
+
+                new DirectoryInfo(path).SetAccessControl(security);
+            }
+        }
+
         public static DirectorySecurity BuildSecurity(IEnumerable<IdentityReference> additionalModifyIdentities)
         {
             var security = new DirectorySecurity();

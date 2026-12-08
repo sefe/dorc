@@ -219,11 +219,21 @@ namespace Dorc.Monitor
                 if (!resultLogAlreadyPersisted && componentResultLogBuilder.Length > 0)
                 {
                     var appendedLog = componentResultLogBuilder.ToString();
-                    if (!requestsPersistentSource.AppendResultLog(deploymentResult, appendedLog))
+                    try
                     {
-                        deploymentResult.Log = string.IsNullOrEmpty(deploymentResult.Log)
-                            ? appendedLog
-                            : deploymentResult.Log + Environment.NewLine + appendedLog;
+                        if (!requestsPersistentSource.AppendResultLog(deploymentResult, appendedLog))
+                        {
+                            deploymentResult.Log = string.IsNullOrEmpty(deploymentResult.Log)
+                                ? appendedLog
+                                : deploymentResult.Log + Environment.NewLine + appendedLog;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "Failed to persist diagnostic log for deployment result {DeploymentResultId}; continuing with status finalization.",
+                            deploymentResult.Id);
                     }
                 }
                 requestsPersistentSource.UpdateResultStatus(

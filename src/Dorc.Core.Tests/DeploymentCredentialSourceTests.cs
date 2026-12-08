@@ -1373,7 +1373,7 @@ namespace Dorc.Core.Tests
             _configValues.GetConfigValue("DORC_NonProdDeployUsername").Returns("svc-shared");
             _configValues.GetConfigValue("DORC_NonProdDeployPassword").Returns("shared-secret");
             _configValues.GetConfigValue("DORC_Deploy_trading-tier_Username").Returns("svc-trading");
-            _configValues.GetConfigValue("DORC_Deploy_trading-tier_Password").Returns("trading-secret");
+            _configValues.GetSecureConfigValue("DORC_Deploy_trading-tier_Password").Returns("trading-secret");
 
             _source = new ConfigValueDeploymentCredentialSource(
                 _configValues,
@@ -1418,9 +1418,9 @@ namespace Dorc.Core.Tests
         public void WhitespaceOnlyNamedIdentityUsernameOrPasswordRefusesFailClosed()
         {
             _configValues.GetConfigValue("DORC_Deploy_blank-pass_Username").Returns("svc-blank");
-            _configValues.GetConfigValue("DORC_Deploy_blank-pass_Password").Returns("   ");
+            _configValues.GetSecureConfigValue("DORC_Deploy_blank-pass_Password").Returns("   ");
             _configValues.GetConfigValue("DORC_Deploy_blank-user_Username").Returns("   ");
-            _configValues.GetConfigValue("DORC_Deploy_blank-user_Password").Returns("secret");
+            _configValues.GetSecureConfigValue("DORC_Deploy_blank-user_Password").Returns("secret");
 
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, "blank-pass"));
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, "blank-user"));
@@ -1441,8 +1441,41 @@ namespace Dorc.Core.Tests
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, invalidReference));
 
             _configValues.DidNotReceive().GetConfigValue($"DORC_Deploy_{invalidReference}_Username");
-            _configValues.DidNotReceive().GetConfigValue($"DORC_Deploy_{invalidReference}_Password");
+            _configValues.DidNotReceive().GetSecureConfigValue($"DORC_Deploy_{invalidReference}_Password");
             Assert.AreEqual((0, 0), _source.ResolutionCounts);
+        }
+
+        [TestMethod]
+        public void PlaintextNamedIdentityPasswordRowIsRefusedUntilStoredSecurely()
+        {
+            const string plainSecret = "UnencryptedPassword!42";
+            var stored = new List<Dorc.PersistentData.Model.ConfigValue>
+            {
+                new() { Id = 1, Key = "DORC_Deploy_legacy_Username", Value = "svc-legacy", Secure = false, IsForProd = false },
+                new() { Id = 2, Key = "DORC_Deploy_legacy_Password", Value = plainSecret, Secure = false, IsForProd = false }
+            };
+
+            var queryable = stored.AsQueryable();
+            var dbSet = Substitute.For<Microsoft.EntityFrameworkCore.DbSet<Dorc.PersistentData.Model.ConfigValue>, IQueryable<Dorc.PersistentData.Model.ConfigValue>>();
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).Provider.Returns(queryable.Provider);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).Expression.Returns(queryable.Expression);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).ElementType.Returns(queryable.ElementType);
+            ((IQueryable<Dorc.PersistentData.Model.ConfigValue>)dbSet).GetEnumerator().Returns(_ => queryable.GetEnumerator());
+
+            var context = Substitute.For<Dorc.PersistentData.Contexts.IDeploymentContext>();
+            context.ConfigValues.Returns(dbSet);
+            var contextFactory = Substitute.For<Dorc.PersistentData.Contexts.IDeploymentContextFactory>();
+            contextFactory.GetContext().Returns(context);
+
+            var encryptor = Substitute.For<Dorc.PersistentData.IPropertyEncryptor>();
+            var persistentSource = new Dorc.PersistentData.Sources.ConfigValuesPersistentSource(contextFactory, encryptor);
+            var source = new ConfigValueDeploymentCredentialSource(
+                persistentSource,
+                Substitute.For<ILogger<ConfigValueDeploymentCredentialSource>>());
+
+            Assert.IsNull(source.Resolve(DeploymentTier.NonProduction, "legacy"));
+            Assert.AreEqual((0, 0), source.ResolutionCounts);
+            encryptor.DidNotReceiveWithAnyArgs().DecryptValue(default!);
         }
 
         [TestMethod]

@@ -117,6 +117,17 @@ namespace Dorc.Api.Controllers
         [HttpPatch]
         public IActionResult Patch(int requestId, int deploymentResultId, [FromBody] string log)
         {
+            if (!_rolePrivilegesChecker.IsAdmin(User))
+            {
+                return Forbid();
+            }
+
+            var deploymentResult = _requestsPersistentSource.GetDeploymentResults(deploymentResultId);
+            if (deploymentResult == null || deploymentResult.RequestId != requestId)
+            {
+                return NotFound($"Deployment result with ID {deploymentResultId} not found for request {requestId}.");
+            }
+
             _log.LogDebug($"Calling Append to log method {log}");
             _requestsStatusPersistentSource.AppendLogToJob(deploymentResultId, log);
             _log.LogDebug($"Calling Append to log method {log}...Done");

@@ -99,6 +99,63 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void AppendResultLogFailure_StillFinalizesResultStatusAndPublishesEvent()
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(),
+                Arg.Any<DeploymentResultStatus>(), Arg.Any<DeploymentResultStatus>()).Returns(true);
+            requests.GetSubmittedScript(7, 1).Returns(new ScriptApiModel { Path = "deploy.ps1" });
+            requests.When(r => r.AppendResultLog(Arg.Any<DeploymentResultApiModel>(), Arg.Any<string>()))
+                .Do(_ => throw new InvalidOperationException("SQL transient error"));
+
+            var components = Substitute.For<IComponentsPersistentSource>();
+            var events = Substitute.For<IDeploymentEventsPublisher>();
+            events.PublishResultStatusChangedAsync(Arg.Any<DeploymentResultEventData>())
+                .Returns(Task.CompletedTask);
+
+            var scripts = Substitute.For<IScriptDispatcher>();
+            scripts.Dispatch(
+                    Arg.Any<string>(),
+                    Arg.Any<ScriptApiModel>(),
+                    Arg.Any<IDictionary<string, VariableValue>>(),
+                    Arg.Any<int>(),
+                    Arg.Any<int>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<string>(),
+                    Arg.Any<string?>(),
+                    Arg.Any<RequestExecutionIdentityAdoption>(),
+                    Arg.Any<System.Text.StringBuilder>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    call.Arg<System.Text.StringBuilder>().AppendLine("Deployment refused.");
+                    return false;
+                });
+
+            var processor = new ComponentProcessor(scripts, Substitute.For<ITerraformDispatcher>(), requests,
+                components, events,
+                Substitute.For<IConfigValuesPersistentSource>(), Substitute.For<ILogger<ComponentProcessor>>());
+            var result = new DeploymentResultApiModel { Id = 42, RequestId = 7, Status = "Pending" };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 1, ComponentName = "ps-comp", ComponentType = ComponentType.PowerShell
+            };
+
+            var succeeded = processor.DeployComponent(
+                component, result, 7, true, 1, true, "PAYMENTS-PROD", "payments-prod",
+                new RequestExecutionIdentityAdoption(), "C:\\Scripts",
+                new Dictionary<string, VariableValue>(), CancellationToken.None);
+
+            Assert.IsFalse(succeeded);
+            requests.Received(1).UpdateResultStatus(
+                result,
+                Arg.Is<DeploymentResultStatus>(s => s.ToString() == DeploymentResultStatus.Failed.ToString()));
+            components.Received(1).SaveEnvComponentStatus(1, component, DeploymentResultStatus.Failed.ToString(), 7);
+            events.Received(1).PublishResultStatusChangedAsync(
+                Arg.Is<DeploymentResultEventData>(e => e.Status == DeploymentResultStatus.Failed.ToString()));
+        }
+
+        [TestMethod]
         public void NonProdOnlyScriptInProduction_PersistsWarningLogOnceWithoutDuplicateAppend()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
