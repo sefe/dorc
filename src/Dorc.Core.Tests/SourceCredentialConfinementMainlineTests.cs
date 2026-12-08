@@ -774,6 +774,39 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
+        public void AzureArtifactProviderRejectsUnlistedVisualStudioTenantHostsWhilePermittingArtifactsSubdomain()
+        {
+            var devAzureAllowList = new List<string> { "dev.azure.com" };
+            var tenantAllowList = new List<string> { "sefe.visualstudio.com" };
+
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://dev.azure.com/org/proj/_apis/build/builds/1/artifacts",
+                devAzureAllowList);
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://artprodeus21.artifacts.visualstudio.com/A123/drop.zip",
+                devAzureAllowList);
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://sefe.visualstudio.com/proj/_apis/build/builds/1/artifacts",
+                tenantAllowList);
+            AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                "https://artprodeus21.artifacts.visualstudio.com/A123/drop.zip",
+                tenantAllowList);
+
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                    "https://attacker.visualstudio.com/proj/_apis/build/builds/1/artifacts",
+                    devAzureAllowList));
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                    "https://attacker.visualstudio.com/proj/_apis/build/builds/1/artifacts",
+                    tenantAllowList));
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                AzureArtifactCodeSourceProvider.ValidateArtifactDownloadUrl(
+                    "https://dev.azure.com/attacker/proj/_apis/build/builds/1/artifacts",
+                    tenantAllowList));
+        }
+
+        [TestMethod]
         [DataRow(@"\\?\C:\Terraform\module", @"C:\Terraform\module")]
         [DataRow(@"\\?\d:\Shares\Sub\file.ps1", @"d:\Shares\Sub\file.ps1")]
         [DataRow(@"//?/C:/Terraform/module", @"C:\Terraform\module")]
@@ -1145,15 +1178,15 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void PathConfinement_HasExistingReparsePoint_DetectsDirectorySymlinkOrJunction()
         {
-            var tempRoot = Path.Combine(Path.GetTempPath(), $"dorc-reparse-{Guid.NewGuid():N}");
-            var targetDir = Path.Combine(tempRoot, "target");
-            var linkDir = Path.Combine(tempRoot, "alias");
+            var tempRoot = Path.Join(Path.GetTempPath(), $"dorc-reparse-{Guid.NewGuid():N}");
+            var targetDir = Path.Join(tempRoot, "target");
+            var linkDir = Path.Join(tempRoot, "alias");
             Directory.CreateDirectory(targetDir);
             try
             {
                 Assert.IsFalse(PathConfinement.HasExistingReparsePoint(targetDir));
                 Assert.IsTrue(PathConfinement.HasExistingReparsePoint(null));
-                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Combine(targetDir, "..", "escape")));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Join(targetDir, "..", "escape")));
 
                 try
                 {
@@ -1170,7 +1203,7 @@ namespace Dorc.Core.Tests
                 }
 
                 Assert.IsTrue(PathConfinement.HasExistingReparsePoint(linkDir));
-                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Combine(linkDir, "child")));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Join(linkDir, "child")));
             }
             finally
             {
