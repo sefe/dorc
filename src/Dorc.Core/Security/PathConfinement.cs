@@ -33,7 +33,9 @@ namespace Dorc.Core.Security
                 return null;
             }
 
-            if (!Uri.TryCreate(pathOrUri.Trim(), UriKind.Absolute, out var uri) || !uri.IsFile)
+            var normalisedInput = CollapseConsecutiveSeparators(pathOrUri.Trim());
+
+            if (!Uri.TryCreate(normalisedInput, UriKind.Absolute, out var uri) || !uri.IsFile)
             {
                 // Relative, or not a file location at all. Not anchored anywhere, so not
                 // confinable.
@@ -52,12 +54,81 @@ namespace Dorc.Core.Security
             // ever shown to be confined.
             var path = uri.LocalPath.Replace('/', '\\').TrimEnd('\\');
 
+            // On Linux, Uri.LocalPath for file:///C:/... retains a leading separator (\C:\...).
+            if (!uri.IsUnc && path.Length >= 3 && path[0] == '\\' && char.IsLetter(path[1]) && path[2] == ':')
+            {
+                path = path.Substring(1);
+            }
+
             if (path.Split('\\').Any(segment => segment == "." || segment == ".."))
             {
                 return null;
             }
 
             return path;
+        }
+
+        /// <summary>
+        /// Collapses repeated slash/backslash runs in the path portion before <see cref="Uri"/>
+        /// resolves dot segments. RFC 3986 treats an empty segment between repeated separators
+        /// (e.g. <c>\\host\share\allowed\\..\outside</c>) as a distinct segment popped by
+        /// <c>..</c>, whereas Windows <see cref="Path.GetFullPath(string)"/> collapses repeated
+        /// separators first and resolves <c>..</c> out of <c>allowed</c>.
+        /// </summary>
+        private static string CollapseConsecutiveSeparators(string input)
+        {
+            string prefix;
+            string remainder;
+            char separator;
+
+            if (input.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
+            {
+                prefix = "file:///";
+                remainder = input.Substring(8);
+                separator = '/';
+            }
+            else if (input.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                prefix = "file://";
+                remainder = input.Substring(7);
+                separator = '/';
+            }
+            else if (input.StartsWith(@"\\", StringComparison.Ordinal) || input.StartsWith("//", StringComparison.Ordinal))
+            {
+                prefix = @"\\";
+                remainder = input.Substring(2);
+                separator = '\\';
+            }
+            else
+            {
+                prefix = string.Empty;
+                remainder = input;
+                separator = '\\';
+            }
+
+            var sb = new System.Text.StringBuilder(input.Length);
+            sb.Append(prefix);
+            var previousWasSeparator = false;
+
+            foreach (var ch in remainder)
+            {
+                var isSeparator = ch == '\\' || ch == '/';
+                if (isSeparator)
+                {
+                    if (!previousWasSeparator)
+                    {
+                        sb.Append(separator);
+                        previousWasSeparator = true;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                    previousWasSeparator = false;
+                }
+            }
+
+            return sb.ToString();
         }
 
         /// <summary>

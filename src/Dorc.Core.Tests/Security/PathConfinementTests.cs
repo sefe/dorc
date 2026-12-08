@@ -52,6 +52,24 @@ namespace Dorc.Core.Tests.Security
         }
 
         [TestMethod]
+        [DataRow(@"\\host\share\allowed\\..\outside", @"\\host\share\allowed")]
+        [DataRow(@"\\host\share\allowed///..\outside", @"\\host\share\allowed")]
+        [DataRow(@"file://host/share/allowed//../outside", @"\\host\share\allowed")]
+        [DataRow(@"C:\allowed\\..\outside", @"C:\allowed")]
+        [DataRow(@"file:///C:/allowed//../outside", @"C:\allowed")]
+        public void RejectsDoubleSeparatorTraversalOutOfTheRoot(string candidate, string root)
+        {
+            Assert.IsFalse(PathConfinement.IsWithin(candidate, root));
+        }
+
+        [TestMethod]
+        public void ReducesFileUriDrivePathsToCanonicalDrivePath()
+        {
+            Assert.AreEqual(@"C:\Builds\app\drop", PathConfinement.Canonicalise("file:///C:/Builds/app/drop"));
+            Assert.IsTrue(PathConfinement.IsWithin("file:///C:/Builds/app/drop", @"C:\Builds"));
+        }
+
+        [TestMethod]
         public void ResolvesTraversalThatStaysWithinTheRoot()
         {
             Assert.IsTrue(PathConfinement.IsWithin(Root + @"\00 Generic\..\01 Other\x.ps1", Root));
