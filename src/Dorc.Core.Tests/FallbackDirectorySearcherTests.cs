@@ -66,13 +66,40 @@ namespace Dorc.Core.Tests
         public void PrimaryThrows_FallbackAnswers()
         {
             var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
-            var fallback = new StubSearcher { UserData = new UserElementApiModel { Username = "bob" } };
+            var fallback = new StubSearcher { SearchResult = new List<UserElementApiModel> { new() { Username = "bob" } } };
 
-            var user = Build(primary, fallback).GetUserData("bob");
+            var users = Build(primary, fallback).Search("bob");
 
-            Assert.AreEqual("bob", user.Username);
+            Assert.AreEqual(1, users.Count);
+            Assert.AreEqual("bob", users[0].Username);
             Assert.AreEqual(1, primary.Calls);
             Assert.AreEqual(1, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void GetUserData_PrimaryThrows_FailsClosedWithoutFallback()
+        {
+            var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
+            var fallback = new StubSearcher { UserData = new UserElementApiModel { Username = "alice.admin" } };
+
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetUserData("alice"));
+            Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void PrimaryThrowsArgumentException_IsADefinitiveAnswer_NoFallback()
+        {
+            // The searcher contract throws ArgumentException for "not found" and for
+            // guard-rejected input. Neither is an availability failure: falling back would
+            // let who-exists vary with Graph health and replay guard-rejected input
+            // against the LDAP path.
+            var primary = new StubSearcher { Throws = new ArgumentException("no such user") };
+            var fallback = new StubSearcher { UserData = new UserElementApiModel { Username = "ghost" } };
+
+            Assert.ThrowsExactly<ArgumentException>(
+                () => Build(primary, fallback).GetUserData("ghost"));
+            Assert.AreEqual(0, fallback.Calls);
         }
 
         [TestMethod]
@@ -98,14 +125,67 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void SidsForUser_PrimaryThrows_FallbackUsed()
+        public void SidsForUser_PrimaryThrows_FailsClosedWithoutFallback()
         {
+            // Membership expansion must fail closed during a Graph outage: on-prem AD omits
+            // Entra cloud-group identifiers, so falling back would drop cloud-group denies
+            // while legacy SID allows still matched.
             var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
             var fallback = new StubSearcher { Sids = new List<string> { "S-1-5-21-1-2-3-1104" } };
 
-            var sids = Build(primary, fallback).GetSidsForUser("alice");
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetSidsForUser("alice"));
+            Assert.AreEqual(0, fallback.Calls);
+        }
 
-            CollectionAssert.AreEqual(new List<string> { "S-1-5-21-1-2-3-1104" }, sids);
+        [TestMethod]
+        public void PrimaryThrowsUnauthorizedAccessException_NoFallback()
+        {
+            var primary = new StubSearcher { Throws = new UnauthorizedAccessException("forbidden") };
+            var fallback = new StubSearcher { UserData = new UserElementApiModel { Username = "bob" } };
+
+            Assert.ThrowsExactly<UnauthorizedAccessException>(
+                () => Build(primary, fallback).GetUserData("bob"));
+            Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        [DataRow(401)]
+        [DataRow(403)]
+        public void PrimaryThrowsGraphPermissionApiException_RawOrWrapped_NoFallback(int statusCode)
+        {
+            var apiEx = new Microsoft.Kiota.Abstractions.ApiException("denied") { ResponseStatusCode = statusCode };
+            var wrapped = new System.Configuration.Provider.ProviderException("Insufficient permissions", apiEx);
+
+            var primaryRaw = new StubSearcher { Throws = apiEx };
+            var fallbackRaw = new StubSearcher { UserData = new UserElementApiModel { Username = "bob" } };
+            Assert.ThrowsExactly<Microsoft.Kiota.Abstractions.ApiException>(
+                () => Build(primaryRaw, fallbackRaw).GetUserData("bob"));
+            Assert.AreEqual(0, fallbackRaw.Calls);
+
+            var primaryWrapped = new StubSearcher { Throws = wrapped };
+            var fallbackWrapped = new StubSearcher { GroupSid = "S-1-5-21-1-2-3-513" };
+            Assert.ThrowsExactly<System.Configuration.Provider.ProviderException>(
+                () => Build(primaryWrapped, fallbackWrapped).GetGroupSidIfUserIsMemberRecursive("alice", "admins", "DOMAIN"));
+            Assert.AreEqual(0, fallbackWrapped.Calls);
+        }
+
+        [TestMethod]
+        public void EntraGuidInput_PrimaryThrows_SkipsAdFallback()
+        {
+            var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
+            var fallback = new StubSearcher
+            {
+                UserData = new UserElementApiModel { Username = "should-not-run" },
+                Sids = new List<string> { "S-1-5-21-1-2-3-1104" }
+            };
+            var entraOid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetUserDataById(entraOid));
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetSidsForUser(entraOid));
+            Assert.AreEqual(0, fallback.Calls);
         }
     }
 }

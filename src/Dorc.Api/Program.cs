@@ -352,20 +352,28 @@ if (workerEnabled)
             "WindowsWorker:Enabled=true but WindowsWorker:SharedKey is missing or blank.");
     }
 
+    var url = builder.Configuration["WindowsWorker:Url"];
+    if (string.IsNullOrWhiteSpace(url))
+    {
+        throw new InvalidOperationException("WindowsWorker:Enabled=true but WindowsWorker:Url is missing");
+    }
+
+    if (!Uri.TryCreate(url, UriKind.Absolute, out var workerUri)
+        || (workerUri.Scheme != Uri.UriSchemeHttp && workerUri.Scheme != Uri.UriSchemeHttps)
+        || !workerUri.IsLoopback
+        || workerUri.HostNameType == UriHostNameType.IPv6)
+    {
+        throw new InvalidOperationException(
+            $"WindowsWorker:Url must be an IPv4 loopback http(s) address (got '{url}').");
+    }
+
+    var workerBaseAddress = new Uri(workerUri.GetLeftPart(UriPartial.Authority) + "/");
+
     builder.Services.AddTransient<WorkerKeyDelegatingHandler>();
     builder.Services
         .AddHttpClient<IWindowsWorkerClient, HttpWindowsWorkerClient>(client =>
         {
-            var url = builder.Configuration["WindowsWorker:Url"]
-                ?? throw new InvalidOperationException("WindowsWorker:Enabled=true but WindowsWorker:Url is missing");
-            var uri = new Uri(url);
-            if (!uri.IsLoopback)
-            {
-                throw new InvalidOperationException(
-                    $"WindowsWorker:Url must be a loopback address (got '{uri.Host}').");
-            }
-
-            client.BaseAddress = new Uri(uri.GetLeftPart(UriPartial.Authority) + "/");
+            client.BaseAddress = workerBaseAddress;
             client.Timeout = TimeSpan.FromSeconds(30);
         })
         .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler

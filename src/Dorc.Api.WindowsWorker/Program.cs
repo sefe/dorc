@@ -5,7 +5,10 @@ using Dorc.Api.WindowsWorker.Services;
 var builder = WebApplication.CreateBuilder(args);
 
 var port = builder.Configuration.GetValue<int?>("WindowsWorker:Port") ?? 5005;
-builder.WebHost.ConfigureKestrel(opts =>
+// Clear ASPNETCORE_URLS and use UseKestrel (rather than ConfigureKestrel) so Kestrel:Endpoints
+// configuration cannot merge an off-host listener alongside our loopback-only bind.
+builder.WebHost.UseUrls();
+builder.WebHost.UseKestrel(opts =>
 {
     // Loopback-only bind — the security boundary in HLPS D-3's threat model.
     opts.Listen(System.Net.IPAddress.Loopback, port);
