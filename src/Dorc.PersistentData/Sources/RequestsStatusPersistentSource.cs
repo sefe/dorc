@@ -37,70 +37,7 @@ namespace Dorc.PersistentData.Sources
             {
                 var reqStatusesQueryable = GetDeploymentRequestApiModels(context, username, userSids);
 
-                if (operators.Filters != null && operators.Filters.Any())
-                {
-                    var detailFilters = operators.Filters
-                        .Where(f => f != null && (f.Path == "Project" || f.Path == "EnvironmentName" || f.Path == "BuildNumber"))
-                        .ToList();
-
-                    var hasDistinctDetailValues = detailFilters
-                        .Select(f => f.FilterValue)
-                        .Where(v => !string.IsNullOrEmpty(v))
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .Count() > 1;
-
-                    var filterLambdas =
-                        new List<Expression<Func<DeploymentRequestApiModel, bool>>>();
-                    foreach (var pagedDataFilter in operators.Filters)
-                    {
-                        if (pagedDataFilter == null)
-                            continue;
-
-                        // For env specific monitor: equality predicate on Environment, SARGable
-                        // against IX_DeploymentRequest_Environment. The sole consumer
-                        // (env-monitor.ts) always pushes a fully-qualified environment name,
-                        // so equality is row-set-equivalent to the previous substring match for
-                        // production input while removing the LIKE '%...%' table-scan cost.
-                        if (pagedDataFilter.Path == "EnvironmentNameExact")
-                        {
-                            var environmentName = pagedDataFilter.FilterValue;
-                            if (!string.IsNullOrEmpty(environmentName))
-                                reqStatusesQueryable = reqStatusesQueryable.Where(req => req.EnvironmentName == environmentName);
-                            continue;
-                        }
-
-                        if (pagedDataFilter.Path == "Project" || pagedDataFilter.Path == "EnvironmentName" ||
-                            pagedDataFilter.Path == "BuildNumber")
-                        {
-                            if (string.IsNullOrEmpty(pagedDataFilter.FilterValue))
-                                continue;
-
-                            // Changed: All three fields now use Contains (substring match)
-                            // to match the behavior of Build#, Components, and Username filters
-                            var predicate = reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path, pagedDataFilter.FilterValue);
-                            if (predicate != null)
-                            {
-                                if (hasDistinctDetailValues)
-                                    reqStatusesQueryable = reqStatusesQueryable.Where(predicate);
-                                else
-                                    filterLambdas.Add(predicate);
-                            }
-                            continue;
-                        }
-                        if (!string.IsNullOrEmpty(pagedDataFilter.Path) && !string.IsNullOrEmpty(pagedDataFilter.FilterValue))
-                        {
-                            var containsExpression = reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path,
-                                pagedDataFilter.FilterValue);
-
-                            if (containsExpression != null)
-                                reqStatusesQueryable =
-                                    reqStatusesQueryable.Where(containsExpression);
-                        }
-                    }
-
-                    if (filterLambdas.Count > 0)
-                        reqStatusesQueryable = WhereAny(reqStatusesQueryable, filterLambdas.ToArray());
-                }
+                reqStatusesQueryable = ApplyFilters(reqStatusesQueryable, operators.Filters);
 
                 if (operators.SortOrders != null && operators.SortOrders.Any())
                 {
@@ -241,6 +178,84 @@ namespace Dorc.PersistentData.Sources
                 }
 
             return orderedQuery;
+        }
+
+        internal static IQueryable<DeploymentRequestApiModel> ApplyFilters(
+            IQueryable<DeploymentRequestApiModel> reqStatusesQueryable,
+            IList<PagedDataFilter>? filters)
+        {
+            if (filters == null || !filters.Any())
+            {
+                return reqStatusesQueryable;
+            }
+
+            var detailFilters = filters
+                .Where(f => f != null && (f.Path == "Project" || f.Path == "EnvironmentName" || f.Path == "BuildNumber"))
+                .ToList();
+
+            var hasDistinctDetailValues = detailFilters
+                .Select(f => f.FilterValue)
+                .Where(v => !string.IsNullOrEmpty(v))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count() > 1;
+
+            var filterLambdas =
+                new List<Expression<Func<DeploymentRequestApiModel, bool>>>();
+            foreach (var pagedDataFilter in filters)
+            {
+                if (pagedDataFilter == null)
+                    continue;
+
+                // For env specific monitor: equality predicate on Environment, SARGable
+                // against IX_DeploymentRequest_Environment. The sole consumer
+                // (env-monitor.ts) always pushes a fully-qualified environment name,
+                // so equality is row-set-equivalent to the previous substring match for
+                // production input while removing the LIKE '%...%' table-scan cost.
+                if (pagedDataFilter.Path == "EnvironmentNameExact")
+                {
+                    var environmentName = pagedDataFilter.FilterValue;
+                    if (!string.IsNullOrEmpty(environmentName))
+                        reqStatusesQueryable = reqStatusesQueryable.Where(req => req.EnvironmentName == environmentName);
+                    continue;
+                }
+
+                if (pagedDataFilter.Path == "Project" || pagedDataFilter.Path == "EnvironmentName" ||
+                    pagedDataFilter.Path == "BuildNumber")
+                {
+                    if (string.IsNullOrEmpty(pagedDataFilter.FilterValue))
+                        continue;
+
+                    // All three detail fields use Contains (substring match) to match
+                    // Build#, Components, and Username filter behaviour (issue #743).
+                    // Note: substring Contains is non-SARGable on IX_DeploymentRequest_Project /
+                    // IX_DeploymentRequest_Environment; EnvironmentNameExact above preserves the
+                    // SARGable index seek for the environment-specific monitor.
+                    var predicate = reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path, pagedDataFilter.FilterValue);
+                    if (predicate != null)
+                    {
+                        if (hasDistinctDetailValues)
+                            reqStatusesQueryable = reqStatusesQueryable.Where(predicate);
+                        else
+                            filterLambdas.Add(predicate);
+                    }
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(pagedDataFilter.Path) && !string.IsNullOrEmpty(pagedDataFilter.FilterValue))
+                {
+                    var containsExpression = reqStatusesQueryable.ContainsExpression(
+                        pagedDataFilter.Path,
+                        pagedDataFilter.FilterValue);
+
+                    if (containsExpression != null)
+                        reqStatusesQueryable = reqStatusesQueryable.Where(containsExpression);
+                }
+            }
+
+            if (filterLambdas.Count > 0)
+                reqStatusesQueryable = WhereAny(reqStatusesQueryable, filterLambdas.ToArray());
+
+            return reqStatusesQueryable;
         }
 
         private static Expression<Func<DeploymentRequestApiModel, R>> GetExpressionForOrdering<R>(MemberExpression prop, ParameterExpression param)
