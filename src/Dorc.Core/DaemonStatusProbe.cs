@@ -291,8 +291,25 @@ namespace Dorc.Core
         /// </summary>
         public DaemonStatus? ChangeDaemonState(DaemonStatus daemonStatus, ClaimsPrincipal principal)
         {
+            if (daemonStatus == null || string.IsNullOrWhiteSpace(daemonStatus.EnvName))
+            {
+                throw new ArgumentException("Environment name is required.", nameof(daemonStatus));
+            }
+
             var environment =
                 _environmentsPersistentSource.GetEnvironment(daemonStatus.EnvName, principal);
+            if (environment == null)
+            {
+                throw new InvalidOperationException($"Environment '{daemonStatus.EnvName}' does not exist.");
+            }
+
+            var envServers = _serversPersistentSource.GetServersForEnvId(environment.EnvironmentId)?.ToList();
+            if (envServers == null ||
+                !envServers.Any(s => string.Equals(s.Name, daemonStatus.ServerName, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new UnauthorizedAccessException(
+                    $"Server '{daemonStatus.ServerName}' does not belong to environment '{environment.EnvironmentName}'.");
+            }
 
             GetUsernameAndPassword(environment, out var user, out var pwd);
 
