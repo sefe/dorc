@@ -116,9 +116,9 @@ namespace Dorc.Monitor.Security
             ScriptGroupReaderIdentity readerIdentity,
             ILogger logger)
         {
-            RestrictedDirectory.Ensure(planStorageRoot);
-
             var deploymentAccount = ResolveDeploymentAccount(readerIdentity, logger);
+
+            RestrictedDirectory.EnsureSharedRootWithTraverse(planStorageRoot, deploymentAccount);
 
             RestrictedDirectory.Ensure(
                 resultDir,

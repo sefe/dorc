@@ -199,8 +199,14 @@ namespace Dorc.Monitor.Tests
                 Substitute.For<ILogger>());
 
             var planStorageRoot = Path.Join(_scratch, "terraform-plans");
-            Assert.IsEmpty(RulesFor(planStorageRoot, firstSid));
-            Assert.IsEmpty(RulesFor(planStorageRoot, secondSid));
+            foreach (var sid in new[] { firstSid, secondSid })
+            {
+                var rootRule = RulesFor(planStorageRoot, sid).Single();
+                Assert.AreEqual(System.Security.AccessControl.AccessControlType.Allow, rootRule.AccessControlType);
+                Assert.AreEqual(InheritanceFlags.None, rootRule.InheritanceFlags);
+                Assert.AreEqual(FileSystemRights.Traverse, rootRule.FileSystemRights & FileSystemRights.Traverse);
+                Assert.AreEqual((FileSystemRights)0, rootRule.FileSystemRights & (FileSystemRights.ListDirectory | FileSystemRights.ReadData | FileSystemRights.Write));
+            }
 
             Assert.IsNotEmpty(RulesFor(firstDirectory, firstSid));
             Assert.IsEmpty(RulesFor(firstDirectory, secondSid));
@@ -228,6 +234,27 @@ namespace Dorc.Monitor.Tests
 
             Assert.IsTrue(IsProtected(planDirectory));
             Assert.IsEmpty(RulesFor(planDirectory, Everyone));
+        }
+
+        [TestMethod]
+        public void SharedRootGrantsNonInheritingTraverseOnlyAndPreservesConcurrentRunnerAccounts()
+        {
+            var sharedRoot = Path.Join(_scratch, "shared-plans");
+            var accountA = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var accountB = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
+
+            RestrictedDirectory.EnsureSharedRootWithTraverse(sharedRoot, accountA);
+            RestrictedDirectory.EnsureSharedRootWithTraverse(sharedRoot, accountB);
+
+            Assert.IsTrue(IsProtected(sharedRoot));
+            foreach (var account in new[] { accountA, accountB })
+            {
+                var rule = RulesFor(sharedRoot, account).Single();
+                Assert.AreEqual(System.Security.AccessControl.AccessControlType.Allow, rule.AccessControlType);
+                Assert.AreEqual(InheritanceFlags.None, rule.InheritanceFlags);
+                Assert.AreEqual(FileSystemRights.Traverse, rule.FileSystemRights & FileSystemRights.Traverse);
+                Assert.AreEqual((FileSystemRights)0, rule.FileSystemRights & (FileSystemRights.ListDirectory | FileSystemRights.ReadData | FileSystemRights.Write));
+            }
         }
 
         /// <summary>

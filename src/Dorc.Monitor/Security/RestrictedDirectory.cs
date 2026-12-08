@@ -44,6 +44,77 @@ namespace Dorc.Monitor.Security
             return existing;
         }
 
+        private static readonly object SharedRootAclLock = new();
+        private const FileSystemRights TraverseOnlyRights = FileSystemRights.Traverse | FileSystemRights.Synchronize;
+
+        /// <summary>
+        /// Ensures a shared parent directory has a protected DACL for privileged accounts plus
+        /// non-inheriting traverse-only access for <paramref name="additionalTraverseIdentity"/>
+        /// (without list/read access), preserving existing non-inheriting traverse-only ACEs so
+        /// concurrent Runner accounts can reach their own isolated child directories even without
+        /// SeChangeNotifyPrivilege.
+        /// </summary>
+        public static DirectoryInfo EnsureSharedRootWithTraverse(
+            string path,
+            IdentityReference? additionalTraverseIdentity)
+        {
+            lock (SharedRootAclLock)
+            {
+                var traverseIdentities = new HashSet<IdentityReference>();
+
+                if (Directory.Exists(path))
+                {
+                    var existingRules = new DirectoryInfo(path)
+                        .GetAccessControl()
+                        .GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
+                        .Cast<FileSystemAccessRule>();
+
+                    foreach (var rule in existingRules)
+                    {
+                        if (rule.AccessControlType == AccessControlType.Allow
+                            && rule.InheritanceFlags == InheritanceFlags.None
+                            && (rule.FileSystemRights & ~TraverseOnlyRights) == 0
+                            && (rule.FileSystemRights & FileSystemRights.Traverse) == FileSystemRights.Traverse)
+                        {
+                            traverseIdentities.Add(rule.IdentityReference);
+                        }
+                    }
+                }
+
+                if (additionalTraverseIdentity is not null)
+                {
+                    traverseIdentities.Add(additionalTraverseIdentity);
+                }
+
+                var security = BuildSecurity([]);
+                var privileged = PrivilegedIdentities().ToHashSet();
+
+                foreach (var identity in traverseIdentities)
+                {
+                    if (privileged.Contains(identity))
+                    {
+                        continue;
+                    }
+
+                    security.AddAccessRule(new FileSystemAccessRule(
+                        identity,
+                        TraverseOnlyRights,
+                        InheritanceFlags.None,
+                        PropagationFlags.None,
+                        AccessControlType.Allow));
+                }
+
+                if (!Directory.Exists(path))
+                {
+                    return security.CreateDirectory(path);
+                }
+
+                var existing = new DirectoryInfo(path);
+                existing.SetAccessControl(security);
+                return existing;
+            }
+        }
+
         public static DirectorySecurity BuildSecurity(IEnumerable<IdentityReference> additionalModifyIdentities)
         {
             var security = new DirectorySecurity();
