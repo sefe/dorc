@@ -28,7 +28,7 @@ namespace Dorc.Monitor
                 return null;
             }
 
-            if (string.IsNullOrWhiteSpace(identityReference))
+            if (string.IsNullOrEmpty(identityReference))
             {
                 Interlocked.Increment(ref _fallback);
             }
@@ -48,7 +48,7 @@ namespace Dorc.Monitor
             var safeEnvironment = LogText.SingleLine(environmentName);
             var safeSource = LogText.SingleLine(credentialSourceDescription);
 
-            if (string.IsNullOrWhiteSpace(executionIdentityReference))
+            if (string.IsNullOrEmpty(executionIdentityReference))
             {
                 return $"Deployment refused: no tier deployment credential could be resolved for environment '{safeEnvironment}' from {safeSource}.";
             }

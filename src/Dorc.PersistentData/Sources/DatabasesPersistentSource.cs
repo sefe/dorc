@@ -36,7 +36,9 @@ namespace Dorc.PersistentData.Sources
             using (var context = _contextFactory.GetContext())
             {
                 return MapToDatabaseApiModel(context.Databases
+                    .Include(x => x.Group)
                     .Include(x => x.TagLinks)
+                    .Include(x => x.Environments)
                     .SingleOrDefault(x => x.Id == id));
             }
         }
@@ -58,7 +60,11 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = _contextFactory.GetContext())
             {
-                return context.Databases.Include(d => d.Group).Include(d => d.TagLinks).Where(d => d.Name != null).ToList()
+                return context.Databases
+                    .Include(d => d.Group)
+                    .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
+                    .Where(d => d.Name != null).ToList()
                     .Select(MapToDatabaseApiModel).ToList();
 
             }
@@ -94,7 +100,8 @@ namespace Dorc.PersistentData.Sources
             string NormalizedHost,
             int? ExplicitPort,
             string? InstanceName,
-            bool IsCustomNamedPipe = false);
+            bool IsCustomNamedPipe = false,
+            bool IsNamedPipe = false);
 
         public IEnumerable<DatabaseApiModel> GetDatabasesForServerName(string serverName)
         {
@@ -108,7 +115,7 @@ namespace Dorc.PersistentData.Sources
                 .Where(d => d.DatabaseType == DatabaseType.SqlServer && d.ServerName != null && d.ServerName != "")
                 .Select(d => new { d.Id, d.ServerName })
                 .AsEnumerable()
-                .Where(d => !CanParseSqlServerEndpoint(d.ServerName) || SqlServerInstancesMatch(d.ServerName, serverName))
+                .Where(d => SqlServerInstancesMatch(d.ServerName, serverName))
                 .Select(d => d.Id)
                 .Distinct()
                 .ToList();
@@ -149,7 +156,7 @@ namespace Dorc.PersistentData.Sources
                         == EF.Functions.Collate(trimmedUsername, DeploymentContext.CaseInsensitiveCollation))
                 .Select(eu => new { eu.Database.Id, eu.Database.ServerName })
                 .AsEnumerable()
-                .Where(d => !CanParseSqlServerEndpoint(d.ServerName) || SqlServerInstancesMatch(d.ServerName, serverName))
+                .Where(d => SqlServerInstancesMatch(d.ServerName, serverName))
                 .Select(d => d.Id)
                 .Distinct()
                 .ToList();
@@ -173,6 +180,22 @@ namespace Dorc.PersistentData.Sources
 
         public static bool CanParseSqlServerEndpoint(string? serverName) =>
             TryParseSqlServerEndpoint(serverName, out _);
+
+        private static void ValidateSqlServerEndpointForWrite(DatabaseApiModel db)
+        {
+            if (db == null)
+            {
+                throw new ArgumentNullException(nameof(db));
+            }
+
+            var effectiveType = db.DatabaseType ?? DatabaseType.SqlServer;
+            if (effectiveType == DatabaseType.SqlServer
+                && !string.IsNullOrWhiteSpace(db.ServerName)
+                && !CanParseSqlServerEndpoint(db.ServerName))
+            {
+                throw new ArgumentException("Database server name is not a valid SQL Server endpoint.", nameof(db));
+            }
+        }
 
         public static bool SqlServerInstancesMatch(string? leftServerName, string? rightServerName)
         {
@@ -253,7 +276,7 @@ namespace Dorc.PersistentData.Sources
                 return false;
             }
 
-            endpoint = new SqlServerEndpoint(normalizedHost, explicitPort, instanceName);
+            endpoint = new SqlServerEndpoint(normalizedHost, explicitPort, instanceName, IsNamedPipe: hasNamedPipePrefix);
             return true;
         }
 
@@ -290,7 +313,7 @@ namespace Dorc.PersistentData.Sources
                 && string.Equals(segments[2].Trim(), "sql", StringComparison.OrdinalIgnoreCase)
                 && string.Equals(segments[3].Trim(), "query", StringComparison.OrdinalIgnoreCase))
             {
-                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: null);
+                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: null, IsNamedPipe: true);
                 return true;
             }
 
@@ -309,7 +332,7 @@ namespace Dorc.PersistentData.Sources
                 string? instanceName = string.Equals(rawInstance, "MSSQLSERVER", StringComparison.OrdinalIgnoreCase)
                     ? null
                     : rawInstance;
-                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: instanceName);
+                endpoint = new SqlServerEndpoint(normalizedHost, ExplicitPort: null, InstanceName: instanceName, IsNamedPipe: true);
                 return true;
             }
 
@@ -317,7 +340,8 @@ namespace Dorc.PersistentData.Sources
                 normalizedHost,
                 ExplicitPort: null,
                 InstanceName: null,
-                IsCustomNamedPipe: true);
+                IsCustomNamedPipe: true,
+                IsNamedPipe: true);
             return true;
         }
 
@@ -335,7 +359,23 @@ namespace Dorc.PersistentData.Sources
                 return true;
             }
 
-            normalizedHost = candidate.TrimEnd('.');
+            var trimmed = candidate.Trim();
+            var unbracketed = trimmed.StartsWith('[') && trimmed.EndsWith(']') && trimmed.Length > 2
+                ? trimmed[1..^1]
+                : trimmed;
+
+            if (IPAddress.TryParse(unbracketed, out var parsedAddress))
+            {
+                var canonicalAddress = parsedAddress.IsIPv4MappedToIPv6
+                    ? parsedAddress.MapToIPv4()
+                    : parsedAddress;
+                normalizedHost = IPAddress.IsLoopback(canonicalAddress)
+                    ? "localhost"
+                    : canonicalAddress.ToString();
+                return true;
+            }
+
+            normalizedHost = trimmed.TrimEnd('.');
             return !string.IsNullOrWhiteSpace(normalizedHost);
         }
 
@@ -421,9 +461,10 @@ namespace Dorc.PersistentData.Sources
                     return true;
                 }
 
-                // A named instance without an explicit port and a non-default explicit TCP port on
-                // the same host may refer to the same SQL Server instance; fail closed.
-                return !string.IsNullOrEmpty(implicitEndpoint.InstanceName);
+                // A named instance without an explicit port, or any named-pipe endpoint (whose
+                // TCP port is unknown), may refer to the same SQL Server instance as a non-default
+                // explicit TCP port on the same host; fail closed.
+                return !string.IsNullOrEmpty(implicitEndpoint.InstanceName) || implicitEndpoint.IsNamedPipe;
             }
 
             if (string.IsNullOrEmpty(left.InstanceName) && string.IsNullOrEmpty(right.InstanceName))
@@ -441,6 +482,8 @@ namespace Dorc.PersistentData.Sources
 
         public DatabaseApiModel? AddDatabase(DatabaseApiModel db)
         {
+            ValidateSqlServerEndpointForWrite(db);
+
             using (var context = _contextFactory.GetContext())
             {
                 var currentDatabase = GetDatabase(db, context);
@@ -487,7 +530,9 @@ namespace Dorc.PersistentData.Sources
                 // disagree with the DatabaseTagMatch-based one on whether 'endur'
                 // finds a database tagged 'Endur'.
                 var matches = context.Databases
+                    .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .Where(d => d.Environments.Any(e => e.Name == envName))
                     .Where(DatabaseTagMatch.HasTag(tag))
                     .ToList();
@@ -524,7 +569,9 @@ namespace Dorc.PersistentData.Sources
             var database =
                 MapToDatabaseApiModel(
                 context.Databases
+                    .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .SingleOrDefault(d => d.Name.Equals(db.Name)
                                                        &&
                                                        d.ServerName.Equals(db.ServerName)));
@@ -598,6 +645,7 @@ namespace Dorc.PersistentData.Sources
                 var result = context.Databases
                     .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .Where(database => database.Environments
                         .Any(env => env.Name == environmentName))
                     .OrderBy(database => database.Name).ToList();
@@ -772,16 +820,23 @@ namespace Dorc.PersistentData.Sources
             using (var context = _contextFactory.GetContext())
             {
                 var environmentDetails = context.Environments.Include(ed => ed.Databases)
-                    .First(environmentDetails =>
+                    .FirstOrDefault(environmentDetails =>
                         EF.Functions.Collate(environmentDetails.Name, DeploymentContext.CaseInsensitiveCollation)
                         == EF.Functions.Collate(envName, DeploymentContext.CaseInsensitiveCollation)
                         && EF.Functions.Collate(environmentDetails.ThinClientServer, DeploymentContext.CaseInsensitiveCollation)
                         == EF.Functions.Collate(envFilter, DeploymentContext.CaseInsensitiveCollation));
 
+                if (environmentDetails == null)
+                {
+                    return null;
+                }
+
                 var dbIds = environmentDetails.Databases.Select(d => d.Id).ToList();
 
                 var database = context.EnvironmentUsers
                     .Include(eu => eu.Database).ThenInclude(d => d.TagLinks)
+                    .Include(eu => eu.Database).ThenInclude(d => d.Group)
+                    .Include(eu => eu.Database).ThenInclude(d => d.Environments)
                     .Include(eu => eu.User)
                     .Where(eu =>
                         dbIds.Contains(eu.Database.Id)
@@ -791,12 +846,14 @@ namespace Dorc.PersistentData.Sources
                     .Select(eu => eu.Database)
                     .FirstOrDefault();
 
-                return MapToDatabaseApiModel(database);
+                return database != null ? MapToDatabaseApiModel(database) : null;
             }
         }
 
         public DatabaseApiModel? UpdateDatabase(int id, DatabaseApiModel database, IPrincipal user)
         {
+            ValidateSqlServerEndpointForWrite(database);
+
             using (var context = _contextFactory.GetContext())
             {
                 // Include the tag rows: SyncTagLinks reconciles against what is
@@ -804,7 +861,9 @@ namespace Dorc.PersistentData.Sources
                 // this it sees an empty set, re-inserts every tag the database
                 // already carries (PK violation) and never issues the deletes.
                 var existingDatabase = context.Databases
+                    .Include(d => d.Group)
                     .Include(d => d.TagLinks)
+                    .Include(d => d.Environments)
                     .FirstOrDefault(d => d.Id == database.Id);
 
                 if (existingDatabase == null)

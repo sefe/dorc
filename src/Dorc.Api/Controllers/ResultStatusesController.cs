@@ -36,7 +36,8 @@ namespace Dorc.Api.Controllers
                 return Ok(new List<DeploymentResultApiModel>());
             }
 
-            var deploymentResultModels = _requestsPersistentSource.GetDeploymentResultsForRequest(requestId).ToList();
+            var rawDeploymentResults = _requestsPersistentSource.GetDeploymentResultsForRequest(requestId);
+            var deploymentResultModels = rawDeploymentResults as List<DeploymentResultApiModel> ?? rawDeploymentResults.ToList();
             var persistedLogsByResultId = deploymentResultModels.ToDictionary(r => r.Id, r => r.Log);
             foreach (var result in deploymentResultModels)
             {

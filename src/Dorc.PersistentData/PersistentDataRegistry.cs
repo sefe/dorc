@@ -21,19 +21,25 @@ namespace Dorc.PersistentData
                 .AddJsonFile("appsettings.json", optional: true)
                 .AddEnvironmentVariables()
                 .Build();
-            var connectionString = configuration.GetConnectionString("DOrcConnectionString");
-            For<IDeploymentContextFactory>().Use(new DeploymentContextFactory(connectionString));
+            For<IDeploymentContextFactory>().Use(ctx =>
+            {
+                var config = ctx.TryGetInstance<IConfiguration>()
+                    ?? ctx.TryGetInstance<IConfigurationRoot>()
+                    ?? configuration;
+                return new DeploymentContextFactory(config.GetConnectionString("DOrcConnectionString"));
+            });
 
-            // Prefer the host's IConfiguration when registered so environment-variable
-            // overrides apply identically in Dorc.Api and Dorc.Monitor, falling back to
-            // the local ConfigurationBuilder when resolved outside a host.
+            // Prefer the host's IConfiguration/IConfigurationRoot when registered so
+            // tests and environment-variable overrides apply identically in Dorc.Api and Dorc.Monitor.
             For<ISourceHostAllowList>().Use(ctx =>
                 new SourceHostAllowList(
                     ctx.TryGetInstance<IConfiguration>()
+                    ?? ctx.TryGetInstance<IConfigurationRoot>()
                     ?? configuration)).Singleton();
             For<IScriptScopeConfigValues>().Use(ctx =>
                 new ScriptScopeConfigValues(
                     ctx.TryGetInstance<IConfiguration>()
+                    ?? ctx.TryGetInstance<IConfigurationRoot>()
                     ?? configuration)).Singleton();
 
             For<IAccessControlPersistentSource>().Use<AccessControlPersistentSource>().Scoped();

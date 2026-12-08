@@ -73,6 +73,31 @@ namespace Dorc.PersistentData.Sources
             return configValue.Value;
         }
 
+        public string? GetSecureConfigValue(string key)
+        {
+            using var context = _contextFactory.GetContext();
+            var matchingValues = context.ConfigValues.Where(x => x.Key == key).Take(2).ToList();
+            if (matchingValues.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    $"Multiple configuration values match key '{key}'.");
+            }
+
+            var configValue = matchingValues.Count == 1 ? matchingValues[0] : null;
+            if (configValue == null || !string.Equals(configValue.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (!configValue.Secure)
+            {
+                throw new InvalidOperationException(
+                    $"Configuration value '{key}' is not marked Secure and cannot be used as a deployment credential secret.");
+            }
+
+            return _propertyEncrypt.DecryptValue(configValue.Value);
+        }
+
         public IEnumerable<ConfigValueApiModel> GetAllConfigValues(bool decryptSecure)
         {
             using var context = _contextFactory.GetContext();
