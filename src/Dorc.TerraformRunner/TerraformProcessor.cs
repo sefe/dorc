@@ -38,6 +38,7 @@ namespace Dorc.TerraformRunner
         // this is the runner-side backstop for that gap. Populated per
         // operation from the ScriptGroup; empty when nothing is flagged.
         private IReadOnlyList<string> _sensitiveValues = Array.Empty<string>();
+        private bool _hasSensitiveInputs;
 
         // ARM_* variables injected into every terraform child process for this
         // operation. Populated from the environment's well-known credential
@@ -84,21 +85,42 @@ namespace Dorc.TerraformRunner
             }
             var names = (scriptGroup.SensitivePropertyNames ?? new List<string>())
                 .Concat(_parameters.Values.Where(p => p.Sensitive).Select(p => p.Name))
-                .Distinct(StringComparer.Ordinal);
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            _hasSensitiveInputs = names.Count > 0;
             var props = scriptGroup.CommonProperties;
 
             // Sensitivity is metadata, not a guess based on the value. Even
             // whitespace can be a credential; only the empty value is skipped.
-            _sensitiveValues = names
-                .Select(name => props is not null && props.TryGetValue(name, out var vv) ? vv?.Value?.ToString()
-                    : _parameters.TryGetValue(name, out var parameter) ? parameter.Default : null)
-                .Where(v => !string.IsNullOrEmpty(v))
-                .Select(v => v!)
-                .ToList();
+            var collected = new List<string>();
+            foreach (var name in names)
+            {
+                _parameters.TryGetValue(name, out var parameter);
+                var rawValue = props is not null && props.TryGetValue(name, out var vv)
+                    ? vv?.Value?.ToString()
+                    : parameter?.Default;
+                if (string.IsNullOrEmpty(rawValue))
+                {
+                    continue;
+                }
+
+                collected.Add(rawValue);
+                if (parameter?.Type == TerraformParameterType.Number &&
+                    ParameterValidator.TryParseNumberExact(rawValue, out var number))
+                {
+                    var canonical = number.ToString(CultureInfo.InvariantCulture);
+                    if (!string.IsNullOrEmpty(canonical) && canonical != rawValue)
+                    {
+                        collected.Add(canonical);
+                    }
+                }
+            }
+            _sensitiveValues = collected;
         }
 
         internal bool ShouldStreamOutput(TerraformCommand command) =>
             command != TerraformCommand.Show &&
+            !(command == TerraformCommand.PlanDetailedExitCode && _hasSensitiveInputs) &&
             !_sensitiveValues.Any(v => v.Contains('\n') || v.Contains('\r'));
 
         internal string RedactSensitiveValues(string text)

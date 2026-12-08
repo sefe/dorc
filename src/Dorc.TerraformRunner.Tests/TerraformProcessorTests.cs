@@ -292,15 +292,18 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
-        public async Task ShouldStreamOutput_ExcludesShowCommand_AndMultilineSensitiveValues()
+        public async Task ShouldStreamOutput_ExcludesShowCommand_SensitivePlans_AndMultilineSensitiveValues()
         {
+            Assert.IsTrue(await Plan());
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+
             _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
             _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "single-line-secret" };
             Assert.IsTrue(await Plan());
 
             Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
             Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Init));
-            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
             Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Apply));
 
             _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "alpha-secret\nbeta-secret" };
@@ -310,6 +313,30 @@ namespace Dorc.TerraformRunner.Tests
             Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
             Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\r\nbeta-secret"));
             Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\nbeta-secret"));
+        }
+
+        [TestMethod]
+        public async Task RedactSensitiveValues_MasksCanonicalNumericRepresentation()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "test";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("test", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/test", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("pin", TerraformParameterType.Number, true,
+                        null, null, null, null, null, null, true)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("test", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.CommonProperties["pin"] = new VariableValue { Value = "1.25e2", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 125"));
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 1.25e2"));
         }
 
         [TestMethod]
