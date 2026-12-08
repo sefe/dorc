@@ -292,5 +292,31 @@ namespace Dorc.Api.Tests.Sources
             Assert.IsTrue(_stored.Single().VisibleToScripts);
             Assert.IsTrue(updated.VisibleToScripts);
         }
+
+        [TestMethod]
+        public void UpdatingBothVisibleToScriptsAndValueOnSecureConfigPersistsBothChanges()
+        {
+            _stored.Add(new ConfigValue
+            {
+                Id = 19,
+                Key = "DualUpdateSecret",
+                Value = "enc:old-secret",
+                Secure = true,
+                VisibleToScripts = true
+            });
+
+            var updated = _source.UpdateConfigValue(new ConfigValueApiModel
+            {
+                Id = 19,
+                Key = "DualUpdateSecret",
+                Value = "new-secret",
+                Secure = true,
+                VisibleToScripts = false
+            });
+
+            Assert.IsFalse(_stored.Single().VisibleToScripts);
+            Assert.AreEqual("enc:new-secret", _stored.Single().Value);
+            Assert.IsFalse(updated.VisibleToScripts);
+        }
     }
 }
