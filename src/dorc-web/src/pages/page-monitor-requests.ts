@@ -79,6 +79,10 @@ export class PageMonitorRequests
 
   private activeMonitorRequests = 0;
 
+  private pendingForegroundSearch = false;
+
+  private activeStartedTimeRange: { from: Date; before?: Date } | undefined;
+
   private hubConnection: HubConnection | undefined;
 
   @property({ type: Boolean }) isLoading = true;
@@ -144,7 +148,10 @@ export class PageMonitorRequests
       });
     }
 
-    const startedTimeRange = this.getStartedTimeRange();
+    if (params.page === 0 && this.startedTimeFilter !== '' && !this.activeStartedTimeRange) {
+      this.activeStartedTimeRange = this.getStartedTimeRange();
+    }
+    const startedTimeRange = this.activeStartedTimeRange;
     if (startedTimeRange) {
       params.filters.push({
         path: 'StartedTimeFrom',
@@ -160,8 +167,12 @@ export class PageMonitorRequests
 
     const api = new RequestStatusesApi(dorcApiConfiguration);
     this.silentRefresh.requestStarted();
-    this.activeMonitorRequests += 1;
-    this.isSearching = true;
+    const isForegroundSearch = this.pendingForegroundSearch && params.page === 0;
+    if (isForegroundSearch) {
+      this.pendingForegroundSearch = false;
+      this.activeMonitorRequests += 1;
+      this.isSearching = true;
+    }
     api
       .requestStatusesPut({
         pagedDataOperators: {
@@ -208,7 +219,9 @@ export class PageMonitorRequests
           console.error(errMessage, err);
           callback([], 0);
           this.silentRefresh.requestFinished();
-          this.monitorRequestFinished();
+          if (isForegroundSearch) {
+            this.monitorRequestFinished();
+          }
           this.dispatchEvent(
             new CustomEvent('searching-requests-finished', {
               detail: { TotalItems: 0 },
@@ -219,7 +232,9 @@ export class PageMonitorRequests
         },
         complete: () => {
           this.silentRefresh.requestFinished();
-          this.monitorRequestFinished();
+          if (isForegroundSearch) {
+            this.monitorRequestFinished();
+          }
           this.monitorRequestsLoaded();
         }
       });
@@ -255,10 +270,12 @@ export class PageMonitorRequests
     }
   }
 
-  private startedTimeFilterChanged(event: CustomEvent) {
+  private startedTimeFilterChanged = (event: CustomEvent) => {
     this.startedTimeFilter = event.detail.value ?? '';
+    this.activeStartedTimeRange = this.getStartedTimeRange();
+    this.pendingForegroundSearch = true;
     this.grid?.clearCache();
-  }
+  };
 
   private monitorRequestFinished() {
     this.activeMonitorRequests = Math.max(0, this.activeMonitorRequests - 1);
@@ -658,6 +675,7 @@ export class PageMonitorRequests
   }
 
   private refreshGrid() {
+    this.activeStartedTimeRange = this.getStartedTimeRange();
     this.silentRefresh.refresh();
   }
 
@@ -694,6 +712,8 @@ export class PageMonitorRequests
         default:
           break;
       }
+      this.activeStartedTimeRange = this.getStartedTimeRange();
+      this.pendingForegroundSearch = true;
       this.grid?.clearCache();
     },
     400 // debounce wait time
@@ -725,6 +745,7 @@ export class PageMonitorRequests
 
   updateGrid() {
     if (this.grid) {
+      this.activeStartedTimeRange = this.getStartedTimeRange();
       this.silentRefresh.refreshWithLoadingUi();
       this.isLoading = true;
     }
@@ -933,7 +954,7 @@ export class PageMonitorRequests
       item-label-path="label"
       item-value-path="value"
       .value="${this.startedTimeFilter}"
-      @value-changed="${this.startedTimeFilterChanged}"
+      @value-changed="${(e: CustomEvent) => this.startedTimeFilterChanged(e)}"
       theme="small"
       style="width: 150px;"
     ></vaadin-combo-box>

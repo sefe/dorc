@@ -79,12 +79,11 @@ namespace Dorc.PersistentData.Sources
                                     DateTimeStyles.None,
                                     out var startedTime))
                             {
-                                if (pagedDataFilter.Path == "StartedTimeFrom")
-                                    reqStatusesQueryable = reqStatusesQueryable.Where(req =>
-                                        req.StartedTime.HasValue && req.StartedTime.Value >= startedTime);
-                                else
-                                    reqStatusesQueryable = reqStatusesQueryable.Where(req =>
-                                        req.StartedTime.HasValue && req.StartedTime.Value < startedTime);
+                                Expression<Func<DeploymentRequest, bool>> startedTimePredicate =
+                                    pagedDataFilter.Path == "StartedTimeFrom"
+                                        ? req => req.StartedTime.HasValue && req.StartedTime.Value >= startedTime
+                                        : req => req.StartedTime.HasValue && req.StartedTime.Value < startedTime;
+                                reqStatusesQueryable = reqStatusesQueryable.Where(startedTimePredicate);
                             }
 
                             continue;
