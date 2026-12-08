@@ -126,13 +126,11 @@ namespace Dorc.Api.Controllers
             }
             catch (Exception e)
             {
-                string safeUsername = (username ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
                 string safeEnvironmentName = (environment.EnvironmentName ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
                 string safeEnvFilter = (envFilter ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
                 _logger.LogError(
                     e,
-                    "Failed to reset password for user '{Username}' in environment '{EnvName}' with filter '{EnvFilter}'",
-                    safeUsername,
+                    "Failed to reset password in environment '{EnvName}' with filter '{EnvFilter}'",
                     safeEnvironmentName,
                     safeEnvFilter);
                 return StatusCode(StatusCodes.Status500InternalServerError, "Failed to reset password.");
