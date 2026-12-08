@@ -109,7 +109,7 @@ namespace Dorc.PersistentData.Sources
                 .Where(d => d.DatabaseType == DatabaseType.SqlServer && d.ServerName != null && d.ServerName != "")
                 .Select(d => new { d.Id, d.ServerName })
                 .AsEnumerable()
-                .Where(d => !CanParseSqlServerEndpoint(d.ServerName) || SqlServerInstancesMatch(d.ServerName, serverName))
+                .Where(d => SqlServerInstancesMatch(d.ServerName, serverName))
                 .Select(d => d.Id)
                 .Distinct()
                 .ToList();
@@ -150,7 +150,7 @@ namespace Dorc.PersistentData.Sources
                         == EF.Functions.Collate(trimmedUsername, DeploymentContext.CaseInsensitiveCollation))
                 .Select(eu => new { eu.Database.Id, eu.Database.ServerName })
                 .AsEnumerable()
-                .Where(d => !CanParseSqlServerEndpoint(d.ServerName) || SqlServerInstancesMatch(d.ServerName, serverName))
+                .Where(d => SqlServerInstancesMatch(d.ServerName, serverName))
                 .Select(d => d.Id)
                 .Distinct()
                 .ToList();
@@ -174,6 +174,22 @@ namespace Dorc.PersistentData.Sources
 
         public static bool CanParseSqlServerEndpoint(string? serverName) =>
             TryParseSqlServerEndpoint(serverName, out _);
+
+        private static void ValidateSqlServerEndpointForWrite(DatabaseApiModel db)
+        {
+            if (db == null)
+            {
+                throw new ArgumentNullException(nameof(db));
+            }
+
+            var effectiveType = db.DatabaseType ?? DatabaseType.SqlServer;
+            if (effectiveType == DatabaseType.SqlServer
+                && !string.IsNullOrWhiteSpace(db.ServerName)
+                && !CanParseSqlServerEndpoint(db.ServerName))
+            {
+                throw new ArgumentException("Database server name is not a valid SQL Server endpoint.", nameof(db));
+            }
+        }
 
         public static bool SqlServerInstancesMatch(string? leftServerName, string? rightServerName)
         {
@@ -460,6 +476,8 @@ namespace Dorc.PersistentData.Sources
 
         public DatabaseApiModel? AddDatabase(DatabaseApiModel db)
         {
+            ValidateSqlServerEndpointForWrite(db);
+
             using (var context = _contextFactory.GetContext())
             {
                 var currentDatabase = GetDatabase(db, context);
@@ -816,6 +834,8 @@ namespace Dorc.PersistentData.Sources
 
         public DatabaseApiModel? UpdateDatabase(int id, DatabaseApiModel database, IPrincipal user)
         {
+            ValidateSqlServerEndpointForWrite(database);
+
             using (var context = _contextFactory.GetContext())
             {
                 // Include the tag rows: SyncTagLinks reconciles against what is

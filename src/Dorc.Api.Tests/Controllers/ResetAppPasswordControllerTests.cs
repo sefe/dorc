@@ -587,6 +587,71 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
+        public void GetDatabasesForServer_ExcludesUnparseableSqlServerRowsAndWriteRejectsMalformedEndpoints()
+        {
+            var validDb = new Database
+            {
+                Id = 201,
+                Name = "ValidAppDb",
+                ServerName = "sql01,1433",
+                DatabaseType = DatabaseType.SqlServer
+            };
+            var malformedDb = new Database
+            {
+                Id = 202,
+                Name = "MalformedDb",
+                ServerName = "tcp:",
+                DatabaseType = DatabaseType.SqlServer
+            };
+
+            var login = new User { Id = 17, LoginId = "app_login" };
+            var environmentUsers = new List<EnvironmentUser>
+            {
+                new() { DbId = 201, UserId = 17, Database = validDb, User = login },
+                new() { DbId = 202, UserId = 17, Database = malformedDb, User = login }
+            };
+
+            var dbSet = DbContextMock.GetQueryableMockDbSet(new List<Database> { validDb, malformedDb });
+            var envUsersSet = DbContextMock.GetQueryableMockDbSet(environmentUsers);
+
+            var context = Substitute.For<IDeploymentContext>();
+            context.Databases.Returns(dbSet);
+            context.EnvironmentUsers.Returns(envUsersSet);
+
+            var contextFactory = Substitute.For<IDeploymentContextFactory>();
+            contextFactory.GetContext().Returns(_ => context);
+
+            var source = new DatabasesPersistentSource(
+                contextFactory,
+                Substitute.For<IRolePrivilegesChecker>(),
+                Substitute.For<IClaimsPrincipalReader>());
+
+            CollectionAssert.AreEqual(new[] { 201 }, source.GetDatabasesForServerName("sql01").Select(d => d.Id).ToArray());
+            CollectionAssert.AreEqual(new[] { 201 }, source.GetDatabasesForServerAndLogin("sql01", "app_login").Select(d => d.Id).ToArray());
+
+            Assert.ThrowsExactly<ArgumentNullException>(() => source.AddDatabase(null!));
+            Assert.ThrowsExactly<ArgumentException>(() => source.AddDatabase(new DatabaseApiModel
+            {
+                Name = "BadSql",
+                ServerName = "tcp:",
+                DatabaseType = DatabaseType.SqlServer
+            }));
+            Assert.ThrowsExactly<ArgumentException>(() => source.AddDatabase(new DatabaseApiModel
+            {
+                Name = "BadDefaultTypeSql",
+                ServerName = "sql01,notaport",
+                DatabaseType = null
+            }));
+            Assert.ThrowsExactly<ArgumentException>(() => source.UpdateDatabase(201, new DatabaseApiModel
+            {
+                Id = 201,
+                Name = "BadSqlUpdate",
+                ServerName = "tcp:",
+                DatabaseType = DatabaseType.SqlServer
+            }, new ClaimsPrincipal()));
+        }
+
+        [TestMethod]
         public void Put_ReturnsForbiddenWithoutResolvingCredentialWhenTargetDatabaseIsPostgreSql()
         {
             var environments = Substitute.For<IEnvironmentsPersistentSource>();
