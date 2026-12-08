@@ -140,8 +140,8 @@ namespace Dorc.Monitor
                 ? FindLatestStateMutatingReceipt(environmentName, targetEnvironment?.EnvironmentId, projectName, component.ComponentId)
                 : null;
             var catalogInputs = priorReceipt is not null
-                ? _requestsPersistentSource.GetCatalogRequestInputs(requestId, componentId) ??
-                  _requestsPersistentSource.GetCatalogRequestInputs(priorReceipt.DeploymentRequestId, componentId)
+                ? _requestsPersistentSource.GetCatalogRequestInputs(priorReceipt.DeploymentRequestId, componentId) ??
+                  _requestsPersistentSource.GetCatalogRequestInputs(requestId, componentId)
                 : _requestsPersistentSource.GetCatalogRequestInputs(requestId, componentId);
             var provisionedRequestProps = isDestroyRequest && targetEnvironment is not null
                 ? _requestsPersistentSource.GetProvisionedRequestPropertiesForEnvironment(targetEnvironment.EnvironmentId, projectName)

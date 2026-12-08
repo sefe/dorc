@@ -43,9 +43,17 @@ internal static class TerraformCatalogRequestSnapshot
 
         if (snapshot is not null)
         {
-            foreach (var input in JsonSerializer.Deserialize<Dictionary<string, string>>(snapshot.InputsJson)!)
-                if (!explicitNames.Contains(input.Key))
-                    properties[input.Key] = new VariableValue { Value = input.Value, Type = typeof(string) };
+            var snapshotInputs = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(snapshot.InputsJson);
+            if (snapshotInputs is not null)
+            {
+                foreach (var input in snapshotInputs)
+                {
+                    if (explicitNames.Contains(input.Key))
+                        continue;
+
+                    ApplyJsonElementInput(input.Key, input.Value, properties);
+                }
+            }
         }
 
         // Apply the receipt's resolved non-sensitive values last so they win over
@@ -60,24 +68,32 @@ internal static class TerraformCatalogRequestSnapshot
                     if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(input.Key))
                         continue;
 
-                    if (input.Value.ValueKind == JsonValueKind.String)
-                    {
-                        properties[input.Key] = new VariableValue { Value = input.Value.GetString() ?? string.Empty, Type = typeof(string) };
-                    }
-                    else if (input.Value.ValueKind == JsonValueKind.Array)
-                    {
-                        var items = input.Value.EnumerateArray()
-                            .Select(e => e.ValueKind == JsonValueKind.String
-                                ? e.GetString() ?? string.Empty
-                                : e.GetRawText())
-                            .ToArray();
-                        properties[input.Key] = new VariableValue { Value = items, Type = typeof(string[]) };
-                    }
+                    ApplyJsonElementInput(input.Key, input.Value, properties);
                 }
             }
         }
 
         return properties;
+    }
+
+    private static void ApplyJsonElementInput(
+        string key,
+        JsonElement value,
+        IDictionary<string, VariableValue> properties)
+    {
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            properties[key] = new VariableValue { Value = value.GetString() ?? string.Empty, Type = typeof(string) };
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            var items = value.EnumerateArray()
+                .Select(e => e.ValueKind == JsonValueKind.String
+                    ? e.GetString() ?? string.Empty
+                    : e.GetRawText())
+                .ToArray();
+            properties[key] = new VariableValue { Value = items, Type = typeof(string[]) };
+        }
     }
 
     internal static string? CaptureEffectiveNonSensitiveInputsJson(

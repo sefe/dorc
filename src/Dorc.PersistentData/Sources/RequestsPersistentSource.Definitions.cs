@@ -269,13 +269,14 @@ public partial class RequestsPersistentSource
                 continue;
 
             var inputsJson = priorSnapshot?.InputsJson ?? configuration?.InputsJson ?? "{}";
-            var values = JsonSerializer.Deserialize<Dictionary<string, string>>(inputsJson)!;
+            var values = JsonSerializer.Deserialize<Dictionary<string, object?>>(inputsJson)
+                ?? new Dictionary<string, object?>();
             if (!string.IsNullOrWhiteSpace(pinnedReceipt?.EffectiveInputsJson))
             {
                 var secureNames = context.Properties.Where(property => property.Secure).Select(property => property.Name)
                     .Concat(context.ConfigValues.Where(value => value.Secure).Select(value => value.Key))
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var effectiveInputs = JsonSerializer.Deserialize<Dictionary<string, string>>(pinnedReceipt.EffectiveInputsJson);
+                var effectiveInputs = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(pinnedReceipt.EffectiveInputsJson);
                 if (effectiveInputs is not null)
                 {
                     foreach (var kvp in effectiveInputs)
@@ -291,7 +292,18 @@ public partial class RequestsPersistentSource
                             continue;
                         }
 
-                        values[kvp.Key] = kvp.Value;
+                        if (kvp.Value.ValueKind == JsonValueKind.String)
+                        {
+                            values[kvp.Key] = kvp.Value.GetString() ?? string.Empty;
+                        }
+                        else if (kvp.Value.ValueKind == JsonValueKind.Array)
+                        {
+                            values[kvp.Key] = kvp.Value.EnumerateArray()
+                                .Select(e => e.ValueKind == JsonValueKind.String
+                                    ? e.GetString() ?? string.Empty
+                                    : e.GetRawText())
+                                .ToArray();
+                        }
                     }
                 }
             }

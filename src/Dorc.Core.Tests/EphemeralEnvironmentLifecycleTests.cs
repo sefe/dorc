@@ -2282,6 +2282,19 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(1, noEnvSnapshots.Count);
             Assert.AreEqual("2.0.0", noEnvSnapshots[0].TemplateVersion);
 
+            // Array-valued EffectiveInputsJson on a pinned receipt must not throw JsonException and must preserve array entries
+            var pinnedReceiptFor14 = receipts.First(r => r.ComponentId == 14);
+            var originalEffectiveInputs = pinnedReceiptFor14.EffectiveInputsJson;
+            pinnedReceiptFor14.EffectiveInputsJson = "{\"subnets\":[\"10.0.1.0/24\",\"10.0.2.0/24\"],\"vnet_name\":\"receipt-vnet\"}";
+            var arrayDestroySnapshots = RequestsPersistentSource.CaptureDestroyCatalogInputs(
+                context,
+                new DeploymentRequest { Environment = "eph-50", Project = "Traveler" },
+                new List<DeploymentRequestDefinition> { new() { ComponentId = 14, DefinitionJson = gitDefJson } });
+            pinnedReceiptFor14.EffectiveInputsJson = originalEffectiveInputs;
+            Assert.AreEqual(1, arrayDestroySnapshots.Count);
+            StringAssert.Contains(arrayDestroySnapshots[0].InputsJson, "10.0.1.0/24");
+            StringAssert.Contains(arrayDestroySnapshots[0].InputsJson, "receipt-vnet");
+
             // 8. CaptureDefinitions & SubmitRequest for normal and Destroy requests (including deleted component fallback)
             var travelerProjEntity = new Project
             {

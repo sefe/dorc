@@ -46,6 +46,28 @@ public class TerraformReceiptCaptureTests
     }
 
     [TestMethod]
+    public void CatalogSnapshot_PreservesArrayInputsFromSnapshotJson()
+    {
+        var component = new Dorc.ApiModel.ComponentApiModel { ComponentId = 3, TerraformTemplateVersion = "2.0.0" };
+        var snapshot = new CatalogRequestInputs
+        {
+            ComponentId = 3,
+            TemplateName = "network",
+            TemplateVersion = "1.0.0",
+            InputsJson = "{\"subnets\":[\"10.0.1.0/24\",\"10.0.2.0/24\"],\"vnet_name\":\"receipt-vnet\"}"
+        };
+
+        var result = TerraformCatalogRequestSnapshot.Apply(
+            component,
+            new Dictionary<string, VariableValue>(),
+            requestDetails: null,
+            snapshot);
+
+        Assert.AreEqual("receipt-vnet", result["vnet_name"].Value);
+        CollectionAssert.AreEqual(new[] { "10.0.1.0/24", "10.0.2.0/24" }, (string[])result["subnets"].Value);
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void Receipt_UsesActualArchiveProvenanceAndRefusesMismatchedIdentity(bool wrongResult)
