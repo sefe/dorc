@@ -170,8 +170,13 @@ namespace Dorc.Core
         /// </summary>
         private DeploymentCredential? GetCredential(EnvironmentApiModel? environment)
         {
+            if (environment == null)
+            {
+                return null;
+            }
+
             return _credentialSource.Resolve(
-                environment?.EnvironmentIsProd == true
+                environment.EnvironmentIsProd
                     ? DeploymentTier.Production
                     : DeploymentTier.NonProduction);
         }

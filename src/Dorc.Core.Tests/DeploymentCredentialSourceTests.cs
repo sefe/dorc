@@ -873,6 +873,46 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(0, rawDiscoveryList.Count, "DiscoverAllDaemonsForEnvironment must not return unprobed candidate daemons when credential is null.");
             Assert.IsNull(stateChangeResult);
         }
+
+        [TestMethod]
+        public void ChangeDaemonState_MissingEnvironment_RefusesWithoutResolvingCredential()
+        {
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment("DELETED-ENV", Arg.Any<System.Security.Claims.ClaimsPrincipal>())
+                .Returns((Dorc.ApiModel.EnvironmentApiModel?)null);
+
+            var settings = Substitute.For<IConfigurationSettings>();
+            settings.GetConfigurationDomainNameIntra().Returns("CORP");
+
+            var credentialSource = Substitute.For<IDeploymentCredentialSource>();
+            credentialSource.Description.Returns("test credential source");
+
+            var probe = new DaemonStatusProbe(
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<DaemonStatusProbe>>(),
+                environments,
+                Substitute.For<IServersPersistentSource>(),
+                Substitute.For<IDaemonsPersistentSource>(),
+                Substitute.For<IDaemonObservationPersistentSource>(),
+                settings,
+                Substitute.For<IDaemonAuditPersistentSource>(),
+                Substitute.For<IServersAuditPersistentSource>(),
+                Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>(),
+                credentialSource);
+
+            var result = probe.ChangeDaemonState(
+                new DaemonStatus
+                {
+                    EnvName = "DELETED-ENV",
+                    ServerName = "127.0.0.1",
+                    DaemonName = "EventLog",
+                    Status = "Starting"
+                },
+                new System.Security.Claims.ClaimsPrincipal());
+
+            Assert.IsNull(result);
+            credentialSource.DidNotReceiveWithAnyArgs().Resolve(default);
+        }
     }
 
     [TestClass]
