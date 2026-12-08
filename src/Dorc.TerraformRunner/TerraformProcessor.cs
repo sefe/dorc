@@ -84,19 +84,21 @@ namespace Dorc.TerraformRunner
                 _manifest = manifest;
             }
             var sensitiveNamesFromProps = scriptGroup.SensitivePropertyNames ?? new List<string>();
-            var names = (_manifest is not null
-                    ? sensitiveNamesFromProps.Where(_parameters.ContainsKey)
-                    : sensitiveNamesFromProps)
+            var allSensitiveNames = sensitiveNamesFromProps
                 .Concat(_parameters.Values.Where(p => p.Sensitive).Select(p => p.Name))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
-            _hasSensitiveInputs = names.Count > 0;
             var props = scriptGroup.CommonProperties;
 
             // Sensitivity is metadata, not a guess based on the value. Even
             // whitespace can be a credential; only the empty value is skipped.
+            // Always retain all flagged property values for redaction (even for
+            // catalog runs where a non-sensitive parameter may reference a secure
+            // property such as $StoredPassword$).
             var collected = new List<string>();
-            foreach (var name in names)
+            var flaggedPropValues = new List<string>();
+            var flaggedPropNameSet = new HashSet<string>(sensitiveNamesFromProps, StringComparer.Ordinal);
+            foreach (var name in allSensitiveNames)
             {
                 _parameters.TryGetValue(name, out var parameter);
                 var rawValue = props is not null && props.TryGetValue(name, out var vv)
@@ -108,6 +110,10 @@ namespace Dorc.TerraformRunner
                 }
 
                 collected.Add(rawValue);
+                if (flaggedPropNameSet.Contains(name))
+                {
+                    flaggedPropValues.Add(rawValue);
+                }
                 if (parameter?.Type == TerraformParameterType.Number &&
                     ParameterValidator.TryParseNumberExact(rawValue, out var number))
                 {
@@ -131,11 +137,31 @@ namespace Dorc.TerraformRunner
                 }
             }
             _sensitiveValues = collected;
+
+            if (_manifest is null)
+            {
+                _hasSensitiveInputs = sensitiveNamesFromProps.Count > 0;
+            }
+            else
+            {
+                var hasDirectSensitiveParam = _parameters.Values.Any(p => p.Sensitive)
+                    || sensitiveNamesFromProps.Any(_parameters.ContainsKey);
+                var hasResolvedSensitiveReference = !hasDirectSensitiveParam && flaggedPropValues.Count > 0 &&
+                    _parameters.Values.Any(p =>
+                    {
+                        var val = props is not null && props.TryGetValue(p.Name, out var vv)
+                            ? vv?.Value?.ToString()
+                            : p.Default;
+                        return !string.IsNullOrEmpty(val) &&
+                            flaggedPropValues.Any(s => val.Contains(s, StringComparison.Ordinal));
+                    });
+                _hasSensitiveInputs = hasDirectSensitiveParam || hasResolvedSensitiveReference;
+            }
         }
 
         internal bool ShouldStreamOutput(TerraformCommand command) =>
             command != TerraformCommand.Show &&
-            !(command == TerraformCommand.PlanDetailedExitCode && _hasSensitiveInputs) &&
+            !((command == TerraformCommand.PlanDetailedExitCode || command == TerraformCommand.Apply) && _hasSensitiveInputs) &&
             !_sensitiveValues.Any(v => v.Contains('\n') || v.Contains('\r'));
 
         internal string RedactSensitiveValues(string text)

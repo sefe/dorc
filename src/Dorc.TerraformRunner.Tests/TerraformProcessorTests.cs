@@ -304,7 +304,7 @@ namespace Dorc.TerraformRunner.Tests
             Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
             Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Init));
             Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
-            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
 
             _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "alpha-secret\nbeta-secret" };
             Assert.IsTrue(await Plan());
@@ -313,6 +313,20 @@ namespace Dorc.TerraformRunner.Tests
             Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
             Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\r\nbeta-secret"));
             Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\nbeta-secret"));
+        }
+
+        [TestMethod]
+        public async Task Apply_SuppressesStreamingWhenSensitivePropertyRotatesBetweenPlanAndApply()
+        {
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "original-plan-secret" };
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+
+            // Simulate inherited secure property rotating while deployment awaits approval.
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "rotated-apply-secret" };
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
         }
 
         [TestMethod]
@@ -367,6 +381,34 @@ namespace Dorc.TerraformRunner.Tests
 
             Assert.IsTrue(await Plan());
             Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.AreEqual("leak: [REDACTED]", _processor.RedactSensitiveValues("leak: top-secret"));
+        }
+
+        [TestMethod]
+        public async Task CatalogNonSensitiveParameterResolvedFromSecureProperty_RetainsRedactionAndSuppressesStreaming()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "db";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("db", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/db", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("database_password", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("db", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.SensitivePropertyNames = new List<string> { "StoredPassword" };
+            _scriptGroup.CommonProperties["StoredPassword"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+            _scriptGroup.CommonProperties["database_password"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+            Assert.AreEqual("pw = [REDACTED]", _processor.RedactSensitiveValues("pw = s3cr3t-db-pass"));
         }
 
         [TestMethod]
