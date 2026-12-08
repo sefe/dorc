@@ -524,7 +524,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_WithholdsHiddenSecureScriptRootAndDeploymentLogDirFromScriptScope()
+        public void Execute_WithholdsHiddenSecureDeploymentLogDirFromScriptScope()
         {
             var processor = new PendingRequestProcessor(
                 mockLoggerFactory,
@@ -542,11 +542,9 @@ namespace Dorc.Monitor.Tests
                 Substitute.For<ISourceHostAllowList>(),
                 new ScriptScopeConfigValues(new ConfigurationBuilder().Build()));
 
-            mockConfigValuesPersistentSource.GetConfigValue("ScriptRoot").Returns(@"C:\SecretScripts");
-            mockConfigValuesPersistentSource.GetConfigValue("DeploymentLogDir", Arg.Any<string>()).Returns(@"C:\SecretLogs");
             mockConfigValuesPersistentSource.GetAllConfigValues(true).Returns(new[]
             {
-                new ConfigValueApiModel { Key = "ScriptRoot", Value = @"C:\SecretScripts", Secure = true, VisibleToScripts = false },
+                new ConfigValueApiModel { Key = "ScriptRoot", Value = @"C:\SnapshotScripts", Secure = false, VisibleToScripts = true },
                 new ConfigValueApiModel { Key = "DeploymentLogDir", Value = @"C:\SecretLogs", Secure = true, VisibleToScripts = false }
             });
 
@@ -554,10 +552,12 @@ namespace Dorc.Monitor.Tests
             var components = new List<ComponentApiModel> { comp1 };
             SetupOrderedComponents(components);
             IDictionary<string, VariableValue>? capturedProperties = null;
+            string? capturedScriptRoot = null;
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Do<string>(root => capturedScriptRoot = root),
                 Arg.Do<IDictionary<string, VariableValue>>(props => capturedProperties = new Dictionary<string, VariableValue>(props)),
                 Arg.Any<CancellationToken>())
                 .Returns(true);
@@ -565,8 +565,47 @@ namespace Dorc.Monitor.Tests
             processor.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
             Assert.IsNotNull(capturedProperties);
-            Assert.IsFalse(capturedProperties.ContainsKey(PropertyValueScopeOptionsFixed.ScriptRoot));
+            Assert.AreEqual(@"C:\SnapshotScripts", capturedScriptRoot);
+            Assert.IsTrue(capturedProperties.ContainsKey(PropertyValueScopeOptionsFixed.ScriptRoot));
             Assert.IsFalse(capturedProperties.ContainsKey(PropertyValueScopeOptionsFixed.DeploymentLogDir));
+        }
+
+        [TestMethod]
+        public void Execute_RefusesDeploymentWhenScriptRootIsWithheldFromScripts()
+        {
+            var processor = new PendingRequestProcessor(
+                mockLoggerFactory,
+                mockComponentProcessor,
+                mockVariableScopeOptionsResolver,
+                mockRequestsPersistentSource,
+                mockPropertyValuesPersistentSource,
+                mockEnvironmentsPersistentSource,
+                mockManageProjectsPersistentSource,
+                mockConfigValuesPersistentSource,
+                new PropertyEvaluator(),
+                mockEventsPublisher,
+                mockNotificationSink,
+                mockGitHubArtifactDownloader,
+                Substitute.For<ISourceHostAllowList>(),
+                new ScriptScopeConfigValues(new ConfigurationBuilder().Build()));
+
+            mockConfigValuesPersistentSource.GetAllConfigValues(true).Returns(new[]
+            {
+                new ConfigValueApiModel { Key = "ScriptRoot", Value = @"C:\SecretScripts", Secure = true, VisibleToScripts = false },
+                new ConfigValueApiModel { Key = "DeploymentLogDir", Value = @"C:\Logs", Secure = false, VisibleToScripts = true }
+            });
+
+            var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
+            var components = new List<ComponentApiModel> { comp1 };
+            SetupOrderedComponents(components);
+
+            processor.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
+
+            mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponent(
+                default!, default!, default, default, default, default, default!, default!, default!, default);
+            mockRequestsPersistentSource.Received().UpdateRequestStatus(
+                Arg.Any<int>(), DeploymentRequestStatus.Errored, Arg.Any<DateTimeOffset>(),
+                Arg.Is<string>(log => log.Contains("ScriptRoot")));
         }
 
         [TestMethod]
