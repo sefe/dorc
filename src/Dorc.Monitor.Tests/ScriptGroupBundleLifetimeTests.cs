@@ -203,6 +203,40 @@ namespace Dorc.Monitor.Tests
                 Directory.Delete(tempDir, recursive: true);
             }
         }
+
+        [TestMethod]
+        [DataRow("v7", "dotnetcore-runner.exe")]
+        [DataRow("", "dotnetcore-runner.exe")]
+        [DataRow(null, "dotnetcore-runner.exe")]
+        [DataRow("v5.1", "netfx-runner.exe")]
+        public void SelectsRunnerFromConfigurationSettingsEngineWithoutMutatingAppSettings(
+            string? powerShellVersionNumber,
+            string expectedExeSuffix)
+        {
+            var tempDir = Path.Join(Path.GetTempPath(), "dorc-runner-cfg-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            var netfxRunner = Path.Join(tempDir, "netfx-runner.exe");
+            var netcoreRunner = Path.Join(tempDir, "dotnetcore-runner.exe");
+            File.WriteAllText(netfxRunner, string.Empty);
+            File.WriteAllText(netcoreRunner, string.Empty);
+
+            try
+            {
+                _configurationSettings.GetDotNetFrameworkDeploymentRunnerPath().Returns(netfxRunner);
+                _configurationSettings.GetDotNetCoreDeploymentRunnerPath().Returns(netcoreRunner);
+
+                var method = typeof(ScriptDispatcher).GetMethod(
+                    "GetDeploymentRunnerFileFullName",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+                var resolvedPath = (string)method.Invoke(NewDispatcher(), new object?[] { powerShellVersionNumber })!;
+                StringAssert.EndsWith(resolvedPath, expectedExeSuffix);
+            }
+            finally
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 
     [TestClass]
