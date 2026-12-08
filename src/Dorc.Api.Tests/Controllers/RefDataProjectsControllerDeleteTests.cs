@@ -281,14 +281,17 @@ namespace Dorc.Api.Tests.Controllers
             config.GetIsUseAdSidsForAccessControl().Returns(true);
 
             var httpContext = new DefaultHttpContext();
-            var winIdentity = new ClaimsIdentity(
+            var oauthIdentity = new ClaimsIdentity(
                 new[]
                 {
-                    new Claim(ClaimTypes.Name, "DOMAIN\\testuser")
+                    new Claim("name", "testuser"),
+                    new Claim("samAccountName", "testuser")
                 },
-                "Negotiate");
-            var winPrincipal = new ClaimsPrincipal(winIdentity);
-            httpContext.User = winPrincipal;
+                authenticationType: "Bearer",
+                nameType: "name",
+                roleType: "role");
+            var oauthPrincipal = new ClaimsPrincipal(oauthIdentity);
+            httpContext.User = oauthPrincipal;
 
             var httpContextAccessor = Substitute.For<IHttpContextAccessor>();
             httpContextAccessor.HttpContext.Returns(httpContext);
@@ -299,8 +302,8 @@ namespace Dorc.Api.Tests.Controllers
 
             var sut = new Dorc.Api.Security.ClaimsPrincipalReaderFactory(config, httpContextAccessor, adReader);
 
-            var userId = sut.GetUserId(winPrincipal);
-            var sids = sut.GetSidsForUser(winPrincipal);
+            var userId = sut.GetUserId(oauthPrincipal);
+            var sids = sut.GetSidsForUser(oauthPrincipal);
 
             Assert.AreEqual("S-1-5-21-999", userId);
             CollectionAssert.Contains(sids, "S-1-5-21-999");
