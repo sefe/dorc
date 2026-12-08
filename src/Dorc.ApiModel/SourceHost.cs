@@ -179,6 +179,11 @@ namespace Dorc.ApiModel
                 return null;
             }
 
+            if (HasScopedIpv6Authority(normalized))
+            {
+                return null;
+            }
+
             Uri uri;
             if (!Uri.TryCreate(normalized, UriKind.Absolute, out uri))
             {
@@ -186,6 +191,48 @@ namespace Dorc.ApiModel
             }
 
             return string.IsNullOrEmpty(uri.Host) ? null : uri.Host;
+        }
+
+        /// <summary>
+        /// Returns true when the raw URL/authority contains a bracketed IPv6 literal with a
+        /// zone/scope identifier (e.g. <c>[fe80::1%253]</c> or <c>[fe80::1%3]</c>). .NET's
+        /// <see cref="Uri.Host"/> and <see cref="Uri.AbsoluteUri"/> strip scope IDs, which would
+        /// otherwise allow distinct link-local interfaces to pass host/origin equality checks.
+        /// </summary>
+        public static bool HasScopedIpv6Authority(string urlOrUncPath)
+        {
+            if (string.IsNullOrWhiteSpace(urlOrUncPath))
+            {
+                return false;
+            }
+
+            var trimmed = urlOrUncPath.Trim();
+            var schemeSeparator = trimmed.IndexOf("://", StringComparison.Ordinal);
+            var authorityStart = schemeSeparator >= 0 ? schemeSeparator + 3 : 0;
+            var authorityEnd = trimmed.IndexOfAny(new[] { '/', '\\', '?', '#' }, authorityStart);
+            var authority = authorityEnd >= 0
+                ? trimmed.Substring(authorityStart, authorityEnd - authorityStart)
+                : trimmed.Substring(authorityStart);
+
+            var atIndex = authority.LastIndexOf('@');
+            if (atIndex >= 0)
+            {
+                authority = authority.Substring(atIndex + 1);
+            }
+
+            var openBracket = authority.IndexOf('[');
+            if (openBracket < 0)
+            {
+                return false;
+            }
+
+            var closeBracket = authority.IndexOf(']', openBracket + 1);
+            if (closeBracket < 0)
+            {
+                return false;
+            }
+
+            return authority.IndexOf('%', openBracket + 1, closeBracket - openBracket - 1) >= 0;
         }
 
         private static bool IsSlash(char c)
