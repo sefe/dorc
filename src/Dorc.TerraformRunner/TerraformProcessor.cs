@@ -176,12 +176,9 @@ namespace Dorc.TerraformRunner
 
             if (value is IEnumerable<string> items)
             {
-                foreach (var item in items)
+                foreach (var item in items.Where(item => !string.IsNullOrEmpty(item)))
                 {
-                    if (!string.IsNullOrEmpty(item))
-                    {
-                        yield return item;
-                    }
+                    yield return item;
                 }
 
                 yield break;
