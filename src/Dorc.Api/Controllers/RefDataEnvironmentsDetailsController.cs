@@ -225,6 +225,11 @@ namespace Dorc.Api.Controllers
                     return new ApiBoolResult { Result = false, Message = "Parent environment not found or cannot be an ephemeral environment." };
                 }
 
+                if (childEnvironment.IsEphemeral && parentEnvironment.EnvironmentIsProd)
+                {
+                    return new ApiBoolResult { Result = false, Message = "Ephemeral environments cannot use a Production environment as their parent." };
+                }
+
                 if (!securityService.IsEnvironmentOwnerOrAdmin(User, parentEnvironment.EnvironmentName))
                 {
                     return new ApiBoolResult

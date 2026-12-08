@@ -1348,6 +1348,9 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     if (EnvironmentUnifier.GetEnvironment(context, parentEnvId.Value)!.IsEphemeral)
                         throw new ArgumentException("Ephemeral environments cannot be used as a parent environment.");
 
+                    if (childEnv.IsEphemeral && parentEnv.IsProd)
+                        throw new ArgumentException("Ephemeral environments cannot use a Production environment as their parent.");
+
                     if (childEnv.ParentId == parentEnvId)
                     {
                         logger.LogDebug($"Environment {childEnv.Name} is already a child of {parentEnv.Name}");

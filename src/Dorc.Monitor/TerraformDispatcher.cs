@@ -136,8 +136,8 @@ namespace Dorc.Monitor
                 ? FindLatestStateMutatingReceipt(environmentName, targetEnvironment?.EnvironmentId, projectName, component.ComponentId)
                 : null;
             var catalogInputs = priorReceipt is not null
-                ? _requestsPersistentSource.GetCatalogRequestInputs(priorReceipt.DeploymentRequestId, componentId) ??
-                  _requestsPersistentSource.GetCatalogRequestInputs(requestId, componentId)
+                ? _requestsPersistentSource.GetCatalogRequestInputs(requestId, componentId) ??
+                  _requestsPersistentSource.GetCatalogRequestInputs(priorReceipt.DeploymentRequestId, componentId)
                 : _requestsPersistentSource.GetCatalogRequestInputs(requestId, componentId);
             var provisionedRequestProps = isDestroyRequest && targetEnvironment is not null
                 ? _requestsPersistentSource.GetProvisionedRequestPropertiesForEnvironment(targetEnvironment.EnvironmentId, projectName)
@@ -148,7 +148,8 @@ namespace Dorc.Monitor
                 properties,
                 request!.RequestDetails,
                 catalogInputs,
-                provisionedRequestProps);
+                provisionedRequestProps,
+                priorReceipt?.EffectiveInputsJson);
 
             var isEphemeral = IsEphemeralOperation(
                 targetEnvironment?.IsEphemeral == true,
@@ -402,7 +403,13 @@ namespace Dorc.Monitor
                                 EnvironmentId = _environmentsPersistentSource.GetEnvironment(environmentName)?.EnvironmentId,
                                 ProjectName = projectName,
                                 EnvironmentName = environmentName,
-                                ComponentName = component.ComponentName
+                                ComponentName = component.ComponentName,
+                                EffectiveInputsJson = terreformOperation == TerraformRunnerOperations.CreatePlan &&
+                                                      component.TerraformSourceType == TerraformSourceType.Catalog
+                                    ? TerraformCatalogRequestSnapshot.CaptureEffectiveNonSensitiveInputsJson(
+                                        properties,
+                                        scriptGroup.SensitivePropertyNames)
+                                    : null
                             };
                             TerraformReceiptCapture.ReadPlannedSource(receipt,
                                 planSourceArchiveFilePath, terraformPlanContentFilePath, terraformPlanFilePath);

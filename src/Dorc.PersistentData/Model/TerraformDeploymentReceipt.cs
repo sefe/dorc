@@ -29,5 +29,6 @@ namespace Dorc.PersistentData.Model
         public string SourceSha256 { get; set; } = string.Empty;
         public string PlanSha256 { get; set; } = string.Empty;
         public string Operation { get; set; } = "Plan";
+        public string? EffectiveInputsJson { get; set; }
     }
 }

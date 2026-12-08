@@ -227,6 +227,9 @@ namespace Dorc.Api.Controllers
                     if (parentEnvironment == null || parentEnvironment.IsEphemeral)
                         return StatusCode(StatusCodes.Status400BadRequest, "Parent environment not found or cannot be an ephemeral environment.");
 
+                    if (existingEnv.IsEphemeral && parentEnvironment.EnvironmentIsProd)
+                        return StatusCode(StatusCodes.Status400BadRequest, "Ephemeral environments cannot use a Production environment as their parent.");
+
                     if (!_securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, parentEnvironment.EnvironmentName))
                         return StatusCode(StatusCodes.Status403Forbidden,
                             $"Only an Owner of parent environment '{parentEnvironment.EnvironmentName}' or an Admin can attach a child environment to it!");

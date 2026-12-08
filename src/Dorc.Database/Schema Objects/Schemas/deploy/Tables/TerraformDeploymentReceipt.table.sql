@@ -26,5 +26,6 @@ CREATE TABLE [deploy].[TerraformDeploymentReceipt]
     [SourceSha256] VARCHAR(64) NOT NULL,
     [PlanSha256] VARCHAR(64) NOT NULL,
     [Operation] NVARCHAR(32) NOT NULL CONSTRAINT [DF_TerraformDeploymentReceipt_Operation] DEFAULT ('Plan'),
+    [EffectiveInputsJson] NVARCHAR(MAX) NULL,
     CONSTRAINT [PK_TerraformDeploymentReceipt] PRIMARY KEY ([DeploymentResultId])
 );

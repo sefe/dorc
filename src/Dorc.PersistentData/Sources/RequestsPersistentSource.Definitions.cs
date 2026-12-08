@@ -270,6 +270,31 @@ public partial class RequestsPersistentSource
 
             var inputsJson = priorSnapshot?.InputsJson ?? configuration?.InputsJson ?? "{}";
             var values = JsonSerializer.Deserialize<Dictionary<string, string>>(inputsJson)!;
+            if (!string.IsNullOrWhiteSpace(pinnedReceipt?.EffectiveInputsJson))
+            {
+                var secureNames = context.Properties.Where(property => property.Secure).Select(property => property.Name)
+                    .Concat(context.ConfigValues.Where(value => value.Secure).Select(value => value.Key))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var effectiveInputs = JsonSerializer.Deserialize<Dictionary<string, string>>(pinnedReceipt.EffectiveInputsJson);
+                if (effectiveInputs is not null)
+                {
+                    foreach (var kvp in effectiveInputs)
+                    {
+                        if (string.IsNullOrWhiteSpace(kvp.Key) ||
+                            TerraformDestroyOperationConstants.IsReservedLifecycleProperty(kvp.Key) ||
+                            secureNames.Contains(kvp.Key) ||
+                            kvp.Key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+                            kvp.Key.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+                            kvp.Key.Contains("token", StringComparison.OrdinalIgnoreCase) ||
+                            kvp.Key.EndsWith("_key", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        values[kvp.Key] = kvp.Value;
+                    }
+                }
+            }
             RejectSecureCatalogInputs(context, values.Keys);
             snapshots.Add(new CatalogRequestInputs
             {
