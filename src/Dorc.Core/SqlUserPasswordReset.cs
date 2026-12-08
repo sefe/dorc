@@ -39,13 +39,11 @@ namespace Dorc.Core
             }
             catch (Exception e)
             {
-                string safeUsername = (username ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
                 string safeTargetDbServer = (targetDbServer ?? string.Empty).Replace("\r", string.Empty).Replace("\n", string.Empty);
-                var msg = $"Wasn't able to reset password for {safeUsername} on {safeTargetDbServer}";
+                var msg = $"Wasn't able to reset password on {safeTargetDbServer}";
                 _logger.LogError(
                     e,
-                    "Wasn't able to reset password for {Username} on {TargetDbServer}",
-                    safeUsername,
+                    "Wasn't able to reset password on {TargetDbServer}",
                     safeTargetDbServer);
                 return new ApiBoolResult { Result = false, Message = msg + "\n" + e.Message };
             }

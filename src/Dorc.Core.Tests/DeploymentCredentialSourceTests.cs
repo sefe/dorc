@@ -900,17 +900,17 @@ namespace Dorc.Core.Tests
                 Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>(),
                 credentialSource);
 
-            var result = probe.ChangeDaemonState(
-                new DaemonStatus
-                {
-                    EnvName = "DELETED-ENV",
-                    ServerName = "127.0.0.1",
-                    DaemonName = "EventLog",
-                    Status = "Starting"
-                },
-                new System.Security.Claims.ClaimsPrincipal());
+            Assert.Throws<InvalidOperationException>(() =>
+                probe.ChangeDaemonState(
+                    new DaemonStatus
+                    {
+                        EnvName = "DELETED-ENV",
+                        ServerName = "127.0.0.1",
+                        DaemonName = "EventLog",
+                        Status = "Starting"
+                    },
+                    new System.Security.Claims.ClaimsPrincipal()));
 
-            Assert.IsNull(result);
             credentialSource.DidNotReceiveWithAnyArgs().Resolve(default);
         }
     }
