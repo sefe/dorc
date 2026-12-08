@@ -14,6 +14,13 @@ public interface IConfigValuesPersistentSource
     /// </summary>
     string? GetNonSecureConfigValue(string key);
 
+    /// <summary>
+    /// Returns the decrypted value of a config key that must be marked Secure, or null when
+    /// the key does not exist. Throws <see cref="InvalidOperationException"/> if duplicate rows
+    /// match the key or if the matching row is not marked Secure.
+    /// </summary>
+    string? GetSecureConfigValue(string key);
+
     IEnumerable<ConfigValueApiModel> GetAllConfigValues(bool decryptSecure);
     bool RemoveConfigValue(int configValueId);
     ConfigValueApiModel UpdateConfigValue(ConfigValueApiModel newValue);

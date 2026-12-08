@@ -281,6 +281,9 @@ namespace Dorc.Core.Tests
         {
             Refuse("\"line1\nline2\".ToUpper()");
             Refuse("\"line1\rline2\".ToUpper()");
+            Refuse("\"line1\u0085line2\".ToUpper()");
+            Refuse("\"line1\u2028line2\".ToUpper()");
+            Refuse("\"line1\u2029line2\".ToUpper()");
             Refuse("\"value\".Replace(\"a\nb\",\"x\")");
 
             Assert.AreEqual("LINE1\r\nLINE2", Evaluate("\"line1\\r\\nline2\".ToUpper()"));

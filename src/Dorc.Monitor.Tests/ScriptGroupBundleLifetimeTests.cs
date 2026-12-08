@@ -56,9 +56,9 @@ namespace Dorc.Monitor.Tests
         {
             var source = Substitute.For<IDeploymentCredentialSource>();
             source.Description.Returns("test");
-            source.Resolve(DeploymentTier.Production)
+            source.Resolve(DeploymentTier.Production, Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(ProdAccount, "prod-password"));
-            source.Resolve(DeploymentTier.NonProduction)
+            source.Resolve(DeploymentTier.NonProduction, Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(NonProdAccount, "nonprod-password"));
             source.Resolve(DeploymentTier.Production, Arg.Any<string?>())
                 .Returns(_ => DeploymentCredential.FromPlainText(ProdAccount, "prod-password"));
@@ -483,11 +483,15 @@ namespace Dorc.Monitor.Tests
         {
             var source = Substitute.For<IDeploymentCredentialSource>();
             source.Description.Returns("test");
-            // Both overloads: the dispatchers call the environment-keyed one, and NSubstitute
+            // All overloads: the dispatchers call the environment-keyed + CancellationToken one, and NSubstitute
             // treats them as separate members.
             source.Resolve(Arg.Any<DeploymentTier>())
                 .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<CancellationToken>())
+                .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<string?>())
+                .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             return source;
         }

@@ -26,15 +26,20 @@ namespace Dorc.Monitor.RunnerProcess
 
             public IntPtr LocallyLoggedOnUserToken =>
                 this.locallyLoggedOnUserToken.DangerousGetHandle();
+            public string PrincipalSid { get; }
             public Interop.Windows.Kernel32.Interop.Kernel32.SECURITY_ATTRIBUTES ProcessAttributes;
             public Interop.Windows.Kernel32.Interop.Kernel32.SECURITY_ATTRIBUTES ThreadAttributes;
 
-            private ProcessSecurityContext() { }
+            private ProcessSecurityContext()
+            {
+                this.PrincipalSid = string.Empty;
+            }
 
             internal ProcessSecurityContext(
                 SafeAccessTokenHandle locallyLoggedOnUserToken,
                 SafeAccessTokenHandle logonToken,
                 RunnerProcessSecurityDescriptor securityDescriptor,
+                string principalSid,
                 Interop.Windows.Kernel32.Interop.Kernel32.SECURITY_ATTRIBUTES processAttributes,
                 Interop.Windows.Kernel32.Interop.Kernel32.SECURITY_ATTRIBUTES threadAttributes)
             {
@@ -45,6 +50,7 @@ namespace Dorc.Monitor.RunnerProcess
                 this.locallyLoggedOnUserToken = locallyLoggedOnUserToken;
                 this.logonToken = logonToken;
                 this.securityDescriptor = securityDescriptor;
+                this.PrincipalSid = principalSid;
 
                 this.ProcessAttributes = processAttributes;
                 this.ThreadAttributes = threadAttributes;

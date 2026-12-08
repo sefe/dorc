@@ -916,10 +916,10 @@ namespace Dorc.Core.Secrets.OnePassword
             }
 
             string? matchedId = matches[0].Id?.Trim();
-            if (string.IsNullOrWhiteSpace(matchedId) || matchedId.Contains('/') || matchedId.Contains('\\'))
+            if (string.IsNullOrWhiteSpace(matchedId) || !IsVaultItemUuid(matchedId))
             {
                 throw new InvalidOperationException(
-                    $"1Password item summary for title '{itemIdentifier}' did not contain a valid item id.");
+                    $"1Password item summary for title '{itemIdentifier}' did not contain a valid vault item UUID.");
             }
 
             return matchedId;
