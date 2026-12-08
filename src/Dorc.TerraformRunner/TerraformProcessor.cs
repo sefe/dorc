@@ -101,38 +101,36 @@ namespace Dorc.TerraformRunner
             foreach (var name in allSensitiveNames)
             {
                 _parameters.TryGetValue(name, out var parameter);
-                var rawValue = props is not null && props.TryGetValue(name, out var vv)
-                    ? vv?.Value?.ToString()
+                object? rawObj = props is not null && props.TryGetValue(name, out var vv)
+                    ? vv?.Value
                     : parameter?.Default;
-                if (string.IsNullOrEmpty(rawValue))
+                foreach (var rawValue in ExtractNonEmptyValues(rawObj))
                 {
-                    continue;
-                }
-
-                collected.Add(rawValue);
-                if (flaggedPropNameSet.Contains(name))
-                {
-                    flaggedPropValues.Add(rawValue);
-                }
-                if (parameter?.Type == TerraformParameterType.Number &&
-                    ParameterValidator.TryParseNumberExact(rawValue, out var number))
-                {
-                    var canonical = number.ToString(CultureInfo.InvariantCulture);
-                    if (!string.IsNullOrEmpty(canonical) && canonical != rawValue)
+                    collected.Add(rawValue);
+                    if (flaggedPropNameSet.Contains(name))
                     {
-                        collected.Add(canonical);
+                        flaggedPropValues.Add(rawValue);
                     }
+                    if (parameter?.Type == TerraformParameterType.Number &&
+                        ParameterValidator.TryParseNumberExact(rawValue, out var number))
+                    {
+                        var canonical = number.ToString(CultureInfo.InvariantCulture);
+                        if (!string.IsNullOrEmpty(canonical) && canonical != rawValue)
+                        {
+                            collected.Add(canonical);
+                        }
 
-                    var trimmed = canonical.Contains('.')
-                        ? canonical.TrimEnd('0').TrimEnd('.')
-                        : canonical;
-                    if (trimmed == "-0")
-                    {
-                        trimmed = "0";
-                    }
-                    if (!string.IsNullOrEmpty(trimmed) && trimmed != rawValue && trimmed != canonical)
-                    {
-                        collected.Add(trimmed);
+                        var trimmed = canonical.Contains('.')
+                            ? canonical.TrimEnd('0').TrimEnd('.')
+                            : canonical;
+                        if (trimmed == "-0")
+                        {
+                            trimmed = "0";
+                        }
+                        if (!string.IsNullOrEmpty(trimmed) && trimmed != rawValue && trimmed != canonical)
+                        {
+                            collected.Add(trimmed);
+                        }
                     }
                 }
             }
@@ -149,13 +147,50 @@ namespace Dorc.TerraformRunner
                 var hasResolvedSensitiveReference = !hasDirectSensitiveParam && flaggedPropValues.Count > 0 &&
                     _parameters.Values.Any(p =>
                     {
-                        var val = props is not null && props.TryGetValue(p.Name, out var vv)
-                            ? vv?.Value?.ToString()
+                        object? rawParam = props is not null && props.TryGetValue(p.Name, out var vv)
+                            ? vv?.Value
                             : p.Default;
-                        return !string.IsNullOrEmpty(val) &&
-                            flaggedPropValues.Any(s => val.Contains(s, StringComparison.Ordinal));
+                        return ExtractNonEmptyValues(rawParam).Any(val =>
+                            flaggedPropValues.Any(s => val.Contains(s, StringComparison.Ordinal)));
                     });
                 _hasSensitiveInputs = hasDirectSensitiveParam || hasResolvedSensitiveReference;
+            }
+        }
+
+        private static IEnumerable<string> ExtractNonEmptyValues(object? value)
+        {
+            if (value is null)
+            {
+                yield break;
+            }
+
+            if (value is string s)
+            {
+                if (!string.IsNullOrEmpty(s))
+                {
+                    yield return s;
+                }
+
+                yield break;
+            }
+
+            if (value is IEnumerable<string> items)
+            {
+                foreach (var item in items)
+                {
+                    if (!string.IsNullOrEmpty(item))
+                    {
+                        yield return item;
+                    }
+                }
+
+                yield break;
+            }
+
+            var text = value.ToString();
+            if (!string.IsNullOrEmpty(text))
+            {
+                yield return text;
             }
         }
 

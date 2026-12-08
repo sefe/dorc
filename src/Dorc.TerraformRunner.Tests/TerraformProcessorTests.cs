@@ -412,6 +412,41 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
+        public async Task CatalogNonSensitiveParameterResolvedFromSecureArrayProperty_RedactsAllElementsAndSuppressesStreaming()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "db";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("db", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/db", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("connection_secrets", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("db", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.SensitivePropertyNames = new List<string> { "StoredPasswords" };
+            _scriptGroup.CommonProperties["StoredPasswords"] = new VariableValue
+            {
+                Value = new[] { "", "s3cr3t-one", "s3cr3t-two" },
+                Type = typeof(string[])
+            };
+            _scriptGroup.CommonProperties["connection_secrets"] = new VariableValue
+            {
+                Value = "prefix:s3cr3t-one,s3cr3t-two",
+                Type = typeof(string)
+            };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+            Assert.AreEqual("a=[REDACTED] b=[REDACTED]", _processor.RedactSensitiveValues("a=s3cr3t-one b=s3cr3t-two"));
+        }
+
+        [TestMethod]
         public async Task CatalogNonSensitiveParameterResolvedFromSecureProperty_ClearingSecurePropertyBeforeApply_KeepsStreamingSuppressed()
         {
             ConfigureState();
