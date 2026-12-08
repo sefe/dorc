@@ -133,7 +133,7 @@ namespace Dorc.Api.Properties
                             propertyValueDto,
                             user,
                             "error: variable value does not exist",
-                            existingValueSecure: filteredPropertyValues.Property?.Secure));
+                            existingValueSecure: filteredPropertyValues?.Property?.Secure));
                         continue;
                     }
 
