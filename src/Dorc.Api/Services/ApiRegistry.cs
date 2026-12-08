@@ -106,7 +106,7 @@ namespace Dorc.Api.Services
                 return graphDirectory;
             }
 #else
-            return graphSearcher;
+            return graphDirectory;
 #endif
         }
     }
