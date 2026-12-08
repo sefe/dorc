@@ -337,7 +337,23 @@ namespace Dorc.PersistentData.Sources
                 return true;
             }
 
-            normalizedHost = candidate.TrimEnd('.');
+            var trimmed = candidate.Trim();
+            var unbracketed = trimmed.StartsWith('[') && trimmed.EndsWith(']') && trimmed.Length > 2
+                ? trimmed[1..^1]
+                : trimmed;
+
+            if (IPAddress.TryParse(unbracketed, out var parsedAddress))
+            {
+                var canonicalAddress = parsedAddress.IsIPv4MappedToIPv6
+                    ? parsedAddress.MapToIPv4()
+                    : parsedAddress;
+                normalizedHost = IPAddress.IsLoopback(canonicalAddress)
+                    ? "localhost"
+                    : canonicalAddress.ToString();
+                return true;
+            }
+
+            normalizedHost = trimmed.TrimEnd('.');
             return !string.IsNullOrWhiteSpace(normalizedHost);
         }
 

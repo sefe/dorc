@@ -464,6 +464,10 @@ namespace Dorc.Api.Tests.Controllers
         [DataRow(@"np:\\sql01\pipe\MSSQL$INST01\sql\query", @"sql01\INST01", true)]
         [DataRow(@"np:\\sql01\pipe\MSSQL$INST01\sql\query", @"sql01\INST02", false)]
         [DataRow(@"\\sql01\pipe\CustomAliasPipe", @"sql01\INST02", true)]
+        [DataRow("127.1", "127.0.0.1", true)]
+        [DataRow("2130706433", "localhost", true)]
+        [DataRow("2130706433", "127.0.0.1", true)]
+        [DataRow("10.5", "10.0.0.5", true)]
         public void SqlServerInstancesMatch_NormalizesHostProtocolPortAndInstanceScope(
             string left,
             string right,
