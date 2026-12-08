@@ -87,9 +87,9 @@ namespace Dorc.Core
 
         private GraphServiceClient BuildGraphClient()
         {
-            if (string.IsNullOrEmpty(_tenantId)) throw new ArgumentNullException("Azure tenantId is not configured");
-            if (string.IsNullOrEmpty(_clientId)) throw new ArgumentNullException("Azure clientId is not configured");
-            if (string.IsNullOrEmpty(_clientSecret)) throw new ArgumentNullException("Azure clientSecret is not configured");
+            if (string.IsNullOrEmpty(_tenantId)) throw new InvalidOperationException("Azure tenantId is not configured");
+            if (string.IsNullOrEmpty(_clientId)) throw new InvalidOperationException("Azure clientId is not configured");
+            if (string.IsNullOrEmpty(_clientSecret)) throw new InvalidOperationException("Azure clientSecret is not configured");
 
             try
             {
@@ -174,7 +174,7 @@ namespace Dorc.Core
         // the only structural guard on that path.
         internal static bool IsValidSearchTerm(string term)
         {
-            return term != null && Regex.IsMatch(term, @"\A[\p{L}\p{N}_.'\- ()&]+\z");
+            return term != null && Regex.IsMatch(term, @"\A[\p{L}\p{N}_.'@\- ()&]+\z");
         }
 
         public List<UserElementApiModel> Search(string objectName)
@@ -496,7 +496,17 @@ namespace Dorc.Core
 
             var graphClient = GetGraphClient();
 
-            var safeUsername = EscapeODataString(username);
+            var normalized = username.Trim();
+            const string externalSuffix = "(External)";
+            if (normalized.EndsWith(externalSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = normalized[..^externalSuffix.Length].Trim();
+            }
+
+            var safeUsername = EscapeODataString(normalized);
+            var filter = normalized.Contains('@')
+                ? $"accountEnabled eq true and (userPrincipalName eq '{safeUsername}' or mail eq '{safeUsername}')"
+                : $"accountEnabled eq true and (onPremisesSamAccountName eq '{safeUsername}' or userPrincipalName eq '{safeUsername}' or displayName eq '{safeUsername}')";
 
             try
             {
@@ -505,15 +515,20 @@ namespace Dorc.Core
                     {
                         requestConfiguration.Headers.Add("ConsistencyLevel", "eventual");
                         requestConfiguration.QueryParameters.Count = true;
-                        requestConfiguration.QueryParameters.Filter =
-                            $"startsWith(displayName,'{safeUsername}') or startsWith(mail,'{safeUsername}') or " +
-                            $"startsWith(onPremisesSamAccountName,'{safeUsername}') or " +
-                            $"startsWith(userPrincipalName,'{safeUsername}')";
+                        requestConfiguration.QueryParameters.Top = 2;
+                        requestConfiguration.QueryParameters.Filter = filter;
                         requestConfiguration.QueryParameters.Select =
-                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled", "onPremisesSecurityIdentifier" };
+                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled", "onPremisesSecurityIdentifier", "onPremisesSamAccountName" };
                     }).GetAwaiter().GetResult();
 
-                var activeUser = users?.Value?.FirstOrDefault(u => u.AccountEnabled == true);
+                var activeUsers = users?.Value?.Where(u => u.AccountEnabled == true).ToList();
+                if (activeUsers != null && activeUsers.Count > 1)
+                {
+                    _log.LogError("GetUserData resolved to multiple active Entra accounts; refusing to pick one");
+                    throw new ArgumentException("Ambiguous user lookup: multiple accounts matched the requested user!");
+                }
+
+                var activeUser = activeUsers?.FirstOrDefault();
                 if (activeUser != null)
                 {
                     return new UserElementApiModel
@@ -522,10 +537,15 @@ namespace Dorc.Core
                         DisplayName = activeUser.DisplayName,
                         Pid = activeUser.Id,
                         Sid = activeUser.OnPremisesSecurityIdentifier,
+                        SamAccountName = activeUser.OnPremisesSamAccountName,
                         IsGroup = false,
                         Email = activeUser.Mail ?? activeUser.UserPrincipalName
                     };
                 }
+            }
+            catch (ArgumentException)
+            {
+                throw;
             }
             catch (ApiException ex) when (ex.ResponseStatusCode == (int)System.Net.HttpStatusCode.NotFound)
             {
@@ -566,10 +586,15 @@ namespace Dorc.Core
 
             if (string.IsNullOrEmpty(graphUserId))
             {
-                // Unresolvable caller: return the raw input only. Every consumer treats a
-                // short list as deny, so this fails closed rather than throwing a 500.
+                // Fail closed: returning [userId] could match username-based grants while
+                // omitting group denies and would get cached as a partial authorization list.
                 _log.LogWarning("Unable to resolve the requested user to an Entra object id");
-                return result;
+                throw new ArgumentException("Unable to resolve the requested user to an Entra object id.");
+            }
+
+            if (!result.Contains(graphUserId, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(graphUserId);
             }
 
             try
@@ -601,6 +626,8 @@ namespace Dorc.Core
                 var memberOf = graphClient.Users[graphUserId].TransitiveMemberOf.GraphGroup
                     .GetAsync(req =>
                     {
+                        req.Headers.Add("ConsistencyLevel", "eventual");
+                        req.QueryParameters.Count = true;
                         req.QueryParameters.Top = MaxPageSize;
                         req.QueryParameters.Select = new[] { "id", "onPremisesSecurityIdentifier" };
                     }).GetAwaiter().GetResult();
@@ -638,7 +665,10 @@ namespace Dorc.Core
 
                     memberOf = graphClient.Users[graphUserId].TransitiveMemberOf.GraphGroup
                         .WithUrl(memberOf.OdataNextLink)
-                        .GetAsync().GetAwaiter().GetResult();
+                        .GetAsync(req =>
+                        {
+                            req.Headers.Add("ConsistencyLevel", "eventual");
+                        }).GetAwaiter().GetResult();
                 }
             }
             catch (Exception ex)
@@ -675,9 +705,11 @@ namespace Dorc.Core
                         // ResolveUserIdFromName: granting membership against whichever of two
                         // same-named groups Graph returned first would be an authz decision
                         // made by result ordering.
+                        requestConfiguration.Headers.Add("ConsistencyLevel", "eventual");
+                        requestConfiguration.QueryParameters.Count = true;
                         requestConfiguration.QueryParameters.Top = 2;
                         requestConfiguration.QueryParameters.Filter =
-                            $"displayName eq '{safeGroup}' or mailNickname eq '{safeGroup}'";
+                            $"displayName eq '{safeGroup}' or mailNickname eq '{safeGroup}' or onPremisesSamAccountName eq '{safeGroup}'";
                         requestConfiguration.QueryParameters.Select = new[] { "id" };
                     }).GetAwaiter().GetResult();
 

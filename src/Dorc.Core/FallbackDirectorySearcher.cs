@@ -34,16 +34,16 @@ namespace Dorc.Core
             => Invoke(s => s.GetUserData(name), nameof(GetUserData));
 
         public UserElementApiModel GetUserDataById(string id)
-            => Invoke(s => s.GetUserDataById(id), nameof(GetUserDataById));
+            => Invoke(s => s.GetUserDataById(id), nameof(GetUserDataById), allowFallback: !Guid.TryParse(id, out _));
 
         public List<string> GetSidsForUser(string username)
-            => Invoke(s => s.GetSidsForUser(username), nameof(GetSidsForUser));
+            => Invoke(s => s.GetSidsForUser(username), nameof(GetSidsForUser), allowFallback: !Guid.TryParse(username, out _));
 
         public string? GetGroupSidIfUserIsMemberRecursive(string userName, string groupName, string domainName)
             => Invoke(s => s.GetGroupSidIfUserIsMemberRecursive(userName, groupName, domainName),
                 nameof(GetGroupSidIfUserIsMemberRecursive));
 
-        private T Invoke<T>(Func<IActiveDirectorySearcher, T> call, string operation)
+        private T Invoke<T>(Func<IActiveDirectorySearcher, T> call, string operation, bool allowFallback = true)
         {
             try
             {
@@ -57,8 +57,22 @@ namespace Dorc.Core
                 // Graph health and replay guard-rejected input against the LDAP path.
                 throw;
             }
+            catch (UnauthorizedAccessException)
+            {
+                // Permission/authorization failures (e.g. 401/403) are not transient
+                // availability outages and must not be silently masked by falling back.
+                throw;
+            }
             catch (Exception primaryEx)
             {
+                if (!allowFallback)
+                {
+                    _log.LogWarning(primaryEx,
+                        "{Operation} failed against {Primary}; skipping {Fallback} because the input identifier is an Entra GUID.",
+                        operation, _primary.GetType().Name, _fallback.GetType().Name);
+                    throw;
+                }
+
                 _log.LogWarning(primaryEx,
                     "{Operation} failed against {Primary}; falling back to {Fallback}.",
                     operation, _primary.GetType().Name, _fallback.GetType().Name);

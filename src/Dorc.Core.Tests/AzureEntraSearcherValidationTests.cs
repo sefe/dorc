@@ -40,6 +40,7 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(AzureEntraSearcher.IsValidSearchTerm("Smith (Contractor)"));
             Assert.IsTrue(AzureEntraSearcher.IsValidSearchTerm("O'Brien-Smith"));
             Assert.IsTrue(AzureEntraSearcher.IsValidSearchTerm("user_123.test"));
+            Assert.IsTrue(AzureEntraSearcher.IsValidSearchTerm("alice@contoso.com"));
         }
 
         [TestMethod]

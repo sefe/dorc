@@ -33,7 +33,7 @@ namespace Dorc.Api.Services
                 .Select(e => new GroupSearchResult
                 {
                     DisplayName = e.DisplayName,
-                    FullLogonName = $@"{domainName}\{e.SamAccountName ?? e.DisplayName ?? e.Username}"
+                    FullLogonName = $@"{domainName}\{e.SamAccountName ?? e.Username ?? e.DisplayName}"
                 })
                 .ToList();
         }

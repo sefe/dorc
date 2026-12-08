@@ -5,7 +5,9 @@ using Dorc.Core.Account;
 using Dorc.Core.BuildServer;
 using Dorc.Core.Configuration;
 using Dorc.Core.Interfaces;
+#if INCLUDE_WINDOWS_AD_FALLBACK
 using Dorc.Core.Windows;
+#endif
 using Lamar;
 
 namespace Dorc.Api.Services
@@ -53,6 +55,7 @@ namespace Dorc.Api.Services
                 return graphSearcher;
             }
 
+#if INCLUDE_WINDOWS_AD_FALLBACK
             var log = loggerFactory.CreateLogger<FallbackDirectorySearcher>();
             var domainName = config.GetConfigurationDomainNameIntra();
             if (string.IsNullOrWhiteSpace(domainName))
@@ -77,6 +80,9 @@ namespace Dorc.Api.Services
                     domainName);
                 return graphSearcher;
             }
+#else
+            return graphSearcher;
+#endif
         }
     }
 }

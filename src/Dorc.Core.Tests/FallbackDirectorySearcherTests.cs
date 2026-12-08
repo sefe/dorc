@@ -122,5 +122,34 @@ namespace Dorc.Core.Tests
 
             CollectionAssert.AreEqual(new List<string> { "S-1-5-21-1-2-3-1104" }, sids);
         }
+
+        [TestMethod]
+        public void PrimaryThrowsUnauthorizedAccessException_NoFallback()
+        {
+            var primary = new StubSearcher { Throws = new UnauthorizedAccessException("forbidden") };
+            var fallback = new StubSearcher { UserData = new UserElementApiModel { Username = "bob" } };
+
+            Assert.ThrowsExactly<UnauthorizedAccessException>(
+                () => Build(primary, fallback).GetUserData("bob"));
+            Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void EntraGuidInput_PrimaryThrows_SkipsAdFallback()
+        {
+            var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
+            var fallback = new StubSearcher
+            {
+                UserData = new UserElementApiModel { Username = "should-not-run" },
+                Sids = new List<string> { "S-1-5-21-1-2-3-1104" }
+            };
+            var entraOid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetUserDataById(entraOid));
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetSidsForUser(entraOid));
+            Assert.AreEqual(0, fallback.Calls);
+        }
     }
 }
