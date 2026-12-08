@@ -55,7 +55,8 @@ namespace Dorc.Api.Services
                     throw new WorkerRequestRejectedException(ExtractErrorMessage(detail));
                 }
 
-                if ((int)response.StatusCode >= 500)
+                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    || (int)response.StatusCode >= 500)
                 {
                     throw new WorkerUnavailableException(endpoint);
                 }
