@@ -33,10 +33,67 @@ using System.Text.Json.Serialization;
 const string dorcCorsRefDataPolicy = "DOrcCORSRefData";
 const string apiScopeAuthorizationPolicy = "ApiGlobalScopeAuthorizationPolicy";
 
+if (args.Length >= 2 && string.Equals(args[0], "--export-swagger", StringComparison.OrdinalIgnoreCase))
+{
+    var swaggerConfig = new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AppSettings:OAuth2:Authority"] = "https://identityserver:5200",
+            ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc-api-np.manage"
+        })
+        .Build();
+    var swaggerSettings = new ConfigurationSettings(swaggerConfig);
+    var swaggerBuilder = WebApplication.CreateBuilder();
+    swaggerBuilder.Services
+        .AddControllers(opts =>
+        {
+            opts.OutputFormatters.RemoveType<StringOutputFormatter>();
+        })
+        .AddJsonOptions(opts =>
+        {
+            opts.JsonSerializerOptions.PropertyNamingPolicy = null;
+            opts.JsonSerializerOptions.MaxDepth = 64;
+            opts.JsonSerializerOptions.IncludeFields = true;
+            opts.JsonSerializerOptions.Converters.Add(new ExceptionJsonConverter());
+            opts.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+            opts.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
+        });
+    swaggerBuilder.Services.AddEndpointsApiExplorer();
+    AddSwaggerGen(swaggerBuilder.Services, swaggerSettings);
+
+    await using var swaggerApp = swaggerBuilder.Build();
+    var swaggerProvider = swaggerApp.Services.GetRequiredService<Swashbuckle.AspNetCore.Swagger.ISwaggerProvider>();
+    var doc = swaggerProvider.GetSwagger("v1");
+    await using var stringWriter = new StringWriter();
+    var jsonWriter = new Microsoft.OpenApi.Writers.OpenApiJsonWriter(stringWriter);
+    doc.SerializeAsV3(jsonWriter);
+    var json = stringWriter.ToString().Replace("\r\n", "\n");
+    if (!json.EndsWith('\n'))
+    {
+        json += "\n";
+    }
+    var outputPath = Path.GetFullPath(args[1]);
+    var outputDir = Path.GetDirectoryName(outputPath);
+    if (!string.IsNullOrEmpty(outputDir) && !Directory.Exists(outputDir) && !Path.IsPathRooted(args[1]))
+    {
+        var siblingWebPath = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "dorc-web", args[1]));
+        var siblingWebDir = Path.GetDirectoryName(siblingWebPath);
+        if (!string.IsNullOrEmpty(siblingWebDir) && Directory.Exists(siblingWebDir))
+        {
+            outputPath = siblingWebPath;
+        }
+    }
+    await File.WriteAllTextAsync(outputPath, json, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddTransient<Dorc.PersistentData.Sources.DeploymentDefinitions>();
+builder.Services.AddTransient<Dorc.PersistentData.Sources.Interfaces.IDeploymentDefinitions, Dorc.PersistentData.Sources.DeploymentDefinitions>();
 var configBuilder = new ConfigurationBuilder()
     .AddJsonFile("appsettings.json")
     .AddJsonFile("loggerSettings.json", optional:false, reloadOnChange: true)
+    .AddConfiguration(builder.Configuration)
     .Build();
 
 var configurationSettings = new ConfigurationSettings(configBuilder);
@@ -156,7 +213,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
     string? authority = configurationSettings.GetOAuthAuthority();
     string dorcApiResourceName = configurationSettings.GetOAuthApiResourceName();
     string dorcApiGlobalScope = configurationSettings.GetOAuthApiGlobalScope();
-    
+
     // Get DORC API secret from secrets manager
     string dorcApiSecret = secretsReader.GetDorcApiSecret();
 
@@ -202,6 +259,21 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
             options.ClientId = dorcApiResourceName;
             options.ClientSecret = dorcApiSecret;
             options.NameClaimType = "name";
+            options.TokenRetriever = request =>
+            {
+                var headerToken = IdentityModel.AspNetCore.OAuth2Introspection.TokenRetrieval.FromAuthorizationHeader()(request);
+                if (!string.IsNullOrEmpty(headerToken))
+                {
+                    return headerToken;
+                }
+
+                if (request.Path.StartsWithSegments("/hubs", StringComparison.OrdinalIgnoreCase))
+                {
+                    return IdentityModel.AspNetCore.OAuth2Introspection.TokenRetrieval.FromQueryString("access_token")(request);
+                }
+
+                return null;
+            };
         });
 
     builder.Services.AddAuthorization(options =>
@@ -210,7 +282,30 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
         options.AddPolicy(apiScopeAuthorizationPolicy, policy =>
         {
             policy.RequireAuthenticatedUser();
-            policy.RequireClaim("scope", dorcApiGlobalScope);
+
+            // The scope requirement applies to bearer-token requests only. In combined
+            // OAuth+WinAuth mode a Windows-authenticated principal carries no scope claim,
+            // so requiring one unconditionally would deny every Windows user. The
+            // discriminator is the same one the authentication forwarder uses
+            // (HttpContext.GetAuthenticationScheme), so the policy cannot diverge from the
+            // scheme that actually authenticated the request. A request that cannot be
+            // inspected falls back to requiring the scope, so the failure direction is
+            // refusal rather than admission.
+            //
+            // In OAuth-only mode every request is bearer, so this is equivalent to the
+            // RequireClaim it replaces.
+            policy.RequireAssertion(context =>
+            {
+                if (!registerOwnReader &&
+                    context.Resource is HttpContext httpContext &&
+                    httpContext.GetAuthenticationScheme() != JwtBearerDefaults.AuthenticationScheme)
+                {
+                    return true;
+                }
+
+                return context.User.FindAll("scope").Any(c =>
+                    c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope));
+            });
         });
     });
 }
@@ -238,10 +333,15 @@ static void ConfigureBoth(WebApplicationBuilder builder, IConfigurationSettings 
 static void AddSwaggerGen(IServiceCollection services, IConfigurationSettings configurationSettings)
 {
     string? authority = configurationSettings.GetOAuthAuthority();
+    if (string.IsNullOrWhiteSpace(authority))
+    {
+        authority = "https://identityserver:5200";
+    }
     string dorcApiGlobalScope = configurationSettings.GetOAuthApiGlobalScope();
-    
+
     services.AddSwaggerGen(options =>
     {
+        options.EnableAnnotations();
         // Always configure OAuth2 for Swagger UI regardless of auth scheme
         options.AddSecurityDefinition("oauth2", new OpenApiSecurityScheme
         {
@@ -365,6 +465,29 @@ builder.Services.AddSingleton<Dorc.Core.Interfaces.IFallbackDeploymentEventPubli
     Dorc.Api.Events.FallbackDeploymentEventPublisher>();
 builder.Services.AddSingleton<IDeploymentSubscriptionsGroupTracker, DeploymentSubscriptionsGroupTracker>();
 
+// Terraform stock-template catalog. Manifest YAMLs are published from the
+// private dorc-terraform-modules repository and delivered at install time to
+// the directory named by Terraform:Catalog:ManifestsDirectory (MSI property
+// DORC.TERRAFORM.CATALOG.MANIFESTS.DIRECTORY). When unset the API falls back
+// to a stock-modules-manifests/ directory beside the binaries. The runner
+// also reads its own catalog binding; this binding is for
+// the API surface that exposes templates to the dorc-web UI.
+builder.Services.AddSingleton<Dorc.Terraform.Catalog.IParameterValidator, Dorc.Terraform.Catalog.ParameterValidator>();
+builder.Services.AddSingleton<Dorc.Terraform.Catalog.ITemplateCatalog>(sp =>
+{
+    var configured = configBuilder.GetValue<string>("Terraform:Catalog:ManifestsDirectory");
+    var dir = string.IsNullOrWhiteSpace(configured)
+        ? Path.Join(AppContext.BaseDirectory, "stock-modules-manifests")
+        : configured;
+    var logger = sp.GetRequiredService<ILogger<Dorc.Terraform.Catalog.GitTemplateCatalog>>();
+    if (!Directory.Exists(dir))
+    {
+        logger.LogWarning(
+            "Terraform catalog manifests directory '{ManifestsDirectory}' does not exist; the module catalog will be empty until manifests are delivered there.",
+            dir);
+    }
+    return new Dorc.Terraform.Catalog.GitTemplateCatalog(dir, logger);
+});
 // Master Kafka switch. When false, the API skips Kafka producer / consumer
 // wiring and IDeploymentEventsPublisher resolves to the
 // DirectDeploymentEventPublisher registered above (SignalR-only path).
@@ -476,13 +599,24 @@ app.UseAuthorization();
 app.UseMiddleware<WinAuthLoggingMiddleware>();
 
 var endpointConventionBuilder = app.MapControllers();
-if (authenticationScheme is ConfigAuthScheme.OAuth)
+var hubEndpointBuilder = app.MapHub<DeploymentsHub>("/hubs/deployments");
+// Enforce Authorization Policy [see constant 'apiScopeAuthorizationPolicy'] on all the
+// Controllers and SignalR Hubs. This must cover ConfigAuthScheme.Both as well as OAuth: Both is the distinct
+// string "OAuth+WinAuth", so an exact match against OAuth alone silently skipped the policy
+// and left bearer tokens unchecked for scope in combined mode. The policy itself exempts
+// Windows-authenticated requests, so applying it in Both mode does not deny them. This only
+// attaches authorization to an already configured mode; it does not register or enable
+// Windows authentication.
+if (authenticationScheme is ConfigAuthScheme.OAuth or ConfigAuthScheme.Both)
 {
-    // Enforce Authorization Policy [see constant 'apiScopeAuthorizationPolicy'] to all the Controllers
     endpointConventionBuilder.RequireAuthorization(apiScopeAuthorizationPolicy);
+    hubEndpointBuilder.RequireAuthorization(apiScopeAuthorizationPolicy);
+}
+else
+{
+    hubEndpointBuilder.RequireAuthorization();
 }
 
-// Map SignalR hub
-app.MapHub<DeploymentsHub>("/hubs/deployments");
-
 app.Run();
+
+public partial class Program { }

@@ -1,6 +1,10 @@
-import { HubConnection, HubConnectionBuilder } from "@microsoft/signalr";
-import AppConfig, { appConfig } from "../../app-config";
-import { OAUTH_SCHEME, oauthServiceContainer } from "../../services/Account/OAuthService";
+import { HubConnection, HubConnectionBuilder } from '@microsoft/signalr';
+import AppConfig, { appConfig } from '../../app-config';
+import {
+  OAUTH_SCHEME,
+  oauthServiceContainer
+} from '../../services/Account/OAuthService';
+import { monitorHubReconnectPolicy } from '../../helpers/monitor-hub-connection';
 
 export class DeploymentHub {
   private static hubConnection: HubConnection;
@@ -15,24 +19,32 @@ export class DeploymentHub {
         .withUrl(url, {
           accessTokenFactory: () => {
             const user = oauthServiceContainer.service.signedInUser;
-            if (user) return user.access_token;
-            // Fallback: attempt to load user asynchronously
+            if (user && !user.expired) return user.access_token;
+            // Fallback: attempt to load or renew user asynchronously
             return new Promise<string>(resolve => {
               oauthServiceContainer.service.getUser().subscribe(u => {
-                resolve(u?.access_token ?? "");
+                if (u && !u.expired) {
+                  resolve(u.access_token);
+                  return;
+                }
+                void oauthServiceContainer.service
+                  .recoverExpiredSession()
+                  .then(renewed =>
+                    resolve(renewed?.access_token ?? u?.access_token ?? '')
+                  );
               });
             });
           }
         })
-        .withAutomaticReconnect()
+        .withAutomaticReconnect(monitorHubReconnectPolicy)
         .build();
     } else {
       this.hubConnection = new HubConnectionBuilder()
         .withUrl(url)
-        .withAutomaticReconnect()
+        .withAutomaticReconnect(monitorHubReconnectPolicy)
         .build();
     }
-    
+
     return this.hubConnection;
   }
 
