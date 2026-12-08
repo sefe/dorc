@@ -208,6 +208,16 @@ namespace Dorc.Monitor
             using (var pipeCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (var securityContext = contextBuilder.Build(credential.Password))
             {
+                if (terreformOperation == TerraformRunnerOperations.ApplyPlan)
+                {
+                    // Verify the plan-time execution principal SID before starting the pipe or
+                    // staging artifacts so a rebound environment's new Runner account never gets
+                    // read access to artifacts produced under the previous principal.
+                    TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(
+                        _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id),
+                        securityContext.PrincipalSid);
+                }
+
                 var startedScriptGroupPipeName = $"DOrcMonitor-{HostInstanceId.Value}-{requestId}";
                 // The script group is made available to the account the Runner will be started
                 // as, taken from the same credential resolution that built the process security
@@ -285,9 +295,6 @@ namespace Dorc.Monitor
                         TerraformPlanArtifactIntegrity.Verify(
                             _requestsPersistentSource.GetTerraformPlanApproval(deploymentResult.Id),
                             requestId, deploymentResult.Id, terraformPlanFilePath, planSourceArchiveFilePath);
-                        TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(
-                            _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id),
-                            securityContext.PrincipalSid);
                         postApplyOutcome = new Dorc.PersistentData.Model.TerraformDeploymentOutcome
                         {
                             DeploymentResultId = deploymentResult.Id

@@ -1,5 +1,6 @@
 using Dorc.Monitor.Pipes;
 using Microsoft.Extensions.Logging;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -26,6 +27,9 @@ namespace Dorc.Monitor.Security
     internal static class TerraformPlanStorage
     {
         internal const string DirectoryName = "terraform-plans-v2";
+
+        private static readonly ConcurrentDictionary<string, byte> ActiveDispatchDirectories =
+            new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         /// <summary>
         /// Computes an instance-scoped staging root under a fresh Monitor-controlled parent
@@ -88,11 +92,44 @@ namespace Dorc.Monitor.Security
                 // exercisable off it. No restriction is applied here, so it must never be the
                 // production path.
                 Directory.CreateDirectory(resultDir);
+                ActiveDispatchDirectories.TryAdd(NormalizeDirectoryPath(resultDir), 0);
                 return resultDir;
             }
 
             Restrict(planStorageRoot, resultDir, readerIdentity, logger);
+            ActiveDispatchDirectories.TryAdd(NormalizeDirectoryPath(resultDir), 0);
             return resultDir;
+        }
+
+        public static void ReconcileOnStartup(
+            string dorcProgramDataRoot,
+            ILogger logger,
+            string? instanceScope = null)
+        {
+            if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(dorcProgramDataRoot))
+            {
+                return;
+            }
+
+            var planStorageRoot = ResolvePlanStorageRoot(dorcProgramDataRoot, instanceScope);
+            try
+            {
+                RestrictedDirectory.ReconcileSharedRootTraverseAccess(
+                    planStorageRoot,
+                    isActiveDirectory: childPath => ActiveDispatchDirectories.ContainsKey(NormalizeDirectoryPath(childPath)),
+                    onAbandonedDirectoryFailure: (abandonedPath, ex) =>
+                        logger.LogWarning(
+                            ex,
+                            "Quarantined abandoned Terraform plan staging directory '{PlanStorageDir}' on startup but could not delete it.",
+                            abandonedPath));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Could not reconcile Terraform plan storage root '{PlanStorageRoot}' on startup.",
+                    planStorageRoot);
+            }
         }
 
         public static void ReconcileSharedRootTraverseAccess(
@@ -110,7 +147,7 @@ namespace Dorc.Monitor.Security
             {
                 RestrictedDirectory.ReconcileSharedRootTraverseAccess(planStorageRoot);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
                 logger.LogWarning(
                     ex,
@@ -134,7 +171,8 @@ namespace Dorc.Monitor.Security
             {
                 string expectedRoot = Path.TrimEndingDirectorySeparator(
                     Path.GetFullPath(ResolvePlanStorageRoot(dorcProgramDataRoot, instanceScope)));
-                string candidatePath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(resultDir));
+                string candidatePath = NormalizeDirectoryPath(resultDir);
+                ActiveDispatchDirectories.TryRemove(candidatePath, out _);
                 string? candidateParent = Path.GetDirectoryName(candidatePath);
 
                 if (string.IsNullOrEmpty(candidateParent)
@@ -169,6 +207,9 @@ namespace Dorc.Monitor.Security
                     resultDir);
             }
         }
+
+        private static string NormalizeDirectoryPath(string path) =>
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
         private static string ResolvePlanStorageRoot(string dorcProgramDataRoot, string? instanceScope)
         {

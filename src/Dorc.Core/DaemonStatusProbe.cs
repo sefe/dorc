@@ -395,12 +395,16 @@ namespace Dorc.Core
 
             if (!TryResolveMappedTarget(environment, daemonStatus, out var matchedServer, out var matchedDaemon))
             {
+                var serverName = LogText.SingleLine(daemonStatus.ServerName);
+                var daemonName = LogText.SingleLine(daemonStatus.DaemonName);
+                var environmentName = LogText.SingleLine(environment.EnvironmentName);
                 _logger.LogError(
                     "Refusing daemon action for unmapped target server '{ServerName}' / daemon '{DaemonName}' on environment '{EnvironmentName}'.",
-                    LogText.SingleLine(daemonStatus.ServerName),
-                    LogText.SingleLine(daemonStatus.DaemonName),
-                    LogText.SingleLine(environment.EnvironmentName));
-                return null;
+                    serverName,
+                    daemonName,
+                    environmentName);
+                throw new InvalidOperationException(
+                    $"Service '{daemonName}' on server '{serverName}' must be mapped to environment '{environmentName}' before it can be controlled.");
             }
 
             using var credential = GetCredential(environment);

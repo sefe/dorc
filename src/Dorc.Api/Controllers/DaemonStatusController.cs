@@ -74,6 +74,7 @@ namespace Dorc.Api.Controllers
         /// <returns>New DaemonStatusApiModel object</returns>
         [HttpPut]
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(DaemonStatusApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string))]
         [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, Type = typeof(string))]
         public IActionResult PutDaemonState([FromBody] DaemonStatusApiModel value)
         {
@@ -91,6 +92,10 @@ namespace Dorc.Api.Controllers
             catch (NonEnoughRightsException)
             {
                 throw;
+            }
+            catch (InvalidOperationException e)
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, e.Message);
             }
             catch (Exception e)
             {

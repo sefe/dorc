@@ -1307,21 +1307,23 @@ namespace Dorc.Core.Tests
                 Status = "Starting"
             }, principal));
 
-            Assert.IsNull(probe.ChangeDaemonState(new DaemonStatus
+            var unmappedServerEx = Assert.ThrowsExactly<InvalidOperationException>(() => probe.ChangeDaemonState(new DaemonStatus
             {
                 EnvName = "PROD-EU",
                 ServerName = "unmapped-server",
                 DaemonName = "MappedService",
                 Status = "Starting"
             }, principal));
+            StringAssert.Contains(unmappedServerEx.Message, "must be mapped");
 
-            Assert.IsNull(probe.ChangeDaemonState(new DaemonStatus
+            var unmappedDaemonEx = Assert.ThrowsExactly<InvalidOperationException>(() => probe.ChangeDaemonState(new DaemonStatus
             {
                 EnvName = "PROD-EU",
                 ServerName = "mapped-server",
                 DaemonName = "UnmappedService",
                 Status = "Starting"
             }, principal));
+            StringAssert.Contains(unmappedDaemonEx.Message, "must be mapped");
 
             credentialSource.DidNotReceiveWithAnyArgs().Resolve(default, (string?)default);
         }

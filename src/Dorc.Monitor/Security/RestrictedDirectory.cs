@@ -145,8 +145,16 @@ namespace Dorc.Monitor.Security
         /// one currently active child staging directory. Call after removing a staging directory
         /// and on Monitor startup to prevent retired Runner accounts from accumulating in the
         /// Windows ACL.
+        ///
+        /// When <paramref name="isActiveDirectory"/> is supplied (for example on Monitor startup),
+        /// any non-reparse child staging directory it reports as inactive is removed — or, if
+        /// locked, quarantined to privileged accounts only — before rebuilding the root's traverse
+        /// permissions, without touching live dispatches.
         /// </summary>
-        public static void ReconcileSharedRootTraverseAccess(string path)
+        public static void ReconcileSharedRootTraverseAccess(
+            string path,
+            Func<string, bool>? isActiveDirectory = null,
+            Action<string, Exception>? onAbandonedDirectoryFailure = null)
         {
             lock (SharedRootAclLock)
             {
@@ -167,6 +175,12 @@ namespace Dorc.Monitor.Security
                         var childInfo = new DirectoryInfo(childPath);
                         if (!childInfo.Exists || (childInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                         {
+                            continue;
+                        }
+
+                        if (isActiveDirectory is not null && !isActiveDirectory(childPath))
+                        {
+                            RemoveOrQuarantineAbandonedDirectory(childInfo, onAbandonedDirectoryFailure);
                             continue;
                         }
 
@@ -202,6 +216,28 @@ namespace Dorc.Monitor.Security
                 }
 
                 new DirectoryInfo(path).SetAccessControl(security);
+            }
+        }
+
+        private static void RemoveOrQuarantineAbandonedDirectory(
+            DirectoryInfo childInfo,
+            Action<string, Exception>? onFailure)
+        {
+            try
+            {
+                // Strip non-privileged Runner accounts first so even if recursive deletion is
+                // partially blocked by an open handle, the abandoned plan is immediately
+                // quarantined to Monitor/SYSTEM/Administrators only.
+                childInfo.SetAccessControl(BuildSecurity([]));
+                childInfo.Delete(recursive: true);
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException)
+            {
+                // Already removed concurrently.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                onFailure?.Invoke(childInfo.FullName, ex);
             }
         }
 

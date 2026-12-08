@@ -463,6 +463,17 @@ namespace Dorc.Monitor.Tests
                 Assert.ThrowsExactly<InvalidOperationException>(() => RestrictedDirectory.Ensure(childUnderJunction));
                 Assert.ThrowsExactly<InvalidOperationException>(() => RestrictedDirectory.EnsureSharedRootWithTraverse(junctionDir, CurrentUser));
                 Assert.ThrowsExactly<InvalidOperationException>(() => RestrictedDirectory.ReconcileSharedRootTraverseAccess(junctionDir));
+
+                // Startup reconciliation must log and skip rather than aborting Monitor startup,
+                // while EnsureRestricted remains fail-closed.
+                var logger = Substitute.For<ILogger>();
+                TerraformPlanStorage.ReconcileOnStartup(junctionDir, logger);
+                TerraformPlanStorage.ReconcileSharedRootTraverseAccess(junctionDir, logger);
+                Assert.ThrowsExactly<InvalidOperationException>(() => TerraformPlanStorage.EnsureRestricted(
+                    junctionDir,
+                    42,
+                    new ScriptGroupReaderIdentity(domain: null, CurrentAccountName),
+                    logger));
             }
             finally
             {
@@ -470,6 +481,44 @@ namespace Dorc.Monitor.Tests
                 {
                     Directory.Delete(junctionDir, recursive: false);
                 }
+            }
+        }
+
+        [TestMethod]
+        public void ReconcileOnStartupRemovesAbandonedDirectoriesWhilePreservingLiveDispatches()
+        {
+            var abandonedSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
+            var liveSid = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var liveAccount = ((NTAccount)liveSid.Translate(typeof(NTAccount))).Value;
+            var logger = Substitute.For<ILogger>();
+
+            var planStorageRoot = TerraformPlanStorage.ResolveInstanceRoot(_scratch, "DOrc.StartupTest", isProduction: false);
+            var abandonedDir = Path.Join(planStorageRoot, "999-abandoned");
+            RestrictedDirectory.EnsureIsolatedChild(planStorageRoot, abandonedDir, abandonedSid);
+            File.WriteAllText(Path.Join(abandonedDir, "stale.tfplan"), "stale-plan");
+
+            var liveDir = TerraformPlanStorage.EnsureRestricted(
+                _scratch,
+                998,
+                new ScriptGroupReaderIdentity(domain: null, liveAccount),
+                logger,
+                instanceScope: "DOrc.StartupTest");
+
+            try
+            {
+                Assert.IsTrue(Directory.Exists(abandonedDir));
+                Assert.IsNotEmpty(RulesFor(planStorageRoot, abandonedSid));
+
+                TerraformPlanStorage.ReconcileOnStartup(_scratch, logger, instanceScope: "DOrc.StartupTest");
+
+                Assert.IsFalse(Directory.Exists(abandonedDir));
+                Assert.IsEmpty(RulesFor(planStorageRoot, abandonedSid));
+                Assert.IsTrue(Directory.Exists(liveDir));
+                Assert.IsNotEmpty(RulesFor(planStorageRoot, liveSid));
+            }
+            finally
+            {
+                TerraformPlanStorage.CleanupResultDirectory(liveDir, _scratch, logger, instanceScope: "DOrc.StartupTest");
             }
         }
     }
