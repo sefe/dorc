@@ -109,7 +109,7 @@ namespace Dorc.Core.VariableResolution
                         return literal.ToString();
                     }
 
-                    if (character is '\r' or '\n')
+                    if (character is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029')
                     {
                         throw Refuse("raw line terminators are not permitted inside string literals; use \\r or \\n.");
                     }
