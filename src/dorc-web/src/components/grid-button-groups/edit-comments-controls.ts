@@ -2,19 +2,20 @@ import { Button } from '@vaadin/button';
 import { GridItemModel } from '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/icons/vaadin-icons';
-import '@vaadin/vaadin-lumo-styles/icons.js';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import { css, LitElement } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import { RefDataEnvironmentsHistoryApi } from '../../apis/dorc-api/apis';
 import { EnvironmentHistoryApiModel } from '../../apis/dorc-api/models';
+import '@vaadin/button';
+import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
 
 @customElement('edit-comments-controls')
 export class EditCommentsControls extends LitElement {
   @property({ type: Object }) model:
-    | GridItemModel<EnvironmentHistoryApiModel>
-    | undefined;
+    GridItemModel<EnvironmentHistoryApiModel> | undefined;
 
   @property({ type: Boolean }) editHidden = false;
 
@@ -48,7 +49,7 @@ export class EditCommentsControls extends LitElement {
           focus-target
           @click="${this._editClick}"
         >
-          <vaadin-icon icon="lumo:edit"></vaadin-icon>
+          <vaadin-icon icon="dorc:edit"></vaadin-icon>
         </vaadin-button>
         <vaadin-button
           aria-label="Save"
@@ -89,7 +90,7 @@ export class EditCommentsControls extends LitElement {
 
   _saveClick() {
     const envHistory = this.model?.item as EnvironmentHistoryApiModel;
-    const api = new RefDataEnvironmentsHistoryApi();
+    const api = new RefDataEnvironmentsHistoryApi(dorcApiConfiguration);
     api
       .refDataEnvironmentsHistoryPut({ environmentHistoryApiModel: envHistory })
       .subscribe(

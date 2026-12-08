@@ -22,6 +22,7 @@ export interface UserElementApiModel {
      */
     DisplayName?: string | null;
     /**
+     * @deprecated
      * @type {string}
      * @memberof UserElementApiModel
      */
@@ -46,4 +47,9 @@ export interface UserElementApiModel {
      * @memberof UserElementApiModel
      */
     Email?: string | null;
+    /**
+     * @type {string}
+     * @memberof UserElementApiModel
+     */
+    SamAccountName?: string | null;
 }
