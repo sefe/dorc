@@ -136,6 +136,25 @@ export class PageConfigValuesList extends ResponsiveMixin(PageElement) {
     });
   }
 
+  private applyUpdatedConfigValue(updated: ConfigValueApiModel): void {
+    if (updated.Id == null) {
+      return;
+    }
+
+    let replaced = false;
+    const next = this.configValues.map(item => {
+      if (item.Id === updated.Id) {
+        replaced = true;
+        return { ...item, ...updated };
+      }
+      return item;
+    });
+
+    if (replaced) {
+      this.setConfigValues(next);
+    }
+  }
+
   private updateConfigItem(updated: ConfigValueApiModel): void {
     const api = new RefDataConfigApi(dorcApiConfiguration);
     const id = updated.Id;
@@ -154,7 +173,8 @@ export class PageConfigValuesList extends ResponsiveMixin(PageElement) {
     this.setRowUpdating(id, true);
 
     api.refDataConfigPut({ id, configValueApiModel: updated }).subscribe({
-      next: () => {
+      next: (saved: ConfigValueApiModel) => {
+        this.applyUpdatedConfigValue(saved ?? updated);
         this.getConfigValuesList(() => this.setRowUpdating(id, false));
       },
       error: (err: any) => {
@@ -191,7 +211,10 @@ export class PageConfigValuesList extends ResponsiveMixin(PageElement) {
         }
       })
       .subscribe({
-        next: () => {
+        next: (saved: ConfigValueApiModel) => {
+          this.applyUpdatedConfigValue(
+            saved ?? { Id: id, VisibleToScripts: visibleToScripts }
+          );
           this.getConfigValuesList(() => this.setRowUpdating(id, false));
         },
         error: (err: any) => {

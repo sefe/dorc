@@ -1600,5 +1600,108 @@ namespace Dorc.Api.Tests
             Assert.AreEqual("simulated db failure", postException.Status);
             Assert.AreEqual(string.Empty, ((PropertyValueDto)postException.Item).Value);
         }
+
+        [TestMethod]
+        public void GetPropertyValues_UnscopedQuery_RedactsSecureValuesUnlessAuthorizedOnSourceEnv()
+        {
+            var user = new GenericPrincipal(new GenericIdentity("service-principal"), null);
+            var mockedApiSecurityService = Substitute.For<ISecurityPrivilegesChecker>();
+            var mockedPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
+            var mockedPropertyValuesPersistentSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockedClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+            mockedClaimsPrincipalReader.GetUserLogin(user).Returns("service-principal");
+            mockedClaimsPrincipalReader.GetSidsForUser(user).Returns(new List<string>());
+
+            mockedApiSecurityService.CanReadSecrets(user, "AllowedEnv").Returns(true);
+            mockedApiSecurityService.CanReadSecrets(user, "RestrictedEnv").Returns(false);
+            mockedPropertyEncryptor.DecryptValue("cipher-allowed").Returns("plain-allowed");
+            mockedPropertyEncryptor.DecryptValue("cipher-restricted").Returns("plain-restricted");
+
+            mockedPropertyValuesPersistentSource
+                .GetPropertyValuesForUser(string.Empty, "SecretKey", "service-principal", string.Empty)
+                .Returns(new[]
+                {
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "SecretKey", Secure = true },
+                        PropertyValueFilter = "AllowedEnv",
+                        Value = "cipher-allowed"
+                    },
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "SecretKey", Secure = true },
+                        PropertyValueFilter = "RestrictedEnv",
+                        Value = "cipher-restricted"
+                    }
+                });
+
+            var sut = new ScopedPropertyValueEditor(
+                mockedApiSecurityService,
+                mockedPropertyEncryptor,
+                Substitute.For<IPropertiesPersistentSource>(),
+                Substitute.For<IEnvironmentsPersistentSource>(),
+                mockedPropertyValuesPersistentSource,
+                Substitute.For<IPropertyValuesAuditPersistentSource>(),
+                Substitute.For<IRolePrivilegesChecker>(),
+                new MockedLog<ScopedPropertyValueEditor>(),
+                mockedClaimsPrincipalReader);
+
+            var results = sut.GetPropertyValues("SecretKey", string.Empty, user).ToList();
+
+            Assert.AreEqual(2, results.Count);
+            Assert.AreEqual("plain-allowed", results.Single(r => r.PropertyValueFilter == "AllowedEnv").Value);
+            Assert.AreEqual(string.Empty, results.Single(r => r.PropertyValueFilter == "RestrictedEnv").Value);
+        }
+
+        [TestMethod]
+        public void GetPropertyValues_CrossEnvironmentInheritance_RedactsParentSecretWhenCallerLacksParentReadSecrets()
+        {
+            var user = new GenericPrincipal(new GenericIdentity("service-principal"), null);
+            var mockedApiSecurityService = Substitute.For<ISecurityPrivilegesChecker>();
+            var mockedPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
+            var mockedPropertyValuesPersistentSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockedClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+            mockedClaimsPrincipalReader.GetUserLogin(user).Returns("service-principal");
+            mockedClaimsPrincipalReader.GetSidsForUser(user).Returns(new List<string>());
+
+            mockedApiSecurityService.CanReadSecrets(user, "ChildEnv").Returns(true);
+            mockedApiSecurityService.CanReadSecrets(user, "ParentEnv").Returns(false);
+            mockedPropertyEncryptor.DecryptValue("cipher-parent").Returns("plain-parent");
+            mockedPropertyEncryptor.DecryptValue("cipher-child").Returns("plain-child");
+
+            mockedPropertyValuesPersistentSource
+                .GetPropertyValuesForUser("ChildEnv", string.Empty, "service-principal", string.Empty)
+                .Returns(new[]
+                {
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "ParentSecret", Secure = true },
+                        PropertyValueFilter = "ParentEnv",
+                        Value = "cipher-parent"
+                    },
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "ChildSecret", Secure = true },
+                        PropertyValueFilter = "ChildEnv",
+                        Value = "cipher-child"
+                    }
+                });
+
+            var sut = new ScopedPropertyValueEditor(
+                mockedApiSecurityService,
+                mockedPropertyEncryptor,
+                Substitute.For<IPropertiesPersistentSource>(),
+                Substitute.For<IEnvironmentsPersistentSource>(),
+                mockedPropertyValuesPersistentSource,
+                Substitute.For<IPropertyValuesAuditPersistentSource>(),
+                Substitute.For<IRolePrivilegesChecker>(),
+                new MockedLog<ScopedPropertyValueEditor>(),
+                mockedClaimsPrincipalReader);
+
+            var results = sut.GetPropertyValues(string.Empty, "ChildEnv", user).ToList();
+
+            Assert.AreEqual(string.Empty, results.Single(r => r.Property.Name == "ParentSecret").Value);
+            Assert.AreEqual("plain-child", results.Single(r => r.Property.Name == "ChildSecret").Value);
+        }
     }
 }
