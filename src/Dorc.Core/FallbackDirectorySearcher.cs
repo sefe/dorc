@@ -32,7 +32,14 @@ namespace Dorc.Core
             => Invoke(s => s.Search(objectName), nameof(Search));
 
         public UserElementApiModel GetUserData(string name)
-            => Invoke(s => s.GetUserData(name), nameof(GetUserData));
+            // Fail closed on identity lookup: on-prem AD GetUserData uses prefix filters and
+            // returns the first active match, which could resolve an identity to a different
+            // account during a Graph outage (e.g. granting project ownership ACLs to the wrong user).
+            => Invoke(
+                s => s.GetUserData(name),
+                nameof(GetUserData),
+                allowFallback: false,
+                noFallbackReason: "on-prem AD GetUserData uses prefix matching and can resolve to a different account");
 
         public UserElementApiModel GetUserDataById(string id)
             => Invoke(

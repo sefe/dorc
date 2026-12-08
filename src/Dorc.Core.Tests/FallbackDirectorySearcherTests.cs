@@ -66,13 +66,25 @@ namespace Dorc.Core.Tests
         public void PrimaryThrows_FallbackAnswers()
         {
             var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
-            var fallback = new StubSearcher { UserData = new UserElementApiModel { Username = "bob" } };
+            var fallback = new StubSearcher { SearchResult = new List<UserElementApiModel> { new() { Username = "bob" } } };
 
-            var user = Build(primary, fallback).GetUserData("bob");
+            var users = Build(primary, fallback).Search("bob");
 
-            Assert.AreEqual("bob", user.Username);
+            Assert.AreEqual(1, users.Count);
+            Assert.AreEqual("bob", users[0].Username);
             Assert.AreEqual(1, primary.Calls);
             Assert.AreEqual(1, fallback.Calls);
+        }
+
+        [TestMethod]
+        public void GetUserData_PrimaryThrows_FailsClosedWithoutFallback()
+        {
+            var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
+            var fallback = new StubSearcher { UserData = new UserElementApiModel { Username = "alice.admin" } };
+
+            Assert.ThrowsExactly<InvalidOperationException>(
+                () => Build(primary, fallback).GetUserData("alice"));
+            Assert.AreEqual(0, fallback.Calls);
         }
 
         [TestMethod]
