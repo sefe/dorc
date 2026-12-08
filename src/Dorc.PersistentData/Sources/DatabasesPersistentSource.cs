@@ -254,7 +254,7 @@ namespace Dorc.PersistentData.Sources
                 return false;
             }
 
-            endpoint = new SqlServerEndpoint(normalizedHost, explicitPort, instanceName);
+            endpoint = new SqlServerEndpoint(normalizedHost, explicitPort, instanceName, IsNamedPipe: hasNamedPipePrefix);
             return true;
         }
 
