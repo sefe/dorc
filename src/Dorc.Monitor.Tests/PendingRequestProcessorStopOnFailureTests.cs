@@ -524,6 +524,52 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void Execute_WithholdsHiddenSecureScriptRootAndDeploymentLogDirFromScriptScope()
+        {
+            var processor = new PendingRequestProcessor(
+                mockLoggerFactory,
+                mockComponentProcessor,
+                mockVariableScopeOptionsResolver,
+                mockRequestsPersistentSource,
+                mockPropertyValuesPersistentSource,
+                mockEnvironmentsPersistentSource,
+                mockManageProjectsPersistentSource,
+                mockConfigValuesPersistentSource,
+                new PropertyEvaluator(),
+                mockEventsPublisher,
+                mockNotificationSink,
+                mockGitHubArtifactDownloader,
+                Substitute.For<ISourceHostAllowList>(),
+                new ScriptScopeConfigValues(new ConfigurationBuilder().Build()));
+
+            mockConfigValuesPersistentSource.GetConfigValue("ScriptRoot").Returns(@"C:\SecretScripts");
+            mockConfigValuesPersistentSource.GetConfigValue("DeploymentLogDir", Arg.Any<string>()).Returns(@"C:\SecretLogs");
+            mockConfigValuesPersistentSource.GetAllConfigValues(true).Returns(new[]
+            {
+                new ConfigValueApiModel { Key = "ScriptRoot", Value = @"C:\SecretScripts", Secure = true, VisibleToScripts = false },
+                new ConfigValueApiModel { Key = "DeploymentLogDir", Value = @"C:\SecretLogs", Secure = true, VisibleToScripts = false }
+            });
+
+            var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
+            var components = new List<ComponentApiModel> { comp1 };
+            SetupOrderedComponents(components);
+            IDictionary<string, VariableValue>? capturedProperties = null;
+            mockComponentProcessor.DeployComponent(
+                comp1, Arg.Any<DeploymentResultApiModel>(),
+                Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
+                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Do<IDictionary<string, VariableValue>>(props => capturedProperties = new Dictionary<string, VariableValue>(props)),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            processor.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
+
+            Assert.IsNotNull(capturedProperties);
+            Assert.IsFalse(capturedProperties.ContainsKey(PropertyValueScopeOptionsFixed.ScriptRoot));
+            Assert.IsFalse(capturedProperties.ContainsKey(PropertyValueScopeOptionsFixed.DeploymentLogDir));
+        }
+
+        [TestMethod]
         public void Execute_BlocksTokenInterpolationOfWithheldPropertyAndConfigValues()
         {
             var config = new ConfigurationBuilder()
