@@ -1,3 +1,4 @@
+using Dorc.ApiModel;
 using Dorc.Core.Connectivity;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
@@ -203,6 +204,18 @@ namespace Dorc.Monitor.Connectivity
 
                         if (string.IsNullOrWhiteSpace(database.ServerName) || string.IsNullOrWhiteSpace(database.Name))
                         {
+                            processedCount++;
+                            continue;
+                        }
+
+                        if (database.DatabaseType != DatabaseType.SqlServer)
+                        {
+                            _logger.LogDebug(
+                                "Skipping connectivity check for non-SQL Server database {DbName} on {ServerName} (ID: {DbId}, Type: {DatabaseType}).",
+                                SanitizeForLog(database.Name),
+                                SanitizeForLog(database.ServerName),
+                                database.Id,
+                                database.DatabaseType);
                             processedCount++;
                             continue;
                         }

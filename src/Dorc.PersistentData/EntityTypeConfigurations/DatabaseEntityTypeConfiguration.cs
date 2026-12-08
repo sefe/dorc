@@ -30,7 +30,10 @@ namespace Dorc.PersistentData.EntityTypeConfigurations
 
             builder
                 .Property(e => e.LastChecked)
-                .HasColumnName("LastChecked");
+                .HasColumnName("LastChecked")
+                .HasConversion(
+                    v => v,
+                    v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
 
             builder
                 .Property(e => e.IsReachable)
@@ -38,7 +41,10 @@ namespace Dorc.PersistentData.EntityTypeConfigurations
 
             builder
                 .Property(e => e.UnreachableSince)
-                .HasColumnName("UnreachableSince");
+                .HasColumnName("UnreachableSince")
+                .HasConversion(
+                    v => v,
+                    v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
 
             builder.HasOne(d => d.Group).WithMany(p => p.Databases).HasForeignKey(d => d.GroupId);
 
