@@ -1145,15 +1145,15 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void PathConfinement_HasExistingReparsePoint_DetectsDirectorySymlinkOrJunction()
         {
-            var tempRoot = Path.Combine(Path.GetTempPath(), $"dorc-reparse-{Guid.NewGuid():N}");
-            var targetDir = Path.Combine(tempRoot, "target");
-            var linkDir = Path.Combine(tempRoot, "alias");
+            var tempRoot = Path.Join(Path.GetTempPath(), $"dorc-reparse-{Guid.NewGuid():N}");
+            var targetDir = Path.Join(tempRoot, "target");
+            var linkDir = Path.Join(tempRoot, "alias");
             Directory.CreateDirectory(targetDir);
             try
             {
                 Assert.IsFalse(PathConfinement.HasExistingReparsePoint(targetDir));
                 Assert.IsTrue(PathConfinement.HasExistingReparsePoint(null));
-                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Combine(targetDir, "..", "escape")));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Join(targetDir, "..", "escape")));
 
                 try
                 {
@@ -1170,7 +1170,7 @@ namespace Dorc.Core.Tests
                 }
 
                 Assert.IsTrue(PathConfinement.HasExistingReparsePoint(linkDir));
-                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Combine(linkDir, "child")));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Join(linkDir, "child")));
             }
             finally
             {
