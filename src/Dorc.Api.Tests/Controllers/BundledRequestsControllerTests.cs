@@ -121,5 +121,34 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsInstanceOfType(result, typeof(NotFoundObjectResult));
             _bundledRequestsPersistentSource.DidNotReceive().DeleteRequestFromBundle(Arg.Any<int>());
         }
+
+        [TestMethod]
+        public void GetRequestsForBundle_WhenSourceThrows_SanitizesBundleNameInErrorLog()
+        {
+            var captured = new List<string>();
+            var logger = Substitute.For<ILogger<BundledRequestsController>>();
+            logger.When(l => l.Log(
+                    Arg.Any<LogLevel>(),
+                    Arg.Any<EventId>(),
+                    Arg.Any<object>(),
+                    Arg.Any<Exception?>(),
+                    Arg.Any<Func<object, Exception?, string>>()))
+                .Do(ci => captured.Add(ci.ArgAt<object>(2)?.ToString() ?? string.Empty));
+
+            var controller = new BundledRequestsController(logger, _bundledRequestsPersistentSource, _securityPrivilegesChecker)
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = _user } }
+            };
+
+            _bundledRequestsPersistentSource
+                .When(s => s.GetRequestsForBundle(Arg.Any<string>()))
+                .Do(_ => throw new InvalidOperationException("boom"));
+
+            var result = controller.GetRequestsForBundle("evil\r\nforged");
+
+            Assert.IsInstanceOfType(result, typeof(BadRequestObjectResult));
+            Assert.IsTrue(captured.Any(m => m.Contains("evil__forged") && !m.Contains('\r') && !m.Contains('\n')),
+                $"Expected sanitized log message without CR/LF, got: {string.Join(" | ", captured)}");
+        }
     }
 }

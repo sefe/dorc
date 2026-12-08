@@ -35,9 +35,9 @@ S-009 fixes the controllers that are not on the S-006 move path.
 **Target**: `src/Dorc.Core/LogSanitizer.cs`.
 
 Single static `Sanitize(string?)` method:
-- Returns `null` for null/empty input.
-- Removes ASCII control characters except space (`< 0x20`, plus `0x7F`) so `\r`, `\n`, `\t`, and ESC cannot forge new log lines or smuggle terminal escape sequences.
-- Caps length at 512 chars (defensive — pathologically long values shouldn't ruin a log file).
+- Returns `null` for `null` input and `""` (freshly built) for empty input.
+- Replaces control characters (C0 `0x00–0x1F`, DEL `0x7F`, C1 `0x80–0x9F`), Unicode line/paragraph separators (`U+2028`, `U+2029`), and format/bidi characters (`UnicodeCategory.Format`) with `_` so `\r`, `\n`, `\t`, ESC, and bidi overrides cannot forge new log lines or smuggle terminal escape sequences.
+- Caps length at 512 chars (defensive — pathologically long values shouldn't ruin a log file, without slicing through a UTF-16 surrogate pair).
 - Cheap allocation: one `Span<char>` pass, no LINQ.
 
 Lives in `Dorc.Core` so it's reachable from both `Dorc.Api` and (later) `Dorc.Api.WindowsWorker`.
