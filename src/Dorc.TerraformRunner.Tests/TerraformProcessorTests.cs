@@ -7,6 +7,7 @@ using Dorc.TerraformRunner.CodeSources;
 using Dorc.TerraformRunner.State;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
@@ -497,6 +498,78 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
+        public async Task Apply_ProvenanceWithHasSensitiveInputsFalse_AllowsStreaming()
+        {
+            Assert.IsTrue(await Plan());
+            Assert.IsTrue(await Apply());
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
+        public async Task Apply_MalformedProvenanceJson_DefaultsToSensitiveAndSuppressesStreaming()
+        {
+            Assert.IsTrue(await Plan());
+            var archivePath = TerraformSourceArchive.PlanArchivePath(Path.Join(_root, "plan.bin"));
+            using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Update))
+            {
+                zip.GetEntry(TerraformSourceArchive.ProvenanceEntryName)!.Delete();
+                var entry = zip.CreateEntry(TerraformSourceArchive.ProvenanceEntryName);
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write("{not valid json");
+            }
+
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
+        public async Task RunTerraformCommandAsync_StreamsAndRedactsStdoutAndStderr_WhenStreamingEnabled()
+        {
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "s3cr3t-live-token" };
+            var pipe = new FakePipe(_scriptGroup);
+            var streamingProcessor = new StreamingProcessProcessor(
+                _root,
+                _logger,
+                pipe,
+                _catalog,
+                stdoutLine: "out-line s3cr3t-live-token",
+                stderrLine: "err-line s3cr3t-live-token");
+            await streamingProcessor.ConfigureForTestAsync(_scriptGroup);
+
+            // Init streams even when sensitive inputs exist, redacting stdout and stderr lines.
+            var output = await streamingProcessor.InvokeRealCommandAsync(_root, TerraformCommand.Init);
+
+            StringAssert.Contains(output, "out-line s3cr3t-live-token");
+            _logger.Received().Information("terraform:out-line [REDACTED]");
+            _logger.Received().Warning("terraform-error:err-line [REDACTED]");
+            _logger.DidNotReceive().Information(Arg.Is<string>(m => m.Contains("s3cr3t-live-token")));
+            _logger.DidNotReceive().Warning(Arg.Is<string>(m => m.Contains("s3cr3t-live-token")));
+        }
+
+        [TestMethod]
+        public async Task RunTerraformCommandAsync_SuppressesStreaming_WhenCommandExcludedOrSensitive()
+        {
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "s3cr3t-hidden-token" };
+            var pipe = new FakePipe(_scriptGroup);
+            var streamingProcessor = new StreamingProcessProcessor(
+                _root,
+                _logger,
+                pipe,
+                _catalog,
+                stdoutLine: "show-line s3cr3t-hidden-token",
+                stderrLine: "show-err s3cr3t-hidden-token");
+            await streamingProcessor.ConfigureForTestAsync(_scriptGroup);
+
+            var output = await streamingProcessor.InvokeRealCommandAsync(_root, TerraformCommand.Show);
+
+            StringAssert.Contains(output, "show-line s3cr3t-hidden-token");
+            _logger.DidNotReceive().Information(Arg.Is<string>(m => m.StartsWith("terraform:")));
+            _logger.DidNotReceive().Warning(Arg.Is<string>(m => m.StartsWith("terraform-error:")));
+        }
+
+        [TestMethod]
         public async Task CancellationMarker_CancelsRunnerOperation()
         {
             var marker = Path.Join(_root, "plan.cancel");
@@ -566,6 +639,63 @@ namespace Dorc.TerraformRunner.Tests
                     AppliedLock = File.ReadAllText(Path.Join(workingDir, ".terraform.lock.hcl"));
                 }
                 return Task.FromResult(command == TerraformCommand.Show ? ShowOutput : "plan output");
+            }
+        }
+
+        private sealed class StreamingProcessProcessor : TerraformProcessor
+        {
+            private readonly string _stdoutLine;
+            private readonly string _stderrLine;
+
+            public StreamingProcessProcessor(
+                string root,
+                IRunnerLogger logger,
+                IScriptGroupPipeClient pipe,
+                ITemplateCatalog catalog,
+                string stdoutLine,
+                string stderrLine)
+                : base(logger, pipe, catalog, CreateCodeSourceFactory(logger))
+            {
+                _ = root;
+                _stdoutLine = stdoutLine;
+                _stderrLine = stderrLine;
+            }
+
+            private static ITerraformCodeSourceProviderFactory CreateCodeSourceFactory(IRunnerLogger logger)
+            {
+                var factory = Substitute.For<ITerraformCodeSourceProviderFactory>();
+                factory.GetProvider(Arg.Any<TerraformSourceType>()).Returns(new SharedFolderCodeSourceProvider(logger));
+                return factory;
+            }
+
+            public async Task ConfigureForTestAsync(ScriptGroup scriptGroup)
+            {
+                await CollectSensitiveValuesAsync(scriptGroup, CancellationToken.None);
+                ConfigureOperation(scriptGroup);
+            }
+
+            public Task<string> InvokeRealCommandAsync(string workingDir, TerraformCommand command) =>
+                RunTerraformCommandAsync(workingDir, command, Array.Empty<string>(), CancellationToken.None);
+
+            protected override ProcessStartInfo CreateTerraformProcessStartInfo(
+                string workingDir,
+                IReadOnlyList<string> commandArgs)
+            {
+                var startInfo = base.CreateTerraformProcessStartInfo(workingDir, commandArgs);
+                startInfo.ArgumentList.Clear();
+                if (OperatingSystem.IsWindows())
+                {
+                    startInfo.FileName = "cmd.exe";
+                    startInfo.ArgumentList.Add("/c");
+                    startInfo.ArgumentList.Add($"echo {_stdoutLine}& 1>&2 echo {_stderrLine}");
+                }
+                else
+                {
+                    startInfo.FileName = "/bin/sh";
+                    startInfo.ArgumentList.Add("-c");
+                    startInfo.ArgumentList.Add($"printf '%s\\n' '{_stdoutLine}'; printf '%s\\n' '{_stderrLine}' >&2");
+                }
+                return startInfo;
             }
         }
     }

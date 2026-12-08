@@ -7,6 +7,7 @@ using Dorc.TerraformRunner.Pipes;
 using Dorc.TerraformRunner.State;
 using Microsoft.Extensions.Logging;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -71,7 +72,7 @@ namespace Dorc.TerraformRunner
         // Monitor dispatcher from the request's IsSensitive flags); values
         // come from CommonProperties. Only non-empty values are kept - an
         // empty value would otherwise redact the entire output.
-        private async Task CollectSensitiveValuesAsync(ScriptGroup scriptGroup, CancellationToken cancellationToken)
+        protected async Task CollectSensitiveValuesAsync(ScriptGroup scriptGroup, CancellationToken cancellationToken)
         {
             _parameters = new Dictionary<string, TerraformTemplateParameter>();
             _manifest = null;
@@ -342,7 +343,7 @@ namespace Dorc.TerraformRunner
             return workingDir;
         }
 
-        private (string? SubscriptionId, bool FromEnvironment, string? Source) ConfigureOperation(
+        protected (string? SubscriptionId, bool FromEnvironment, string? Source) ConfigureOperation(
             ScriptGroup scriptGroup)
         {
             _usesPlatformBackend = TerraformStateConfiguration.Resolve(scriptGroup) is not null;
@@ -621,6 +622,42 @@ namespace Dorc.TerraformRunner
             return escaped.ToString().Replace("${", "$${").Replace("%{", "%%{") + "\"";
         }
 
+        protected virtual ProcessStartInfo CreateTerraformProcessStartInfo(
+            string workingDir,
+            IReadOnlyList<string> commandArgs)
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "terraform",
+                WorkingDirectory = workingDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            // ArgumentList passes each argument as a discrete value; the runtime
+            // applies platform-correct quoting. This eliminates the prior
+            // "Arguments = string concatenation" injection surface where paths
+            // with spaces or shell metacharacters could split into extra tokens.
+            foreach (var arg in commandArgs) startInfo.ArgumentList.Add(arg);
+            // Per-environment identity: credentials resolved from environment
+            // properties are injected into the terraform CHILD process only,
+            // never the host environment, so concurrent deployments for other
+            // environments cannot observe them.
+            foreach (var variable in _armEnvironment)
+            {
+                startInfo.Environment[variable.Key] = variable.Value;
+            }
+            if (_usesPlatformBackend)
+            {
+                // Host-level key/SAS credentials must not override the platform's
+                // explicitly selected data-plane Azure AD authentication.
+                startInfo.Environment.Remove("ARM_ACCESS_KEY");
+                startInfo.Environment.Remove("ARM_SAS_TOKEN");
+            }
+            return startInfo;
+        }
+
         protected virtual async Task<string> RunTerraformCommandAsync(
             string workingDir,
             TerraformCommand command,
@@ -628,32 +665,7 @@ namespace Dorc.TerraformRunner
             CancellationToken cancellationToken)
         {
             using var process = new System.Diagnostics.Process();
-            process.StartInfo.FileName = "terraform";
-            // ArgumentList passes each argument as a discrete value; the runtime
-            // applies platform-correct quoting. This eliminates the prior
-            // "Arguments = string concatenation" injection surface where paths
-            // with spaces or shell metacharacters could split into extra tokens.
-            foreach (var arg in commandArgs) process.StartInfo.ArgumentList.Add(arg);
-            // Per-environment identity: credentials resolved from environment
-            // properties are injected into the terraform CHILD process only,
-            // never the host environment, so concurrent deployments for other
-            // environments cannot observe them.
-            foreach (var variable in _armEnvironment)
-            {
-                process.StartInfo.Environment[variable.Key] = variable.Value;
-            }
-            if (_usesPlatformBackend)
-            {
-                // Host-level key/SAS credentials must not override the platform's
-                // explicitly selected data-plane Azure AD authentication.
-                process.StartInfo.Environment.Remove("ARM_ACCESS_KEY");
-                process.StartInfo.Environment.Remove("ARM_SAS_TOKEN");
-            }
-            process.StartInfo.WorkingDirectory = workingDir;
-            process.StartInfo.UseShellExecute = false;
-            process.StartInfo.RedirectStandardOutput = true;
-            process.StartInfo.RedirectStandardError = true;
-            process.StartInfo.CreateNoWindow = true;
+            process.StartInfo = CreateTerraformProcessStartInfo(workingDir, commandArgs);
 
             var outputBuilder = new StringBuilder();
             var errorBuilder = new StringBuilder();
@@ -694,6 +706,9 @@ namespace Dorc.TerraformRunner
                 try
                 {
                     await process.WaitForExitAsync(cancellationToken);
+                    // WaitForExitAsync can return before async OutputDataReceived/ErrorDataReceived
+                    // EOF callbacks finish; parameterless WaitForExit drains both streams.
+                    process.WaitForExit();
                 }
                 catch (OperationCanceledException)
                 {

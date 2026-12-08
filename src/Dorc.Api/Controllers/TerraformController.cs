@@ -879,7 +879,6 @@ namespace Dorc.Api.Controllers
             return buf.Length <= cap ? buf.ToString() : buf.ToString(0, cap) + "[truncated]";
         }
 
-
         /// <summary>
         /// Gets Terraform plan for a deployment result
         /// </summary>
