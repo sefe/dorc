@@ -621,6 +621,7 @@ export class PageProjectsAudit extends ResponsiveMixin(PageElement) {
       const height = (1 / totalRows) * 100;
       return html`<div
         class="diff-overview-marker ${m.cls}"
+        data-row-idx="${m.idx}"
         style="top: ${top}%; height: ${height}%;"
       ></div>`;
     });
@@ -656,17 +657,52 @@ export class PageProjectsAudit extends ResponsiveMixin(PageElement) {
     `;
   };
 
+  private lastOverviewKeyNav = new WeakMap<
+    HTMLElement,
+    { index: number; scrollTop: number }
+  >();
+
   // Layout isn't measured until the pane is in the document, so size the
-  // viewport indicator on first attach (equivalent of the old renderer
-  // requestAnimationFrame after render(..., root)).
+  // viewport indicator and refine marker offsets for wrapped rows on first
+  // attach (equivalent of the old renderer requestAnimationFrame).
   private onDiffPaneReady = (el?: Element) => {
     if (!(el instanceof HTMLElement)) return;
+    const overview = el.parentElement?.querySelector(
+      '.diff-overview'
+    ) as HTMLElement | null;
     const viewport = el.parentElement?.querySelector(
       '.diff-overview-viewport'
     ) as HTMLElement | null;
-    if (!viewport) return;
-    requestAnimationFrame(() => this.updateOverviewViewport(el, viewport));
+    requestAnimationFrame(() => {
+      if (overview) this.updateOverviewMarkers(el, overview);
+      if (viewport) this.updateOverviewViewport(el, viewport);
+    });
   };
+
+  // Refine marker top/height percentages using rendered .diff-cell geometry so
+  // wrapped multi-line rows don't cause markers below them to drift.
+  private updateOverviewMarkers(pane: HTMLElement, overview: HTMLElement) {
+    if (pane.scrollHeight <= 0) return;
+    const cells = pane.querySelectorAll<HTMLElement>('.diff-grid > .diff-cell');
+    if (cells.length === 0) return;
+    const markers = overview.querySelectorAll<HTMLElement>(
+      '.diff-overview-marker[data-row-idx]'
+    );
+    markers.forEach(marker => {
+      const rowIdx = Number(marker.dataset.rowIdx);
+      if (!Number.isInteger(rowIdx) || rowIdx < 0) return;
+      const leftCell = cells[rowIdx * 2];
+      const rightCell = cells[rowIdx * 2 + 1];
+      if (!leftCell) return;
+      const rowHeight = Math.max(
+        leftCell.offsetHeight,
+        rightCell?.offsetHeight ?? 0
+      );
+      if (rowHeight <= 0) return;
+      marker.style.top = `${(leftCell.offsetTop / pane.scrollHeight) * 100}%`;
+      marker.style.height = `${(rowHeight / pane.scrollHeight) * 100}%`;
+    });
+  }
 
   // Sync the translucent viewport box on the overview ruler with the diff
   // pane's current scroll position. Hidden when content fits without
@@ -704,6 +740,7 @@ export class PageProjectsAudit extends ResponsiveMixin(PageElement) {
     // Bail on a degenerate (collapsed) ruler — dividing by 0 would taint the
     // scrollTo target with NaN/Infinity.
     if (rect.height <= 0) return;
+    this.lastOverviewKeyNav.delete(overview);
     // Clamp into [0, 1] so a clientY outside the ruler (synthetic events,
     // racy resize) still produces a sensible target.
     const ratio = Math.min(
@@ -750,22 +787,52 @@ export class PageProjectsAudit extends ResponsiveMixin(PageElement) {
       .sort((a, b) => a - b);
 
     const viewCenter = pane.scrollTop + pane.clientHeight / 2;
-    let target: number;
+    const last = this.lastOverviewKeyNav.get(overview);
+    const useTrackedIndex =
+      last !== undefined &&
+      last.index >= 0 &&
+      last.index < positions.length &&
+      Math.abs(pane.scrollTop - last.scrollTop) <= 1;
+
+    let targetIndex: number;
     if (key === 'Home') {
-      target = positions[0];
+      targetIndex = 0;
     } else if (key === 'End') {
-      target = positions[positions.length - 1];
+      targetIndex = positions.length - 1;
     } else if (key === 'ArrowUp') {
-      const prev = [...positions].reverse().find(p => p < viewCenter - 1);
-      target = prev ?? positions[positions.length - 1];
+      if (useTrackedIndex) {
+        targetIndex = (last.index - 1 + positions.length) % positions.length;
+      } else {
+        let prevIdx = -1;
+        for (let i = positions.length - 1; i >= 0; i--) {
+          if (positions[i] < viewCenter - 1) {
+            prevIdx = i;
+            break;
+          }
+        }
+        targetIndex = prevIdx === -1 ? positions.length - 1 : prevIdx;
+      }
     } else {
       // Enter, Space, ArrowDown — next change, cycling at the end.
-      const next = positions.find(p => p > viewCenter + 1);
-      target = next ?? positions[0];
+      if (useTrackedIndex) {
+        targetIndex = (last.index + 1) % positions.length;
+      } else {
+        const nextIdx = positions.findIndex(p => p > viewCenter + 1);
+        targetIndex = nextIdx === -1 ? 0 : nextIdx;
+      }
     }
-    const top = target - pane.clientHeight / 2;
+
+    const maxScrollTop = Math.max(0, pane.scrollHeight - pane.clientHeight);
+    const clampedTop = Math.max(
+      0,
+      Math.min(positions[targetIndex] - pane.clientHeight / 2, maxScrollTop)
+    );
+    this.lastOverviewKeyNav.set(overview, {
+      index: targetIndex,
+      scrollTop: clampedTop
+    });
     pane.scrollTo({
-      top: Math.max(0, Math.min(top, pane.scrollHeight - pane.clientHeight)),
+      top: clampedTop,
       behavior: 'smooth'
     });
   };

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, TemplateResult } from 'lit';
 
 // --- Hoisted mock values (available before vi.mock factories run) ---
 const { mockRefDataProjectAuditPut } = vi.hoisted(() => {
@@ -44,6 +45,10 @@ vi.mock('../../src/apis/dorc-api', () => ({
 import { PageProjectsAudit } from '../../src/pages/page-projects-audit';
 
 type OverviewHost = {
+  detailsRenderer: (item: { Json?: string; PriorJson?: string }) => TemplateResult;
+  onDiffPaneReady: (el?: Element) => void;
+  onDiffScroll: (e: Event) => void;
+  updateOverviewMarkers: (pane: HTMLElement, overview: HTMLElement) => void;
   updateOverviewViewport: (pane: HTMLElement, viewport: HTMLElement) => void;
   onOverviewClick: (e: MouseEvent) => void;
   onOverviewKeydown: (e: KeyboardEvent) => void;
@@ -378,6 +383,167 @@ describe('PageProjectsAudit overview ruler', () => {
       overview.onOverviewKeydown(ev);
 
       expect(pane.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('wraps cleanly from a bottom-clamped marker instead of getting stuck', () => {
+      // Markers at 100, 500, 950 px (10/50/95% of 1000px), clientHeight = 200.
+      // Max scrollTop is 800, so jumping to 950 clamps scrollTop to 800
+      // (viewCenter = 900 < 950). The next ArrowDown must wrap to 100 (top=0).
+      const pane = makePane(1000, 200, 0);
+      const ruler = mountWithMarkers(pane, [10, 50, 95]);
+
+      const press = (key: string) => {
+        const ev = new KeyboardEvent('keydown', { key });
+        Object.defineProperty(ev, 'currentTarget', { value: ruler });
+        overview.onOverviewKeydown(ev);
+      };
+
+      press('ArrowDown');
+      expect(pane.scrollTop).toBe(400); // 500 - 100
+
+      press('ArrowDown');
+      expect(pane.scrollTop).toBe(800); // 950 - 100 clamped to 800
+
+      press('ArrowDown');
+      expect(pane.scrollTop).toBe(0); // wrapped to 100 -> 100 - 100 = 0
+    });
+
+    it('wraps cleanly from a top-clamped marker on ArrowUp', () => {
+      // Marker at 50px (5% of 1000px) clamps scrollTop to 0 (viewCenter = 100 > 50).
+      // Pressing ArrowUp from there must wrap to the last marker (900 -> top=800).
+      const pane = makePane(1000, 200, 400);
+      const ruler = mountWithMarkers(pane, [5, 50, 90]);
+
+      const press = (key: string) => {
+        const ev = new KeyboardEvent('keydown', { key });
+        Object.defineProperty(ev, 'currentTarget', { value: ruler });
+        overview.onOverviewKeydown(ev);
+      };
+
+      press('Home');
+      expect(pane.scrollTop).toBe(0);
+
+      press('ArrowUp');
+      expect(pane.scrollTop).toBe(800);
+    });
+
+    it('supports Home, End, and Space navigation keys', () => {
+      const pane = makePane(1000, 200, 400);
+      const ruler = mountWithMarkers(pane, [10, 50, 90]);
+
+      const press = (key: string) => {
+        const ev = new KeyboardEvent('keydown', { key });
+        Object.defineProperty(ev, 'currentTarget', { value: ruler });
+        overview.onOverviewKeydown(ev);
+      };
+
+      press('End');
+      expect(pane.scrollTop).toBe(800);
+
+      press('Home');
+      expect(pane.scrollTop).toBe(0);
+
+      press(' ');
+      expect(pane.scrollTop).toBe(400);
+    });
+  });
+
+  // -------------------------------------------------------
+  // updateOverviewMarkers — wrapped-row geometry alignment
+  // -------------------------------------------------------
+  describe('updateOverviewMarkers', () => {
+    it('recomputes marker top and height from rendered .diff-cell offsets', () => {
+      const pane = makePane(500, 200, 0);
+      const grid = document.createElement('div');
+      grid.className = 'diff-grid';
+
+      // Row 0 wraps tall (offsetTop=0, height=300); Row 1 is normal (offsetTop=300, height=100).
+      const makeCell = (offsetTop: number, offsetHeight: number) => {
+        const cell = document.createElement('div');
+        cell.className = 'diff-cell';
+        Object.defineProperty(cell, 'offsetTop', { value: offsetTop, configurable: true });
+        Object.defineProperty(cell, 'offsetHeight', { value: offsetHeight, configurable: true });
+        return cell;
+      };
+
+      grid.appendChild(makeCell(0, 300));
+      grid.appendChild(makeCell(0, 100));
+      grid.appendChild(makeCell(300, 100));
+      grid.appendChild(makeCell(300, 100));
+      pane.appendChild(grid);
+
+      const ruler = document.createElement('div');
+      ruler.className = 'diff-overview';
+      const marker = document.createElement('div');
+      marker.className = 'diff-overview-marker marker-change';
+      marker.dataset.rowIdx = '1';
+      marker.style.top = '50%';
+      marker.style.height = '50%';
+      ruler.appendChild(marker);
+
+      overview.updateOverviewMarkers(pane, ruler);
+
+      // Row 1 actually starts at 300/500 = 60% and spans 100/500 = 20%.
+      expect(marker.style.top).toBe('60%');
+      expect(marker.style.height).toBe('20%');
+    });
+  });
+
+  // -------------------------------------------------------
+  // onDiffPaneReady & onDiffScroll — viewport indicator sync
+  // -------------------------------------------------------
+  describe('onDiffPaneReady and onDiffScroll', () => {
+    it('syncs viewport box on scroll and on initial pane attach', () => {
+      const wrapper = document.createElement('div');
+      const pane = makePane(1000, 200, 250);
+      const ruler = document.createElement('div');
+      ruler.className = 'diff-overview';
+      const viewport = document.createElement('div');
+      viewport.className = 'diff-overview-viewport';
+      ruler.appendChild(viewport);
+      wrapper.appendChild(pane);
+      wrapper.appendChild(ruler);
+      document.body.appendChild(wrapper);
+
+      const rafSpy = vi
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((cb: FrameRequestCallback) => {
+          cb(0);
+          return 1;
+        });
+
+      overview.onDiffPaneReady(pane);
+      expect(viewport.style.top).toBe('25%');
+      expect(viewport.style.height).toBe('20%');
+
+      pane.scrollTop = 500;
+      const scrollEv = new Event('scroll');
+      Object.defineProperty(scrollEv, 'currentTarget', { value: pane });
+      overview.onDiffScroll(scrollEv);
+      expect(viewport.style.top).toBe('50%');
+
+      rafSpy.mockRestore();
+    });
+  });
+
+  // -------------------------------------------------------
+  // detailsRenderer — markers, classes, and aria-label
+  // -------------------------------------------------------
+  describe('detailsRenderer', () => {
+    it('renders overview markers with change/add/remove classes and aria-label', () => {
+      const container = document.createElement('div');
+      const template = overview.detailsRenderer({
+        PriorJson: JSON.stringify({ keep: 1, changed: 'old', removed: true }),
+        Json: JSON.stringify({ keep: 1, changed: 'new', added: 42 })
+      });
+      render(template, container);
+
+      const ruler = container.querySelector('.diff-overview');
+      expect(ruler).not.toBeNull();
+      const markers = container.querySelectorAll<HTMLElement>('.diff-overview-marker');
+      expect(markers.length).toBeGreaterThanOrEqual(2);
+      expect(markers[0].dataset.rowIdx).toBeDefined();
+      expect(ruler?.getAttribute('aria-label')).toContain('changed row');
     });
   });
 });
