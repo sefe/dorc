@@ -141,6 +141,9 @@ namespace Dorc.Api.Controllers
                         StatusCodes.Status403Forbidden,
                         $"Bundle Requests cannot be run against production environment '{mlpRequest.TargetEnv}'.");
 
+                if (RequestController.IsEphemeralEnvironmentBlockedForDeployments(targetEnv))
+                    return Conflict($"Cannot submit bundle requests to ephemeral environment '{mlpRequest.TargetEnv}' while it is in '{targetEnv!.EphemeralState}' state.");
+
                 if (!_securityPrivilegesChecker.CanModifyEnvironment(User, mlpRequest.TargetEnv) &&
                     !_securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, mlpRequest.TargetEnv))
                 {
@@ -170,9 +173,39 @@ namespace Dorc.Api.Controllers
 
                 foreach (var mlpRequestBundleProperty in mlpRequest.BundleProperties ?? Enumerable.Empty<RequestProperty>())
                 {
+                    if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(mlpRequestBundleProperty.PropertyName))
+                    {
+                        return BadRequest($"Property '{mlpRequestBundleProperty.PropertyName}' is reserved for DOrc ephemeral lifecycle management and cannot be supplied by callers.");
+                    }
+
                     _variableResolver.SetRequestSuppliedPropertyValue(
                         mlpRequestBundleProperty.PropertyName,
                         mlpRequestBundleProperty.PropertyValue);
+                }
+
+                var parsedJobs = new Dictionary<BundledRequestsApiModel, RequestDto>();
+                foreach (var req in requestsForBundle.Where(r => r.Type == BundledRequestType.JobRequest))
+                {
+                    var job = System.Text.Json.JsonSerializer.Deserialize<RequestDto>(req.Request);
+                    if (job == null)
+                    {
+                        return StatusCode(
+                            StatusCodes.Status400BadRequest,
+                            $"Bundle '{mlpRequest.BundleName}' Sequence {req.Sequence} has an invalid JobRequest payload.");
+                    }
+
+                    if (job.RequestProperties != null)
+                    {
+                        foreach (var variable in job.RequestProperties)
+                        {
+                            if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(variable.PropertyName))
+                            {
+                                return BadRequest($"Property '{variable.PropertyName}' is reserved for DOrc ephemeral lifecycle management and cannot be supplied by callers.");
+                            }
+                        }
+                    }
+
+                    parsedJobs[req] = job;
                 }
 
                 var initialRequestIdNotSet = true;
@@ -185,13 +218,7 @@ namespace Dorc.Api.Controllers
                     switch (req.Type)
                     {
                         case BundledRequestType.JobRequest:
-                            var job = System.Text.Json.JsonSerializer.Deserialize<RequestDto>(req.Request);
-                            if (job == null)
-                            {
-                                return StatusCode(
-                                    StatusCodes.Status400BadRequest,
-                                    $"Bundle '{mlpRequest.BundleName}' Sequence {req.Sequence} has an invalid JobRequest payload.");
-                            }
+                            var job = parsedJobs[req];
 
                             job.RequestProperties ??= new List<RequestProperty>();
                             _bundledRequestVariableLoader.SetVariables(job.RequestProperties.ToList());

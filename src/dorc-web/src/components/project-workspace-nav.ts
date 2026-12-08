@@ -7,6 +7,7 @@ import { drawerShortcuts } from './drawer-shortcuts';
 export type ProjectWorkspaceTab =
   | 'project-source'
   | 'environments'
+  | 'blueprints'
   | 'definitions'
   | 'components'
   | 'bundles'
@@ -212,6 +213,12 @@ export class ProjectWorkspaceNav extends LitElement {
           'Environments',
           'dorc:environments',
           encodedName ? `/project-envs/${encodedName}` : undefined
+        )}
+        ${this.renderTab(
+          'blueprints',
+          'Blueprints',
+          'dorc:config-options',
+          encodedName ? `/project-envs/${encodedName}/blueprints` : undefined
         )}
         ${this.renderTab(
           'definitions',
