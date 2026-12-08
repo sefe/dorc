@@ -301,6 +301,7 @@ namespace Dorc.Core.Tests
             var daemonAudit = Substitute.For<IDaemonAuditPersistentSource>();
             var serversAudit = Substitute.For<IServersAuditPersistentSource>();
             var claimsReader = Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>();
+            var daemonOperations = Substitute.For<Dorc.Core.Interfaces.IDaemonOperations>();
 
             var probe = new DaemonStatusProbe(
                 configValuesSource,
@@ -312,7 +313,8 @@ namespace Dorc.Core.Tests
                 configSettings,
                 daemonAudit,
                 serversAudit,
-                claimsReader);
+                claimsReader,
+                daemonOperations);
 
             var user = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("TestAuth"));
 
