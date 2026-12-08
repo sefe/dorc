@@ -181,7 +181,7 @@ string? authenticationScheme = configurationSettings.GetAuthenticationScheme();
 // everything else through, so a null/blank/mis-cased value silently configured OAuth
 // with a null Authority and failed on the first request instead of at startup — the
 // very outcome this guard exists to prevent.
-if (!string.Equals(authenticationScheme, ConfigAuthScheme.OAuth, StringComparison.OrdinalIgnoreCase))
+if (!string.Equals(authenticationScheme, ConfigAuthScheme.OAuth, StringComparison.Ordinal))
 {
     var message =
         $"AuthenticationScheme '{authenticationScheme ?? "(not set)"}' is not supported. " +

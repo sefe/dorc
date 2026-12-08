@@ -198,9 +198,9 @@ namespace Tests.Acceptance.EnvironmentAccessControl
                 ["search"] = "drepin"
             });
             Assert.AreEqual(HttpStatusCode.OK, searchUsersResp.StatusCode, searchUsersResp.Content);
-            var searchResults = DorcApiClient.Deserialize<List<UserElementApiModel>>(searchUsersResp.Content) ?? new List<UserElementApiModel>();
+            var searchResults = DorcApiClient.Deserialize<List<DirectoryPrincipalApiModel>>(searchUsersResp.Content) ?? new List<DirectoryPrincipalApiModel>();
             Assert.IsNotEmpty(searchResults, "Expected GET /AccessControl/SearchUsers?search=drepin to return directory matches.");
-            var targetPrincipal = searchResults.First(u => !string.IsNullOrWhiteSpace(u.Pid) && !string.IsNullOrWhiteSpace(u.Username));
+            var targetPrincipal = searchResults.First(u => !string.IsNullOrWhiteSpace(u.PrincipalId) && !string.IsNullOrWhiteSpace(u.Username));
             Assert.IsFalse(string.IsNullOrWhiteSpace(targetPrincipal.DisplayName));
 
             var existingUserResp = caller.ExecuteRaw("Account/userExists", Method.Get, new Dictionary<string, string>
@@ -248,7 +248,7 @@ namespace Tests.Acceptance.EnvironmentAccessControl
                 Assert.IsNotNull(acl);
 
                 var privilegesWithGrant = (acl.Privileges ?? Array.Empty<AccessControlApiModel>())
-                    .Where(p => !string.Equals(p.Pid, targetPrincipal.Pid, StringComparison.OrdinalIgnoreCase))
+                    .Where(p => !string.Equals(p.Pid, targetPrincipal.PrincipalId, StringComparison.OrdinalIgnoreCase))
                     .ToList();
                 var grantName = targetPrincipal.IsGroup
                     ? targetPrincipal.DisplayName
@@ -257,7 +257,7 @@ namespace Tests.Acceptance.EnvironmentAccessControl
                 {
                     Id = 0,
                     Name = grantName,
-                    Pid = targetPrincipal.Pid,
+                    Pid = targetPrincipal.PrincipalId,
                     Allow = 1,
                     Deny = 0
                 });
@@ -276,12 +276,12 @@ namespace Tests.Acceptance.EnvironmentAccessControl
                 Assert.IsNotNull(grantedAcl.Privileges);
                 var grantedPrivileges = grantedAcl.Privileges;
                 var grantedEntry = grantedPrivileges.FirstOrDefault(p =>
-                    string.Equals(p.Pid, targetPrincipal.Pid, StringComparison.OrdinalIgnoreCase));
-                Assert.IsNotNull(grantedEntry, $"Expected PUT /AccessControl to persist privilege for '{targetPrincipal.Pid}'.");
+                    string.Equals(p.Pid, targetPrincipal.PrincipalId, StringComparison.OrdinalIgnoreCase));
+                Assert.IsNotNull(grantedEntry, $"Expected PUT /AccessControl to persist privilege for '{targetPrincipal.PrincipalId}'.");
                 Assert.AreEqual(1, grantedEntry.Allow);
 
                 var privilegesAfterRevoke = grantedPrivileges
-                    .Where(p => !string.Equals(p.Pid, targetPrincipal.Pid, StringComparison.OrdinalIgnoreCase))
+                    .Where(p => !string.Equals(p.Pid, targetPrincipal.PrincipalId, StringComparison.OrdinalIgnoreCase))
                     .ToList();
 
                 var putRevokeResp = caller.ExecuteRaw("AccessControl", Method.Put, body: new AccessSecureApiModel
@@ -299,8 +299,8 @@ namespace Tests.Acceptance.EnvironmentAccessControl
                 var revokedPrivileges = revokedAcl.Privileges;
                 Assert.IsFalse(
                     revokedPrivileges.Any(p =>
-                        string.Equals(p.Pid, targetPrincipal.Pid, StringComparison.OrdinalIgnoreCase)),
-                    $"Expected PUT /AccessControl to remove revoked privilege for '{targetPrincipal.Pid}'.");
+                        string.Equals(p.Pid, targetPrincipal.PrincipalId, StringComparison.OrdinalIgnoreCase)),
+                    $"Expected PUT /AccessControl to remove revoked privilege for '{targetPrincipal.PrincipalId}'.");
 
                 // RefDataPermission full CRUD lifecycle + duplicate rejection (Postman endpoints)
                 var permName = $"Live_Perm_{suffix}";
