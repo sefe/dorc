@@ -357,7 +357,7 @@ namespace Dorc.TerraformRunner.CodeSources
             }
 
             var permitted = IsHostInAllowList(downloadUrl, allowedArtefactHosts)
-                || AllowsAzureDevOpsCloud(allowedArtefactHosts);
+                || (SourceHost.Is(downloadUrl, "artifacts.visualstudio.com") && AllowsAzureDevOpsCloud(allowedArtefactHosts));
             if (!permitted)
             {
                 throw new InvalidOperationException(
