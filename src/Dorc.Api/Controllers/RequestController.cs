@@ -286,7 +286,7 @@ namespace Dorc.Api.Controllers
                 }
 
                 // Restore ephemeral lifecycle state before marking Restarting so the Monitor sees the active state
-                TryRestoreEphemeralLifecycleStateOnRetry(targetEnvironment);
+                TryRestoreEphemeralLifecycleStateOnRetry(targetEnvironment, deploymentRequest.RequestDetails);
                 _requestsPersistentSource.UpdateRequestStatus(
                     requestId,
                     DeploymentRequestStatus.Restarting,
@@ -591,7 +591,7 @@ namespace Dorc.Api.Controllers
                         $"Only Paused requests can be resumed. Current status: {deploymentRequest.Status}");
                 }
 
-                TryRestoreEphemeralLifecycleStateOnRetry(targetEnvironment);
+                TryRestoreEphemeralLifecycleStateOnRetry(targetEnvironment, deploymentRequest.RequestDetails);
                 _requestsPersistentSource.UpdateRequestStatus(requestId, DeploymentRequestStatus.Pending);
 
                 var updated = _requestsPersistentSource.GetRequestForUser(requestId, User) ?? deploymentRequest;
@@ -902,7 +902,7 @@ namespace Dorc.Api.Controllers
                  string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase));
         }
 
-        private void TryRestoreEphemeralLifecycleStateOnRetry(EnvironmentApiModel? environment)
+        private void TryRestoreEphemeralLifecycleStateOnRetry(EnvironmentApiModel? environment, string? requestDetailsXml)
         {
             if (environment is not { IsEphemeral: true })
             {
@@ -912,7 +912,9 @@ namespace Dorc.Api.Controllers
             var restoredState = string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ProvisionFailed, StringComparison.OrdinalIgnoreCase)
                 ? EphemeralEnvironmentStates.Provisioning
                 : string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ValidationFailed, StringComparison.OrdinalIgnoreCase)
-                    ? EphemeralEnvironmentStates.Testing
+                    ? (Dorc.PersistentData.Sources.RequestsPersistentSource.IsDeferredValidationProvisioningRequestXml(requestDetailsXml)
+                        ? EphemeralEnvironmentStates.Provisioning
+                        : EphemeralEnvironmentStates.Testing)
                     : null;
             if (restoredState != null)
             {

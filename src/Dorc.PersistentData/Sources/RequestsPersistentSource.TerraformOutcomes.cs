@@ -858,6 +858,36 @@ public partial class RequestsPersistentSource
         return false;
     }
 
+    public static bool IsDeferredValidationProvisioningRequestXml(string? requestDetailsXml)
+    {
+        if (string.IsNullOrWhiteSpace(requestDetailsXml))
+        {
+            return false;
+        }
+
+        try
+        {
+            var doc = System.Xml.Linq.XDocument.Parse(requestDetailsXml);
+            foreach (var pair in doc.Descendants("PropertyPair"))
+            {
+                var name = pair.Element("Name")?.Value;
+                var value = pair.Element("Value")?.Value;
+                if (string.Equals(name, TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, StringComparison.OrdinalIgnoreCase) ||
+                    (string.Equals(name, TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(value, EphemeralEnvironmentStates.Testing, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore non-XML or malformed request details.
+        }
+
+        return false;
+    }
+
     public static bool IsDestroyRequestXml(string? requestDetailsXml)
     {
         if (string.IsNullOrWhiteSpace(requestDetailsXml))

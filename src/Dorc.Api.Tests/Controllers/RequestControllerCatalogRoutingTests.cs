@@ -379,6 +379,16 @@ public class RequestControllerCatalogRoutingTests
         environments.GetEnvironment(Environment).Returns(valFailedEnv);
         Assert.IsInstanceOfType<ObjectResult>(resumeController.ResumePut(501));
         environments.Received(1).TryTransitionEphemeralState(Environment, Arg.Any<IReadOnlyCollection<string>>(), EphemeralEnvironmentStates.Testing, 42);
+        // Restarting the original provisioning request after ValidationFailed must restore Provisioning so deferred validation re-queues on completion
+        _requests.GetRequestForUser(502, Arg.Any<ClaimsPrincipal>()).Returns(new DeploymentRequestApiModel
+        {
+            Id = 502,
+            EnvironmentName = Environment,
+            Status = DeploymentRequestStatus.Completed.ToString(),
+            RequestDetails = "<DeploymentRequestDetail><Properties><PropertyPair><Name>EphemeralTargetState</Name><Value>Testing</Value></PropertyPair><PropertyPair><Name>DeferredValidationComponents</Name><Value>SmokeValidation</Value></PropertyPair><PropertyPair><Name>EphemeralEnvironmentId</Name><Value>42</Value></PropertyPair></Properties></DeploymentRequestDetail>"
+        });
+        Assert.IsInstanceOfType<ObjectResult>(resumeController.RestartPost(502));
+        environments.Received(2).TryTransitionEphemeralState(Environment, Arg.Any<IReadOnlyCollection<string>>(), EphemeralEnvironmentStates.Provisioning, 42);
         _requests.GetRequestForUser(501, Arg.Any<ClaimsPrincipal>()).Returns(new DeploymentRequestApiModel
         {
             Id = 501,
