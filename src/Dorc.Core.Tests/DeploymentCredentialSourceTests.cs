@@ -1307,7 +1307,7 @@ namespace Dorc.Core.Tests
                 Status = "Starting"
             }, principal));
 
-            var unmappedServerEx = Assert.ThrowsExactly<InvalidOperationException>(() => probe.ChangeDaemonState(new DaemonStatus
+            var unmappedServerEx = Assert.ThrowsExactly<UnmappedDaemonTargetException>(() => probe.ChangeDaemonState(new DaemonStatus
             {
                 EnvName = "PROD-EU",
                 ServerName = "unmapped-server",
@@ -1316,7 +1316,7 @@ namespace Dorc.Core.Tests
             }, principal));
             StringAssert.Contains(unmappedServerEx.Message, "must be mapped");
 
-            var unmappedDaemonEx = Assert.ThrowsExactly<InvalidOperationException>(() => probe.ChangeDaemonState(new DaemonStatus
+            var unmappedDaemonEx = Assert.ThrowsExactly<UnmappedDaemonTargetException>(() => probe.ChangeDaemonState(new DaemonStatus
             {
                 EnvName = "PROD-EU",
                 ServerName = "mapped-server",
@@ -1847,7 +1847,7 @@ namespace Dorc.Core.Tests
             string expectedQualifiedAccountName)
         {
             _configValues.GetConfigValue("DORC_Deploy_payments-env_Username").Returns(configuredUserName);
-            _configValues.GetConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
+            _configValues.GetSecureConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
 
             var credential = _source.Resolve(DeploymentTier.Production, "payments-env");
 

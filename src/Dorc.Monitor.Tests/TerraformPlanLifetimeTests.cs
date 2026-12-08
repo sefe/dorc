@@ -1073,7 +1073,7 @@ namespace Dorc.Monitor.Tests
                 .Returns(Task.CompletedTask);
 
             _configValues.GetConfigValue("DORC_Deploy_payments-env_Username").Returns("LOCAL SERVICE");
-            _configValues.GetConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
+            _configValues.GetSecureConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
             _credentialSource = new ConfigValueDeploymentCredentialSource(
                 _configValues,
                 Substitute.For<ILogger<ConfigValueDeploymentCredentialSource>>());
