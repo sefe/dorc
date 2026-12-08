@@ -37,7 +37,8 @@ namespace Dorc.Core
         private readonly string _clientSecret;
         private readonly ILogger _log;
         private readonly Func<GraphServiceClient>? _graphClientFactory;
-        private GraphServiceClient? _graphClient;
+        private readonly object _clientInitLock = new();
+        private volatile GraphServiceClient? _graphClient;
         private RetryHandler? _customRetryHandler;
 
         public AzureEntraSearcher(IConfigurationSettings config, ILogger<AzureEntraSearcher> log)
@@ -65,15 +66,30 @@ namespace Dorc.Core
             if (_graphClient != null)
                 return _graphClient;
 
-            if (_graphClientFactory != null)
+            // This instance is registered as a singleton serving concurrent requests, so
+            // lazy initialisation must be serialised: an unguarded check-then-set could
+            // build two clients and dispose a RetryHandler that sits in the other client's
+            // live pipeline.
+            lock (_clientInitLock)
             {
-                _graphClient = _graphClientFactory();
-                return _graphClient;
-            }
+                if (_graphClient != null)
+                    return _graphClient;
 
-            if (string.IsNullOrEmpty(_tenantId)) throw new ArgumentNullException("Azure tenantId is not configured");
-            if (string.IsNullOrEmpty(_clientId)) throw new ArgumentNullException("Azure clientId is not configured");
-            if (string.IsNullOrEmpty(_clientSecret)) throw new ArgumentNullException("Azure clientSecret is not configured");
+                if (_graphClientFactory != null)
+                {
+                    _graphClient = _graphClientFactory();
+                    return _graphClient;
+                }
+
+                return _graphClient = BuildGraphClient();
+            }
+        }
+
+        private GraphServiceClient BuildGraphClient()
+        {
+            if (string.IsNullOrEmpty(_tenantId)) throw new InvalidOperationException("Azure tenantId is not configured");
+            if (string.IsNullOrEmpty(_clientId)) throw new InvalidOperationException("Azure clientId is not configured");
+            if (string.IsNullOrEmpty(_clientSecret)) throw new InvalidOperationException("Azure clientSecret is not configured");
 
             try
             {
@@ -119,15 +135,13 @@ namespace Dorc.Core
                 handlers.Insert(0, _customRetryHandler);
 
                 var httpClient = GraphClientFactory.Create(handlers);
-                _graphClient = new GraphServiceClient(httpClient, authProvider);
+                return new GraphServiceClient(httpClient, authProvider);
             }
             catch (Exception ex)
             {
                 _log.LogError(ex, "Error initializing GraphServiceClient.");
                 throw new InvalidOperationException("Failed to initialize GraphServiceClient.", ex);
             }
-
-            return _graphClient;
         }
 
         private static string EscapeODataString(string s) => s?.Replace("'", "''") ?? string.Empty;
@@ -144,11 +158,12 @@ namespace Dorc.Core
             return name != null && Regex.IsMatch(name, @"\A[a-zA-Z0-9'_. -]+(\(External\))?\z");
         }
 
-        // Graph accepts an object id (GUID) or a UPN as a /users/{x} path segment. A bare
-        // sAMAccountName is neither and yields 400, so callers must resolve it first.
-        private static bool LooksLikeGraphUserIdentifier(string value)
+        // Graph accepts an object id (GUID) as a /users/{x} path segment. Anything else —
+        // a bare sAMAccountName, a DOMAIN\name, a UPN, or an email that is not the UPN —
+        // must be resolved to an object id first (a non-UPN segment yields 400 or 404).
+        private static bool LooksLikeGraphObjectId(string value)
         {
-            return Guid.TryParse(value, out _) || value.Contains('@');
+            return Guid.TryParse(value, out _);
         }
 
         // Broad-search guard. Deliberately wider than IsValidSearchName: this backs the
@@ -159,7 +174,7 @@ namespace Dorc.Core
         // the only structural guard on that path.
         internal static bool IsValidSearchTerm(string term)
         {
-            return term != null && Regex.IsMatch(term, @"\A[\p{L}\p{N}_.'\- ()&]+\z");
+            return term != null && Regex.IsMatch(term, @"\A[\p{L}\p{N}_.'@\- ()&]+\z");
         }
 
         public List<UserElementApiModel> Search(string objectName)
@@ -217,8 +232,12 @@ namespace Dorc.Core
                     }
 
                     if (string.IsNullOrEmpty(users.OdataNextLink) || ++userPages >= MaxSearchPages) break;
+                    // Advanced queries ($count + $filter on non-indexed properties) require the
+                    // ConsistencyLevel header on EVERY page request, not just the first — without
+                    // it Graph answers 400 for the nextLink follow-up.
                     users = graphClient.Users.WithUrl(users.OdataNextLink)
-                        .GetAsync().GetAwaiter().GetResult();
+                        .GetAsync(req => req.Headers.Add("ConsistencyLevel", "eventual"))
+                        .GetAwaiter().GetResult();
                 }
 
                 // Search for groups
@@ -253,8 +272,11 @@ namespace Dorc.Core
                     }
 
                     if (string.IsNullOrEmpty(groups.OdataNextLink) || ++groupPages >= MaxSearchPages) break;
+                    // Same advanced-query rule as the user pages: the header must accompany
+                    // every nextLink request.
                     groups = graphClient.Groups.WithUrl(groups.OdataNextLink)
-                        .GetAsync().GetAwaiter().GetResult();
+                        .GetAsync(req => req.Headers.Add("ConsistencyLevel", "eventual"))
+                        .GetAwaiter().GetResult();
                 }
 
                 // Service principals (M2M clients). Deleting IdentityServerSearcher removed the
@@ -262,7 +284,7 @@ namespace Dorc.Core
                 // grants could not be made through the UI. Their appId is what
                 // OAuthClaimsPrincipalReader matches against AccessControl.Pid for M2M callers,
                 // so that is what we surface as Pid. Requires Application.Read.All.
-AppendServicePrincipals(graphClient, objectName, output);
+                AppendServicePrincipals(graphClient, objectName, output);
             }
             catch (ApiException ex)
             {
@@ -460,16 +482,31 @@ AppendServicePrincipals(graphClient, objectName, output);
             }
         }
 
+        internal static bool IsValidEntraSearchName(string username)
+        {
+            return username != null && Regex.IsMatch(username, @"^[a-zA-Z0-9'_. @-]+(\(External\))?$");
+        }
+
         public UserElementApiModel GetUserData(string username)
         {
-            if (!IsValidSearchName(username))
+            if (!IsValidEntraSearchName(username))
             {
-                throw new ArgumentException("Invalid search criteria. Search criteria must match \"^[a-zA-Z0-9'_. -]+(\\(External\\))?$\"!");
+                throw new ArgumentException("Invalid search criteria. Search criteria must be \"^[a-zA-Z0-9'_. @-]+(\\(External\\))?$\"!");
             }
 
             var graphClient = GetGraphClient();
 
-            var safeUsername = EscapeODataString(username);
+            var normalized = username.Trim();
+            const string externalSuffix = "(External)";
+            if (normalized.EndsWith(externalSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = normalized[..^externalSuffix.Length].Trim();
+            }
+
+            var safeUsername = EscapeODataString(normalized);
+            var filter = normalized.Contains('@')
+                ? $"accountEnabled eq true and (userPrincipalName eq '{safeUsername}' or mail eq '{safeUsername}')"
+                : $"accountEnabled eq true and (onPremisesSamAccountName eq '{safeUsername}' or userPrincipalName eq '{safeUsername}' or displayName eq '{safeUsername}')";
 
             try
             {
@@ -478,15 +515,20 @@ AppendServicePrincipals(graphClient, objectName, output);
                     {
                         requestConfiguration.Headers.Add("ConsistencyLevel", "eventual");
                         requestConfiguration.QueryParameters.Count = true;
-                        requestConfiguration.QueryParameters.Filter =
-                            $"startsWith(displayName,'{safeUsername}') or startsWith(mail,'{safeUsername}') or " +
-                            $"startsWith(onPremisesSamAccountName,'{safeUsername}') or " +
-                            $"startsWith(userPrincipalName,'{safeUsername}')";
+                        requestConfiguration.QueryParameters.Top = 2;
+                        requestConfiguration.QueryParameters.Filter = filter;
                         requestConfiguration.QueryParameters.Select =
-                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled", "onPremisesSecurityIdentifier" };
+                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled", "onPremisesSecurityIdentifier", "onPremisesSamAccountName" };
                     }).GetAwaiter().GetResult();
 
-                var activeUser = users?.Value?.FirstOrDefault(u => u.AccountEnabled == true);
+                var activeUsers = users?.Value?.Where(u => u.AccountEnabled == true).ToList();
+                if (activeUsers != null && activeUsers.Count > 1)
+                {
+                    _log.LogError("GetUserData resolved to multiple active Entra accounts; refusing to pick one");
+                    throw new ArgumentException("Ambiguous user lookup: multiple accounts matched the requested user!");
+                }
+
+                var activeUser = activeUsers?.FirstOrDefault();
                 if (activeUser != null)
                 {
                     return new UserElementApiModel
@@ -495,10 +537,15 @@ AppendServicePrincipals(graphClient, objectName, output);
                         DisplayName = activeUser.DisplayName,
                         Pid = activeUser.Id,
                         Sid = activeUser.OnPremisesSecurityIdentifier,
+                        SamAccountName = activeUser.OnPremisesSamAccountName,
                         IsGroup = false,
                         Email = activeUser.Mail ?? activeUser.UserPrincipalName
                     };
                 }
+            }
+            catch (ArgumentException)
+            {
+                throw;
             }
             catch (ApiException ex) when (ex.ResponseStatusCode == (int)System.Net.HttpStatusCode.NotFound)
             {
@@ -528,19 +575,26 @@ AppendServicePrincipals(graphClient, objectName, output);
 
             // WinAuthClaimsPrincipalReader passes a bare sAMAccountName here (and
             // ClaimsPrincipalReaderFactory a sAMAccountName-or-email when
-            // IsUseAdSidsForAccessControl is set). Graph only accepts an object id or a UPN
-            // as a path segment and answers 400 for anything else, so resolve first —
-            // the same step GetGroupSidIfUserIsMemberRecursive already performs.
-            var graphUserId = LooksLikeGraphUserIdentifier(userId)
+            // IsUseAdSidsForAccessControl is set). Only an object id is safe as a Graph
+            // path segment: a UPN usually works, but an email that is NOT the UPN 404s,
+            // which would throw out of the transitive-membership call below. Resolve
+            // everything that is not a GUID — the resolver handles UPN, mail, and
+            // sAMAccountName shapes and refuses ambiguous matches.
+            var graphUserId = LooksLikeGraphObjectId(userId)
                 ? userId
                 : ResolveUserIdFromName(graphClient, userId);
 
             if (string.IsNullOrEmpty(graphUserId))
             {
-                // Unresolvable caller: return the raw input only. Every consumer treats a
-                // short list as deny, so this fails closed rather than throwing a 500.
+                // Fail closed: returning [userId] could match username-based grants while
+                // omitting group denies and would get cached as a partial authorization list.
                 _log.LogWarning("Unable to resolve the requested user to an Entra object id");
-                return result;
+                throw new ArgumentException("Unable to resolve the requested user to an Entra object id.");
+            }
+
+            if (!result.Contains(graphUserId, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(graphUserId);
             }
 
             try
@@ -572,6 +626,8 @@ AppendServicePrincipals(graphClient, objectName, output);
                 var memberOf = graphClient.Users[graphUserId].TransitiveMemberOf.GraphGroup
                     .GetAsync(req =>
                     {
+                        req.Headers.Add("ConsistencyLevel", "eventual");
+                        req.QueryParameters.Count = true;
                         req.QueryParameters.Top = MaxPageSize;
                         req.QueryParameters.Select = new[] { "id", "onPremisesSecurityIdentifier" };
                     }).GetAwaiter().GetResult();
@@ -609,7 +665,10 @@ AppendServicePrincipals(graphClient, objectName, output);
 
                     memberOf = graphClient.Users[graphUserId].TransitiveMemberOf.GraphGroup
                         .WithUrl(memberOf.OdataNextLink)
-                        .GetAsync().GetAwaiter().GetResult();
+                        .GetAsync(req =>
+                        {
+                            req.Headers.Add("ConsistencyLevel", "eventual");
+                        }).GetAwaiter().GetResult();
                 }
             }
             catch (Exception ex)
@@ -642,16 +701,31 @@ AppendServicePrincipals(graphClient, objectName, output);
                 var group = graphClient.Groups
                     .GetAsync(requestConfiguration =>
                     {
+                        // Ask for 2 so an ambiguous group name is detectable, mirroring
+                        // ResolveUserIdFromName: granting membership against whichever of two
+                        // same-named groups Graph returned first would be an authz decision
+                        // made by result ordering.
+                        requestConfiguration.Headers.Add("ConsistencyLevel", "eventual");
+                        requestConfiguration.QueryParameters.Count = true;
+                        requestConfiguration.QueryParameters.Top = 2;
                         requestConfiguration.QueryParameters.Filter =
-                            $"displayName eq '{safeGroup}' or mailNickname eq '{safeGroup}'";
+                            $"displayName eq '{safeGroup}' or mailNickname eq '{safeGroup}' or onPremisesSamAccountName eq '{safeGroup}'";
                         requestConfiguration.QueryParameters.Select = new[] { "id" };
                     }).GetAwaiter().GetResult();
 
-                var targetGroup = group?.Value?.FirstOrDefault();
-                if (targetGroup == null)
+                var groupMatches = group?.Value;
+                if (groupMatches == null || groupMatches.Count == 0)
                 {
                     return string.Empty;
                 }
+
+                if (groupMatches.Count > 1)
+                {
+                    _log.LogError("Group name resolved to multiple Entra groups; refusing to pick one for a membership check");
+                    return string.Empty;
+                }
+
+                var targetGroup = groupMatches[0];
 
                 var requestBody = new CheckMemberGroupsPostRequestBody
                 {
@@ -680,8 +754,8 @@ AppendServicePrincipals(graphClient, objectName, output);
             return string.Empty;
         }
 
-        // P-5 helper: normalises caller input (DOMAIN\name, name(External), bare name, UPN)
-        // and resolves to an Entra object id via onPremisesSamAccountName/userPrincipalName filter.
+        // P-5 helper: normalises caller input (DOMAIN\name, name(External), bare name, UPN,
+        // or a non-UPN email) and resolves to an Entra object id. Refuses ambiguous matches.
 
         // Service principals (M2M clients). Deleting IdentityServerSearcher removed the only
         // searcher that surfaced machine clients in the ACL picker, so new M2M grants could not
@@ -722,7 +796,8 @@ AppendServicePrincipals(graphClient, objectName, output);
 
                     if (string.IsNullOrEmpty(principals.OdataNextLink) || ++pages >= MaxSearchPages) break;
                     principals = graphClient.ServicePrincipals.WithUrl(principals.OdataNextLink)
-                        .GetAsync().GetAwaiter().GetResult();
+                        .GetAsync(req => req.Headers.Add("ConsistencyLevel", "eventual"))
+                        .GetAwaiter().GetResult();
                 }
             }
             catch (ApiException ex)
@@ -741,10 +816,16 @@ AppendServicePrincipals(graphClient, objectName, output);
 
             var name = userName.Trim();
 
-            // Strip DOMAIN\ prefix (Negotiate-style identity). The last \-segment wins.
+            // Extract optional DOMAIN\ prefix (Negotiate-style identity). The last \-segment wins.
+            string? domainPrefix = null;
             var backslash = name.LastIndexOf('\\');
             if (backslash >= 0)
             {
+                var candidateDomain = name[..backslash].Trim();
+                if (!string.IsNullOrEmpty(candidateDomain))
+                {
+                    domainPrefix = candidateDomain;
+                }
                 name = name[(backslash + 1)..];
             }
 
@@ -758,22 +839,55 @@ AppendServicePrincipals(graphClient, objectName, output);
             if (string.IsNullOrEmpty(name)) return null;
 
             var safe = EscapeODataString(name);
+            // An @-shaped input is a UPN or an email; mail eq covers accounts whose primary
+            // SMTP address differs from their UPN. Anything else is a sAMAccountName shape.
+            var filter = name.Contains('@')
+                ? $"accountEnabled eq true and (userPrincipalName eq '{safe}' or mail eq '{safe}')"
+                : $"accountEnabled eq true and (onPremisesSamAccountName eq '{safe}' or userPrincipalName eq '{safe}')";
             var users = graphClient.Users
                 .GetAsync(req =>
                 {
                     req.Headers.Add("ConsistencyLevel", "eventual");
                     req.QueryParameters.Count = true;
-                    // Ask for 2 so an ambiguous name is detectable rather than silently
-                    // collapsed by FirstOrDefault.
-                    req.QueryParameters.Top = 2;
-                    req.QueryParameters.Filter =
-                        $"accountEnabled eq true and (onPremisesSamAccountName eq '{safe}' or userPrincipalName eq '{safe}')";
-                    req.QueryParameters.Select = new[] { "id" };
+                    // Ask for 2 so an ambiguous bare name is detectable; when a DOMAIN\ prefix
+                    // is supplied, fetch up to 10 so we can disambiguate by onPremisesDomainName.
+                    req.QueryParameters.Top = domainPrefix is not null ? 10 : 2;
+                    req.QueryParameters.Filter = filter;
+                    req.QueryParameters.Select = new[] { "id", "onPremisesDomainName" };
                 }).GetAwaiter().GetResult();
 
             var matches = users?.Value;
             if (matches == null || matches.Count == 0)
             {
+                return null;
+            }
+
+            if (domainPrefix is not null)
+            {
+                if (matches.Count == 1)
+                {
+                    var only = matches[0];
+                    if (!string.IsNullOrWhiteSpace(only.OnPremisesDomainName)
+                        && !MatchesOnPremisesDomain(only.OnPremisesDomainName, domainPrefix))
+                    {
+                        _log.LogWarning(
+                            "Directory name resolved to an Entra principal in a different on-prem domain; refusing to bind across domains");
+                        return null;
+                    }
+
+                    return only.Id;
+                }
+
+                var domainMatches = matches
+                    .Where(u => MatchesOnPremisesDomain(u.OnPremisesDomainName, domainPrefix))
+                    .ToList();
+                if (domainMatches.Count == 1)
+                {
+                    return domainMatches[0].Id;
+                }
+
+                _log.LogError("Directory name resolved to {Count} Entra principals matching the supplied domain; refusing to guess an identity",
+                    domainMatches.Count);
                 return null;
             }
 
@@ -788,6 +902,13 @@ AppendServicePrincipals(graphClient, objectName, output);
             }
 
             return matches[0].Id;
+        }
+
+        private static bool MatchesOnPremisesDomain(string? onPremisesDomainName, string domainPrefix)
+        {
+            if (string.IsNullOrWhiteSpace(onPremisesDomainName)) return false;
+            return onPremisesDomainName.Equals(domainPrefix, StringComparison.OrdinalIgnoreCase)
+                || onPremisesDomainName.StartsWith(domainPrefix + ".", StringComparison.OrdinalIgnoreCase);
         }
 
         public void Dispose()

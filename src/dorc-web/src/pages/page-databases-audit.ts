@@ -1,21 +1,19 @@
+import { columnBodyRenderer, columnHeaderRenderer } from '@vaadin/grid/lit';
 import '@vaadin/button';
 import '../components/dorc-spinner';
 import {
   GridCellPartNameGenerator,
   GridDataProviderCallback,
   GridDataProviderParams,
-  GridItemModel,
   GridSorterDefinition
 } from '@vaadin/grid';
 import '@vaadin/grid';
-import { GridColumn } from '@vaadin/grid/vaadin-grid-column';
 import '@vaadin/grid/vaadin-grid-sort-column';
 import '@vaadin/grid/vaadin-grid-sorter';
 import '@vaadin/horizontal-layout';
-import '@vaadin/icons/vaadin-icons';
 import '@vaadin/icon';
 import '@vaadin/text-field';
-import { css, PropertyValues, render } from 'lit';
+import { PropertyValues, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import { DatabaseAuditApi, PagedDataSorting } from '../apis/dorc-api';
@@ -24,6 +22,7 @@ import { DatabaseAuditApiModel } from '../apis/dorc-api/models/DatabaseAuditApiM
 import { GetDatabaseAuditListResponseDto } from '../apis/dorc-api/models/GetDatabaseAuditListResponseDto';
 import { PageElement } from '../helpers/page-element';
 import { getShortLogonName } from '../helpers/user-extensions';
+import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 
 @customElement('page-databases-audit')
 export class PageDatabasesAudit extends PageElement {
@@ -42,8 +41,16 @@ export class PageDatabasesAudit extends PageElement {
         flex-direction: column;
         height: 100%;
         min-height: 0;
-        --audit-row-add-bg: color-mix(in srgb, var(--dorc-success-bg) 35%, var(--dorc-bg-primary));
-        --audit-row-remove-bg: color-mix(in srgb, var(--dorc-failure-bg) 35%, var(--dorc-bg-primary));
+        --audit-row-add-bg: color-mix(
+          in srgb,
+          var(--dorc-success-bg) 35%,
+          var(--dorc-bg-primary)
+        );
+        --audit-row-remove-bg: color-mix(
+          in srgb,
+          var(--dorc-failure-bg) 35%,
+          var(--dorc-bg-primary)
+        );
         --audit-char-add-bg: var(--dorc-success-bg);
         --audit-char-remove-bg: var(--dorc-failure-bg);
       }
@@ -79,7 +86,9 @@ export class PageDatabasesAudit extends PageElement {
 
   render() {
     return html`
-      <dorc-spinner ?hidden="${!(this.loading || this.searching)}"></dorc-spinner>
+      <dorc-spinner
+        ?hidden="${!(this.loading || this.searching)}"
+      ></dorc-spinner>
       <vaadin-grid
         id="grid"
         column-reordering-allowed
@@ -93,7 +102,7 @@ export class PageDatabasesAudit extends PageElement {
         <vaadin-grid-column
           path="DatabaseName"
           header="Database"
-          .renderer="${this.databaseNameRenderer}"
+          ${columnBodyRenderer(this.databaseNameRenderer, [])}
           resizable
           auto-width
           flex-grow="0"
@@ -101,7 +110,7 @@ export class PageDatabasesAudit extends PageElement {
         <vaadin-grid-column
           path="Username"
           header="User"
-          .headerRenderer="${this.userHeaderRenderer}"
+          ${columnHeaderRenderer(this.userHeaderRenderer, [])}
           resizable
           auto-width
           flex-grow="0"
@@ -109,7 +118,7 @@ export class PageDatabasesAudit extends PageElement {
         <vaadin-grid-column
           path="Action"
           header="Action"
-          .headerRenderer="${this.actionHeaderRenderer}"
+          ${columnHeaderRenderer(this.actionHeaderRenderer, [])}
           resizable
           auto-width
           flex-grow="0"
@@ -118,7 +127,7 @@ export class PageDatabasesAudit extends PageElement {
           path="Date"
           header="Date"
           direction="desc"
-          .renderer="${this.dateRenderer}"
+          ${columnBodyRenderer(this.dateRenderer, [])}
           resizable
           auto-width
           flex-grow="0"
@@ -126,14 +135,14 @@ export class PageDatabasesAudit extends PageElement {
         <vaadin-grid-column
           path="FromValue"
           header="From"
-          .renderer="${this.valueRenderer('FromValue')}"
+          ${columnBodyRenderer(this.valueRenderer('FromValue'), [])}
           resizable
           flex-grow="1"
         ></vaadin-grid-column>
         <vaadin-grid-column
           path="ToValue"
           header="To"
-          .renderer="${this.valueRenderer('ToValue')}"
+          ${columnBodyRenderer(this.valueRenderer('ToValue'), [])}
           resizable
           flex-grow="1"
         ></vaadin-grid-column>
@@ -144,9 +153,18 @@ export class PageDatabasesAudit extends PageElement {
   protected firstUpdated(_changedProperties: PropertyValues) {
     super.firstUpdated(_changedProperties);
 
-    this.addEventListener('database-audit-loaded', this.auditLoaded as EventListener);
-    this.addEventListener('searching-database-audit-started', this.searchingStarted as EventListener);
-    this.addEventListener('searching-database-audit-finished', this.searchingFinished as EventListener);
+    this.addEventListener(
+      'database-audit-loaded',
+      this.auditLoaded as EventListener
+    );
+    this.addEventListener(
+      'searching-database-audit-started',
+      this.searchingStarted as EventListener
+    );
+    this.addEventListener(
+      'searching-database-audit-finished',
+      this.searchingFinished as EventListener
+    );
   }
 
   private searchingStarted() {
@@ -161,95 +179,68 @@ export class PageDatabasesAudit extends PageElement {
     this.loading = false;
   }
 
-  private cellPartNameGenerator: GridCellPartNameGenerator<DatabaseAuditApiModel> = (
-    _column,
-    model
-  ) => {
-    const action = model.item?.Action;
-    if (action === 'Create') return 'create-type';
-    if (action === 'Delete') return 'delete-type';
-    return '';
-  };
+  private cellPartNameGenerator: GridCellPartNameGenerator<DatabaseAuditApiModel> =
+    (_column, model) => {
+      const action = model.item?.Action;
+      if (action === 'Create') return 'create-type';
+      if (action === 'Delete') return 'delete-type';
+      return '';
+    };
 
-  private databaseNameRenderer = (
-    root: HTMLElement,
-    _column: GridColumn,
-    model: GridItemModel<DatabaseAuditApiModel>
-  ) => {
-    const name = model.item.DatabaseName;
+  private databaseNameRenderer = (item: DatabaseAuditApiModel) => {
+    const name = item.DatabaseName;
     if (!name) {
-      render(html`<span class="muted">(deleted)</span>`, root);
-      return;
+      return html`<span class="muted">(deleted)</span>`;
     }
-    render(html`<span>${name}</span>`, root);
+    return html`<span>${name}</span>`;
   };
 
-  private dateRenderer = (
-    root: HTMLElement,
-    _column: GridColumn,
-    model: GridItemModel<DatabaseAuditApiModel>
-  ) => {
-    const raw = model.item?.Date;
-    if (!raw) {
-      // Clear via DOM rather than render(html``, root) — the empty-template
-      // form trips Aikido's tainted-render rule (false positive, lit-html).
-      root.replaceChildren();
-      return;
-    }
+  private dateRenderer = (item: DatabaseAuditApiModel) => {
+    const raw = item?.Date;
+    if (!raw) return nothing;
     const dt = new Date(raw);
-    const formatted = `${dt.toLocaleDateString('en-GB')} ${dt.toLocaleTimeString('en-GB')}`;
-    render(html`<span>${formatted}</span>`, root);
+    return html`<span
+      >${dt.toLocaleDateString('en-GB')} ${dt.toLocaleTimeString('en-GB')}</span
+    >`;
   };
 
   private valueRenderer(fieldName: 'FromValue' | 'ToValue') {
-    return (
-      root: HTMLElement,
-      _column: GridColumn,
-      model: GridItemModel<DatabaseAuditApiModel>
-    ) => {
-      const raw = model.item?.[fieldName];
+    return (item: DatabaseAuditApiModel) => {
+      const raw = item?.[fieldName];
       if (!raw) {
-        render(html`<span class="muted">—</span>`, root);
-        return;
+        return html`<span class="muted">—</span>`;
       }
 
-      const oldStr = model.item?.FromValue ?? '';
-      const newStr = model.item?.ToValue ?? '';
+      const oldStr = item?.FromValue ?? '';
+      const newStr = item?.ToValue ?? '';
       const isCreate = !oldStr && !!newStr;
       const isDelete = !!oldStr && !newStr;
 
       // Whole-string highlight on Create/Delete; per-character diff on Update.
       if (isCreate && fieldName === 'ToValue') {
-        render(html`<pre class="value"><span class="highlight">${raw}</span></pre>`, root);
-        return;
+        return html`<pre
+          class="value"
+        ><span class="highlight">${raw}</span></pre>`;
       }
       if (isDelete && fieldName === 'FromValue') {
-        render(html`<pre class="value"><span class="highlight-removed">${raw}</span></pre>`, root);
-        return;
+        return html`<pre
+          class="value"
+        ><span class="highlight-removed">${raw}</span></pre>`;
       }
       if (oldStr === newStr) {
-        render(html`<pre class="value">${raw}</pre>`, root);
-        return;
+        return html`<pre class="value">${raw}</pre>`;
       }
 
-      const ops = this.computeDiff(oldStr, newStr);
-      if (fieldName === 'FromValue') {
-        const parts = ops.map(op => {
-          if (op.type === 'keep') return html`${op.value}`;
-          if (op.type === 'delete')
-            return html`<span class="highlight-removed">${op.value}</span>`;
-          return html``;
-        });
-        render(html`<pre class="value">${parts}</pre>`, root);
-      } else {
-        const parts = ops.map(op => {
-          if (op.type === 'keep') return html`${op.value}`;
-          if (op.type === 'insert')
-            return html`<span class="highlight">${op.value}</span>`;
-          return html``;
-        });
-        render(html`<pre class="value">${parts}</pre>`, root);
-      }
+      const removing = fieldName === 'FromValue';
+      const parts = this.computeDiff(oldStr, newStr).map(op => {
+        if (op.type === 'keep') return html`${op.value}`;
+        if (removing && op.type === 'delete')
+          return html`<span class="highlight-removed">${op.value}</span>`;
+        if (!removing && op.type === 'insert')
+          return html`<span class="highlight">${op.value}</span>`;
+        return html``;
+      });
+      return html`<pre class="value">${parts}</pre>`;
     };
   }
 
@@ -302,50 +293,44 @@ export class PageDatabasesAudit extends PageElement {
     return merged;
   }
 
-  userHeaderRenderer = (root: HTMLElement) => {
-    render(
-      html`
-        <vaadin-horizontal-layout style="align-items: center;" theme="spacing-xs">
-          <vaadin-grid-sorter path="Username">User</vaadin-grid-sorter>
-          <vaadin-text-field
-            placeholder="User"
-            clear-button-visible
-            focus-target
-            style="width: 100px"
-            theme="small"
-            @input="${(e: InputEvent) => {
-              const tf = e.target as HTMLInputElement;
-              this.userFilter = tf?.value ?? '';
-              this.refreshGrid();
-            }}"
-          ></vaadin-text-field>
-        </vaadin-horizontal-layout>
-      `,
-      root
-    );
+  userHeaderRenderer = () => {
+    return html`
+      <vaadin-horizontal-layout style="align-items: center;" theme="spacing-xs">
+        <vaadin-grid-sorter path="Username">User</vaadin-grid-sorter>
+        <vaadin-text-field
+          placeholder="User"
+          clear-button-visible
+          focus-target
+          style="width: 100px"
+          theme="small"
+          @input="${(e: InputEvent) => {
+            const tf = e.target as HTMLInputElement;
+            this.userFilter = tf?.value ?? '';
+            this.refreshGrid();
+          }}"
+        ></vaadin-text-field>
+      </vaadin-horizontal-layout>
+    `;
   };
 
-  actionHeaderRenderer = (root: HTMLElement) => {
-    render(
-      html`
-        <vaadin-horizontal-layout style="align-items: center;" theme="spacing-xs">
-          <vaadin-grid-sorter path="Action">Action</vaadin-grid-sorter>
-          <vaadin-text-field
-            placeholder="Action"
-            clear-button-visible
-            focus-target
-            style="width: 80px"
-            theme="small"
-            @input="${(e: InputEvent) => {
-              const tf = e.target as HTMLInputElement;
-              this.actionFilter = tf?.value ?? '';
-              this.refreshGrid();
-            }}"
-          ></vaadin-text-field>
-        </vaadin-horizontal-layout>
-      `,
-      root
-    );
+  actionHeaderRenderer = () => {
+    return html`
+      <vaadin-horizontal-layout style="align-items: center;" theme="spacing-xs">
+        <vaadin-grid-sorter path="Action">Action</vaadin-grid-sorter>
+        <vaadin-text-field
+          placeholder="Action"
+          clear-button-visible
+          focus-target
+          style="width: 80px"
+          theme="small"
+          @input="${(e: InputEvent) => {
+            const tf = e.target as HTMLInputElement;
+            this.actionFilter = tf?.value ?? '';
+            this.refreshGrid();
+          }}"
+        ></vaadin-text-field>
+      </vaadin-horizontal-layout>
+    `;
   };
 
   private refreshGrid() {
@@ -371,7 +356,7 @@ export class PageDatabasesAudit extends PageElement {
       filters.push({ Path: 'Action', FilterValue: this.actionFilter });
     }
 
-    const api = new DatabaseAuditApi();
+    const api = new DatabaseAuditApi(dorcApiConfiguration);
     api
       .databaseAuditPut({
         pagedDataOperators: {

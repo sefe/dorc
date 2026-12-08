@@ -26,7 +26,7 @@ export default defineConfig({
   oxc: {
     decorator: { legacy: true },
     assumptions: { setPublicClassFields: true },
-    typescript: { removeClassFieldsWithoutInitializer: true },
+    typescript: { removeClassFieldsWithoutInitializer: true }
   },
   test: {
     include: ['tests/**/*.test.ts'],
@@ -34,11 +34,21 @@ export default defineConfig({
     setupFiles: ['./tests/_setup.ts'],
     testTimeout: 30000,
     hookTimeout: 30000,
+    // Pin the browser API to IPv4 so Windows hosts that cannot bind IPv6
+    // localhost can execute the browser suite.
+    api: {
+      host: '127.0.0.1',
+      port: 51234
+    },
     browser: {
       enabled: true,
       provider: playwright(),
       headless: true,
-      instances: BROWSERS.map(browser => ({ browser })),
-    },
-  },
+      api: {
+        host: '127.0.0.1',
+        port: 51235
+      },
+      instances: BROWSERS.map(browser => ({ browser }))
+    }
+  }
 });
