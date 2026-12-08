@@ -83,7 +83,10 @@ namespace Dorc.TerraformRunner
                 _parameters = manifest.Parameters.ToDictionary(p => p.Name, StringComparer.Ordinal);
                 _manifest = manifest;
             }
-            var names = (scriptGroup.SensitivePropertyNames ?? new List<string>())
+            var sensitiveNamesFromProps = scriptGroup.SensitivePropertyNames ?? new List<string>();
+            var names = (_manifest is not null
+                    ? sensitiveNamesFromProps.Where(_parameters.ContainsKey)
+                    : sensitiveNamesFromProps)
                 .Concat(_parameters.Values.Where(p => p.Sensitive).Select(p => p.Name))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -112,6 +115,18 @@ namespace Dorc.TerraformRunner
                     if (!string.IsNullOrEmpty(canonical) && canonical != rawValue)
                     {
                         collected.Add(canonical);
+                    }
+
+                    var trimmed = canonical.Contains('.')
+                        ? canonical.TrimEnd('0').TrimEnd('.')
+                        : canonical;
+                    if (trimmed == "-0")
+                    {
+                        trimmed = "0";
+                    }
+                    if (!string.IsNullOrEmpty(trimmed) && trimmed != rawValue && trimmed != canonical)
+                    {
+                        collected.Add(trimmed);
                     }
                 }
             }

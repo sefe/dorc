@@ -337,6 +337,36 @@ namespace Dorc.TerraformRunner.Tests
             Assert.IsTrue(await Plan());
             Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 125"));
             Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 1.25e2"));
+
+            _scriptGroup.CommonProperties["pin"] = new VariableValue { Value = "125.00", Type = typeof(string) };
+            Assert.IsTrue(await Plan());
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 125"));
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 125.00"));
+        }
+
+        [TestMethod]
+        public async Task ShouldStreamOutput_UnrelatedSensitivePropertiesDoNotSuppressCatalogPlanStreaming()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "plain";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("plain", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/plain", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("region", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("plain", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.CommonProperties["region"] = new VariableValue { Value = "uksouth", Type = typeof(string) };
+            _scriptGroup.SensitivePropertyNames = new List<string> { "UnrelatedGlobalSecret" };
+            _scriptGroup.CommonProperties["UnrelatedGlobalSecret"] = new VariableValue { Value = "top-secret", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
         }
 
         [TestMethod]
