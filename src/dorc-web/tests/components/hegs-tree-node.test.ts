@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { HegsTreeNode } from './hegs-tree-node';
-import { TreeNode } from './TreeNode';
+import type { HegsTreeNode } from '../../src/components/deploy/component-tree/hegs-tree-node';
+import { TreeNode } from '../../src/components/deploy/component-tree/TreeNode';
 
 vi.mock('@vaadin/vaadin-lumo-styles/icons.js', () => ({}));
-import './hegs-tree-node';
+import '../../src/components/deploy/component-tree/hegs-tree-node';
 
 function createTreeNode(id: number, name: string): TreeNode {
   return {

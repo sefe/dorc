@@ -84,7 +84,7 @@ export class HegsTreeNode extends LitElement {
 
   render = addHegsTreeNodeTemplate;
 
-  protected get deploymentInputId(): string {
+  get deploymentInputId(): string {
     return `deployment-${this.data?.id ?? this.instanceId}`;
   }
 
