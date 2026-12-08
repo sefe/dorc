@@ -747,6 +747,94 @@ namespace Dorc.Api.Tests.Controllers
             sqlReset.DidNotReceiveWithAnyArgs().ResetSqlUserPassword(default!, default!);
         }
 
+        [TestMethod]
+        public void Put_SelfReset_UsesAuthenticatedUserLogin()
+        {
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment("DEV-APP", Arg.Any<ClaimsPrincipal>())
+                .Returns(new EnvironmentApiModel
+                {
+                    EnvironmentId = 11,
+                    EnvironmentName = "DEV-APP",
+                    EnvironmentIsProd = false
+                });
+            environments.EnvironmentIsProd("DEV-APP").Returns(false);
+
+            var appDb = new DatabaseApiModel { Id = 42, Name = "AppDb", ServerName = "sql01-nonprod.corp.local" };
+            var databases = Substitute.For<IDatabasesPersistentSource>();
+            databases.GetApplicationDatabaseForEnvFilter("self_user", "App", "DEV-APP").Returns(appDb);
+            databases.GetDatabasesForEnvId(11).Returns(new[] { appDb });
+            databases.GetDatabasesForServerName("sql01-nonprod.corp.local").Returns(new[] { appDb });
+            databases.GetDatabasesForServerAndLogin("sql01-nonprod.corp.local", "self_user").Returns(new[] { appDb });
+            databases.GetEnvironmentNamesForDatabaseId(42).Returns(new[] { "DEV-APP" });
+
+            var sqlReset = Substitute.For<ISqlUserPasswordReset>();
+            sqlReset.ResetSqlUserPassword("sql01-nonprod.corp.local", "self_user")
+                .Returns(new ApiBoolResult { Result = true });
+
+            var privileges = Substitute.For<ISecurityPrivilegesChecker>();
+            privileges.IsEnvironmentOwnerOrAdmin(Arg.Any<ClaimsPrincipal>(), "DEV-APP").Returns(true);
+
+            var settings = Substitute.For<IConfigurationSettings>();
+            settings.GetConfigurationDomainNameIntra().Returns("CORP");
+
+            var claimsReader = Substitute.For<IClaimsPrincipalReader>();
+            claimsReader.GetUserLogin(Arg.Any<ClaimsPrincipal>()).Returns("self_user");
+
+            var credentialSource = Substitute.For<IDeploymentCredentialSource>();
+            credentialSource.Resolve(DeploymentTier.NonProduction, Arg.Any<string?>())
+                .Returns(DeploymentCredential.FromPlainText("svc-nonprod", "nonprod-pass"));
+
+            var controller = CreateController(
+                databases: databases,
+                environments: environments,
+                sqlReset: sqlReset,
+                privileges: privileges,
+                settings: settings,
+                credentialSource: credentialSource,
+                claimsPrincipalReader: claimsReader,
+                bypassWindowsLogonForTest: true);
+
+            var result = controller.Put("App", "DEV-APP");
+
+            Assert.IsInstanceOfType(result, typeof(OkObjectResult));
+            var body = (ApiBoolResult)((OkObjectResult)result).Value!;
+            Assert.IsTrue(body.Result);
+            sqlReset.Received(1).ResetSqlUserPassword("sql01-nonprod.corp.local", "self_user");
+        }
+
+        [TestMethod]
+        public void Put_ReturnsGeneric500WithoutLeakingExceptionDetails()
+        {
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment("DEV-APP", Arg.Any<ClaimsPrincipal>())
+                .Returns(new EnvironmentApiModel
+                {
+                    EnvironmentId = 11,
+                    EnvironmentName = "DEV-APP",
+                    EnvironmentIsProd = false
+                });
+
+            var privileges = Substitute.For<ISecurityPrivilegesChecker>();
+            privileges.IsEnvironmentOwnerOrAdmin(Arg.Any<ClaimsPrincipal>(), "DEV-APP").Returns(true);
+
+            var databases = Substitute.For<IDatabasesPersistentSource>();
+            databases.GetApplicationDatabaseForEnvFilter("app_user", "App", "DEV-APP")
+                .Returns(_ => throw new InvalidOperationException("internal-secret-connection-string"));
+
+            var controller = CreateController(
+                databases: databases,
+                environments: environments,
+                privileges: privileges);
+
+            var result = controller.Put("App", "DEV-APP", "app_user");
+
+            Assert.IsInstanceOfType(result, typeof(ObjectResult));
+            var objectResult = (ObjectResult)result;
+            Assert.AreEqual(StatusCodes.Status500InternalServerError, objectResult.StatusCode);
+            Assert.AreEqual("Failed to reset password.", objectResult.Value);
+        }
+
         private static ResetAppPasswordController CreateController(
             IDatabasesPersistentSource? databases = null,
             IEnvironmentsPersistentSource? environments = null,
@@ -755,6 +843,7 @@ namespace Dorc.Api.Tests.Controllers
             ISecurityPrivilegesChecker? privileges = null,
             IConfigurationSettings? settings = null,
             IDeploymentCredentialSource? credentialSource = null,
+            IClaimsPrincipalReader? claimsPrincipalReader = null,
             bool bypassWindowsLogonForTest = false)
         {
             ResetAppPasswordController controller = bypassWindowsLogonForTest
@@ -766,7 +855,7 @@ namespace Dorc.Api.Tests.Controllers
                     Substitute.For<ILogger<ResetAppPasswordController>>(),
                     privileges ?? Substitute.For<ISecurityPrivilegesChecker>(),
                     settings ?? Substitute.For<IConfigurationSettings>(),
-                    Substitute.For<IClaimsPrincipalReader>(),
+                    claimsPrincipalReader ?? Substitute.For<IClaimsPrincipalReader>(),
                     credentialSource ?? Substitute.For<IDeploymentCredentialSource>())
                 : new ResetAppPasswordController(
                     databases ?? Substitute.For<IDatabasesPersistentSource>(),
@@ -776,7 +865,7 @@ namespace Dorc.Api.Tests.Controllers
                     Substitute.For<ILogger<ResetAppPasswordController>>(),
                     privileges ?? Substitute.For<ISecurityPrivilegesChecker>(),
                     settings ?? Substitute.For<IConfigurationSettings>(),
-                    Substitute.For<IClaimsPrincipalReader>(),
+                    claimsPrincipalReader ?? Substitute.For<IClaimsPrincipalReader>(),
                     credentialSource ?? Substitute.For<IDeploymentCredentialSource>());
 
             controller.ControllerContext = new ControllerContext

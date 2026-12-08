@@ -222,7 +222,9 @@ export class ConfigValueControls extends LitElement {
 
   private setDraftState(nextDraft: ConfigValueEditDraft | undefined) {
     const id = this.value?.Id;
-    this.localDraft = nextDraft ? { id, ...nextDraft } : undefined;
+    if (!this.draftControlled) {
+      this.localDraft = nextDraft ? { id, ...nextDraft } : undefined;
+    }
     if (id != null) {
       this.dispatchEvent(
         new CustomEvent('config-value-draft-changed', {
@@ -295,7 +297,7 @@ export class ConfigValueControls extends LitElement {
     if (!draft) return;
 
     if (currentItem.Secure) {
-      if (!draft.dirty || draft.value.length === 0) {
+      if (!draft.dirty) {
         this.exitEditMode();
         return;
       }
