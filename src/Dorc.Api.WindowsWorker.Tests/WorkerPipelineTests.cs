@@ -30,7 +30,9 @@ namespace Dorc.Api.WindowsWorker.Tests
             await using var app = Program.BuildWorkerApp(new[]
             {
                 "--WindowsWorker:Port=0",
-                "--Kestrel:Endpoints:Public:Url=http://0.0.0.0:5099"
+                "--Kestrel:Endpoints:Public:Url=http://0.0.0.0:5099",
+                "--http_ports=5099",
+                "--preferHostingUrls=true"
             });
 
             await app.StartAsync();
@@ -55,7 +57,8 @@ namespace Dorc.Api.WindowsWorker.Tests
         [TestMethod]
         public async Task Health_AllowsAnonymousAccess()
         {
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
@@ -79,7 +82,8 @@ namespace Dorc.Api.WindowsWorker.Tests
         [TestMethod]
         public async Task ProtectedController_MissingKey_Returns401()
         {
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
@@ -103,7 +107,8 @@ namespace Dorc.Api.WindowsWorker.Tests
         [TestMethod]
         public async Task ProtectedController_WrongKey_Returns401()
         {
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
@@ -131,7 +136,8 @@ namespace Dorc.Api.WindowsWorker.Tests
             var sameLengthWrongKey = ValidSharedKey[..^1] + "z";
             Assert.AreEqual(Encoding.UTF8.GetByteCount(ValidSharedKey), Encoding.UTF8.GetByteCount(sameLengthWrongKey));
 
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
@@ -156,7 +162,8 @@ namespace Dorc.Api.WindowsWorker.Tests
         [TestMethod]
         public async Task ProtectedController_WhitespaceConfiguredKey_Returns401()
         {
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
@@ -181,7 +188,8 @@ namespace Dorc.Api.WindowsWorker.Tests
         [TestMethod]
         public async Task ProtectedController_ValidKey_Returns200()
         {
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
