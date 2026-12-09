@@ -1,3 +1,4 @@
+using Azure.Identity;
 using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -113,7 +114,7 @@ namespace Dorc.Core
             while (pending.Count > 0)
             {
                 var current = pending.Pop();
-                if (current is UnauthorizedAccessException)
+                if (current is UnauthorizedAccessException or AuthenticationFailedException)
                 {
                     return true;
                 }
