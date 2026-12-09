@@ -680,11 +680,15 @@ Write-Output ""LIFECYCLE_SCRIPT_EXECUTION_VERIFIED_$cid""
                 var users = DorcApiClient.Deserialize<List<DirectoryPrincipalApiModel>>(usersResp.Content);
                 var first = users?.FirstOrDefault(u =>
                     !u.IsGroup &&
-                    !string.IsNullOrWhiteSpace(u.PrincipalId) &&
-                    !string.IsNullOrWhiteSpace(u.Username));
+                    (!string.IsNullOrWhiteSpace(u.PrincipalId) || !string.IsNullOrWhiteSpace(u.OnPremisesSid)) &&
+                    !string.IsNullOrWhiteSpace(u.Username) &&
+                    !Guid.TryParse(u.Username, out _));
                 if (first != null)
                 {
-                    return (first.DisplayName ?? first.Username ?? "DirectoryIdentity", first.PrincipalId);
+                    var ownerId = !string.IsNullOrWhiteSpace(first.PrincipalId)
+                        ? first.PrincipalId
+                        : first.OnPremisesSid!;
+                    return (first.DisplayName ?? first.Username ?? "DirectoryIdentity", ownerId);
                 }
             }
 

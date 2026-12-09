@@ -71,7 +71,8 @@ namespace Dorc.Api.WindowsWorker.Tests
                 fixture.Registry.ProductName,
                 fixture.Registry.CurrentVersion);
 
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {
@@ -101,7 +102,8 @@ namespace Dorc.Api.WindowsWorker.Tests
         {
             const string sharedKey = "parity-test-worker-key";
 
-            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            await using var baseFactory = new WebApplicationFactory<Program>();
+            await using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
                 builder.ConfigureAppConfiguration((_, cfg) =>
                 {

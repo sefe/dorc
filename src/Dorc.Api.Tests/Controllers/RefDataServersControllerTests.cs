@@ -350,6 +350,40 @@ namespace Dorc.Api.Tests.Controllers
                 "Serialized ServerApiModel must never contain ApplicationTags.");
         }
 
+        [TestMethod]
+        public async Task Put_RenameUnlinkedServer_WithoutAdminOrPowerUserRole_Returns403_AndProbeRejectsTarget()
+        {
+            var existingServer = new ServerApiModel
+            {
+                ServerId = 205,
+                Name = "LEGIT01",
+                EnvironmentNames = new List<string>()
+            };
+            var renameRequest = new ServerApiModel
+            {
+                ServerId = 205,
+                Name = "attacker.internal",
+                EnvironmentNames = new List<string>()
+            };
+
+            _serversPersistentSource.GetEnvironmentNamesForServerId(205)
+                .Returns(new List<string>());
+            _serversPersistentSource.GetServer("attacker.internal", _user)
+                .Returns((ServerApiModel?)null);
+            _serversPersistentSource.GetServer(205, _user)
+                .Returns(existingServer);
+
+            var putResult = _controller.Put(205, renameRequest);
+            var forbidden = Assert.IsInstanceOfType<ObjectResult>(putResult);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+            _serversPersistentSource.DidNotReceive().UpdateServer(Arg.Any<int>(), Arg.Any<ServerApiModel>(), Arg.Any<ClaimsPrincipal>());
+
+            var probeResult = await _controller.GetServerOperatingFromTarget("attacker.internal", CancellationToken.None);
+            Assert.IsInstanceOfType<NotFoundObjectResult>(probeResult);
+            await _windowsWorkerClient.DidNotReceive()
+                .GetServerOperatingSystemAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        }
+
         private sealed class StubHttpHandler : HttpMessageHandler
         {
             private readonly System.Net.HttpStatusCode _statusCode;
@@ -361,11 +395,14 @@ namespace Dorc.Api.Tests.Controllers
                 _body = body;
             }
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-                Task.FromResult(new HttpResponseMessage(_statusCode)
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                await Task.CompletedTask;
+                return new HttpResponseMessage(_statusCode)
                 {
                     Content = new StringContent(_body, System.Text.Encoding.UTF8, "application/json")
-                });
+                };
+            }
         }
     }
 }

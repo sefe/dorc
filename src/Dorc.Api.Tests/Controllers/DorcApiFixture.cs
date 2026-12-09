@@ -344,6 +344,11 @@ public sealed class DorcApiFixture : IDisposable
                 services.RemoveAll<IPrincipalDirectory>();
                 services.AddSingleton(fakeSearcher);
 
+                var fakeEntraUserResolver = Substitute.For<IEntraUserResolver>();
+                fakeEntraUserResolver.GetUserDataById(Arg.Any<string>()).Returns(call => fakeSearcher.FindById(call.Arg<string>()));
+                services.RemoveAll<IEntraUserResolver>();
+                services.AddSingleton(fakeEntraUserResolver);
+
                 var fakeLogService = Substitute.For<IDeploymentLogService>();
                 fakeLogService.GetLogsForSingleResult(Arg.Any<int>(), Arg.Any<int>()).Returns("Mocked OpenSearch full log");
                 services.RemoveAll<IDeploymentLogService>();
