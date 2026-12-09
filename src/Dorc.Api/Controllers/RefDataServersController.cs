@@ -260,9 +260,14 @@ namespace Dorc.Api.Controllers
         /// <param name="value">json object from request body</param>
         /// <returns>json with created object</returns>
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(ServerApiModel))]
+        [SwaggerResponse(StatusCodes.Status403Forbidden, Type = typeof(string))]
         [HttpPost]
         public IActionResult Post([FromBody] ServerApiModel value)
         {
+            if (!User.IsInRole("Admin") && !User.IsInRole("PowerUser"))
+                return StatusCode((int)HttpStatusCode.Forbidden,
+                    "Only Admin or PowerUser can register servers.");
+
             var serverApiModel = _serversPersistentSource.GetServer(value.Name, User);
             if (serverApiModel != null)
                 return BadRequest(
