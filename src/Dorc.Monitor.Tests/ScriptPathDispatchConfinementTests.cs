@@ -426,6 +426,19 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void PropertyTokenExpanderBoundsExponentialExpansionWithoutAllocatingUnboundedStrings()
+        {
+            var bomb = string.Concat(Enumerable.Repeat("$A$", 1000));
+            var props = new Dictionary<string, VariableValue>
+            {
+                ["A"] = new VariableValue { Value = bomb }
+            };
+
+            var result = Dorc.Monitor.Security.PropertyTokenExpander.Expand(@"$A$\deploy.ps1", props);
+            Assert.AreEqual(@"$A$\deploy.ps1", result);
+        }
+
+        [TestMethod]
         [DataRow(false, @"\\files.corp.example.com\tf\team-b\network", true)]
         [DataRow(true, @"\\files.corp.example.com\tf\team-b\network", false)]
         [DataRow(true, @"\\files.corp.example.com\tf\team-a\..\team-b\network", false)]

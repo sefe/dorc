@@ -510,7 +510,8 @@ namespace Dorc.Core.Security
         /// </summary>
         public static bool HasExistingReparsePoint(string? localPath)
         {
-            if (string.IsNullOrWhiteSpace(localPath) || localPath.Contains(".."))
+            if (string.IsNullOrWhiteSpace(localPath)
+                || localPath.Split('\\', '/').Any(segment => segment.Trim() == ".."))
             {
                 return true;
             }
