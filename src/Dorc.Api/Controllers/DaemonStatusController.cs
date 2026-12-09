@@ -43,7 +43,7 @@ namespace Dorc.Api.Controllers
 
             try
             {
-                var result = _daemonStatusProbe.GetDaemonStatuses(id)
+                var result = _daemonStatusProbe.GetDaemonStatuses(id, User)
                     .Select(DaemonStatusMapping.ToApi)
                     .ToList();
 

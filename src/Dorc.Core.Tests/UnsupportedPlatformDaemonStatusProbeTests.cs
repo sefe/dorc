@@ -36,17 +36,20 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void GetDaemonStatuses_WithoutWindowsProbeCredentials_ReturnsDbBackedList()
         {
+            var principal = new ClaimsPrincipal();
             var env = new EnvironmentApiModel { EnvironmentId = 7, EnvironmentName = "DEV", EnvironmentIsProd = false };
-            _environments.GetEnvironment(7, null).Returns(env);
+            _environments.GetEnvironment(7, principal).Returns(env);
             _servers.GetServersForEnvId(7).Returns(new[] { new ServerApiModel { ServerId = 11, Name = "srv-01" } });
             _daemons.GetDaemonsForServer(11).Returns(new[] { new DaemonApiModel { Id = 3, Name = "DorcAgent" } });
 
-            var result = _sut.GetDaemonStatuses(7);
+            var result = _sut.GetDaemonStatuses(7, principal);
 
             Assert.AreEqual(1, result.Count);
             Assert.AreEqual("srv-01", result[0].ServerName);
             Assert.AreEqual("DorcAgent", result[0].DaemonName);
             Assert.AreEqual("DEV", result[0].EnvName);
+            Assert.AreEqual("Unsupported", result[0].Status);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(result[0].ErrorMessage));
         }
 
         [TestMethod]
