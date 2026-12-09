@@ -13,6 +13,7 @@ namespace Dorc.Monitor.Security
     internal static class PropertyTokenExpander
     {
         private const int MaxExpansionPasses = 4;
+        private const int MaxExpandedLength = 8192;
 
         private static readonly Regex ValidPropertyNamePattern = new(
             @"^[A-Za-z0-9_.-]+$",
@@ -57,16 +58,38 @@ namespace Dorc.Monitor.Security
             for (var pass = 0; pass < MaxExpansionPasses && current.Contains('$'); pass++)
             {
                 var next = current;
+                var exceededLimit = false;
                 foreach (var key in orderedKeys)
                 {
                     var replacement = lookup[key];
                     var escapedKey = Regex.Escape(key);
                     var pattern = $@"(?:\$\{{{escapedKey}\}}|\${escapedKey}\$|\${escapedKey}(?![A-Za-z0-9_.-]))";
+                    var projectedLength = next.Length;
                     next = Regex.Replace(
                         next,
                         pattern,
-                        _ => replacement,
+                        match =>
+                        {
+                            if (exceededLimit)
+                            {
+                                return match.Value;
+                            }
+
+                            projectedLength += replacement.Length - match.Length;
+                            if (projectedLength > MaxExpandedLength)
+                            {
+                                exceededLimit = true;
+                                return match.Value;
+                            }
+
+                            return replacement;
+                        },
                         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+                    if (exceededLimit)
+                    {
+                        return path;
+                    }
                 }
 
                 if (string.Equals(next, current, StringComparison.Ordinal))
