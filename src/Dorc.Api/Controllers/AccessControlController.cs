@@ -103,7 +103,8 @@ namespace Dorc.Api.Controllers
         /// <param name="accessControl"></param>
         /// <returns></returns>
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(AccessSecureApiModel))]
-        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string), Description = "Invalid access control payload (including new entries missing both Sid and Pid)")]
+        [ProducesResponseType(typeof(string), StatusCodes.Status400BadRequest, "application/json")]
+        [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest, "application/problem+json")]
         [HttpPut]
         public IActionResult Put(AccessSecureApiModel accessControl)
         {
