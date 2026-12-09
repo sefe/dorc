@@ -1,4 +1,5 @@
-﻿using Dorc.ApiModel;
+﻿using System.ComponentModel.DataAnnotations;
+using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
@@ -246,7 +247,7 @@ namespace Dorc.Api.Controllers
         [HttpPut]
         public IActionResult PutExecutionIdentity(
             int environmentId,
-            [FromBody] EnvironmentExecutionIdentityApiModel content)
+            [FromBody, Required] EnvironmentExecutionIdentityApiModel content)
         {
             if (!_rolePrivilegesChecker.IsAdmin(User))
             {

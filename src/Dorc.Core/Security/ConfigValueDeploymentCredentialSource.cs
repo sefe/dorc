@@ -2,6 +2,7 @@
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
 using System.Security;
+using System.Security.Cryptography;
 
 namespace Dorc.Core.Security
 {
@@ -52,8 +53,8 @@ namespace Dorc.Core.Security
             var userNameKey = $"DORC_Deploy_{identityReference}_Username";
             var verificationEntryKey = $"DORC_Deploy_{identityReference}_Password";
 
-            var hasSingleUserName = TryReadSingleConfigValue(userNameKey, "username", out var rawUserNameValue);
-            var hasSingleVerification = TryReadSingleSecureConfigValue(verificationEntryKey, "verification", out var rawVerificationValue);
+            var hasSingleUserName = TryReadSingleExactKeyConfigValue(userNameKey, identityReference, "username", out var rawUserNameValue);
+            var hasSingleVerification = TryReadSingleSecureConfigValue(verificationEntryKey, identityReference, "verification", out var rawVerificationValue);
             if (!hasSingleUserName || !hasSingleVerification)
             {
                 return null;
@@ -144,7 +145,36 @@ namespace Dorc.Core.Security
             }
         }
 
-        private bool TryReadSingleSecureConfigValue(string configEntryName, string roleLabel, out string value)
+        private bool TryReadSingleExactKeyConfigValue(string configEntryName, string identityReference, string roleLabel, out string value)
+        {
+            try
+            {
+                value = _configValues.GetExactKeyConfigValue(configEntryName) ?? string.Empty;
+                return true;
+            }
+            catch (InvalidOperationException exception)
+            {
+                Logger.LogWarning(
+                    exception,
+                    "Multiple configuration values match deployment credential {EntryRole} entry for identity '{IdentityReference}' across production classifications; refusing ambiguous credential resolution.",
+                    roleLabel,
+                    LogText.SingleLine(identityReference));
+                value = string.Empty;
+                return false;
+            }
+            catch (CryptographicException exception)
+            {
+                Logger.LogWarning(
+                    exception,
+                    "Failed to decrypt deployment credential {EntryRole} entry for identity '{IdentityReference}'; refusing credential resolution.",
+                    roleLabel,
+                    LogText.SingleLine(identityReference));
+                value = string.Empty;
+                return false;
+            }
+        }
+
+        private bool TryReadSingleSecureConfigValue(string configEntryName, string identityReference, string roleLabel, out string value)
         {
             try
             {
@@ -155,8 +185,19 @@ namespace Dorc.Core.Security
             {
                 Logger.LogWarning(
                     exception,
-                    "Deployment credential {EntryRole} entry is either ambiguous or not stored as Secure; refusing credential resolution until stored securely.",
-                    roleLabel);
+                    "Deployment credential {EntryRole} entry for identity '{IdentityReference}' is either ambiguous or not stored as Secure; refusing credential resolution until stored securely.",
+                    roleLabel,
+                    LogText.SingleLine(identityReference));
+                value = string.Empty;
+                return false;
+            }
+            catch (CryptographicException exception)
+            {
+                Logger.LogWarning(
+                    exception,
+                    "Failed to decrypt deployment credential {EntryRole} entry for identity '{IdentityReference}'; refusing credential resolution.",
+                    roleLabel,
+                    LogText.SingleLine(identityReference));
                 value = string.Empty;
                 return false;
             }
