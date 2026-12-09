@@ -30,7 +30,8 @@ namespace Dorc.Core.Tests
                 Substitute.For<IRequestsPersistentSource>(),
                 Substitute.For<IClaimsPrincipalReader>(),
                 Substitute.For<IDeploymentEventsPublisher>(),
-                Substitute.For<IBuildServerClientFactory>());
+                Substitute.For<IBuildServerClientFactory>(),
+                Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>());
         }
 
         [TestMethod]

@@ -31,7 +31,7 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void PublicConstructor_CreatesInstanceAndDefaultClientFactory()
         {
-            var client = new AzureDevOpsBuildServerClient(_loggerFactory);
+            var client = new AzureDevOpsBuildServerClient(_loggerFactory, Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>());
             Assert.IsNotNull(client);
 
             var createClientMethod = typeof(AzureDevOpsBuildServerClient).GetMethod(
