@@ -287,9 +287,12 @@ builder.Services.AddTransient<IPropertyEncryptor>(serviceProvider =>
 builder.Services.AddHostedService<MonitorService>();
 builder.Services.AddTransient<IClaimsPrincipalReader, DirectToolClaimsPrincipalReader>();
 
+if (OperatingSystem.IsWindows())
+{
+    DorcProgramData.ConfigureTrustedMonitorSids(
+        configurationRoot.GetSection("AppSettings")["TrustedMonitorSids"]);
+    Dorc.Monitor.Security.RestrictedDirectory.EnsureProgramDataRoot(DorcProgramData.Root);
+}
+
 IHost host = builder.Build();
-Dorc.Monitor.Security.TerraformPlanStorage.ReconcileOnStartup(
-    DorcProgramData.Root,
-    host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TerraformPlanStorage"),
-    monitorConfiguration.PlanStorageInstanceScope);
 host.Run();
