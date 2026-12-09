@@ -1,4 +1,5 @@
 using Dorc.ApiModel;
+using Dorc.Core;
 using Dorc.Core.Interfaces;
 
 namespace Dorc.Api.Services
@@ -16,11 +17,15 @@ namespace Dorc.Api.Services
 
         public IList<UserSearchResult> FindUsers(string searchCriteria, string domainName)
         {
-            // Only return verified on-prem identities with an explicit sAMAccountName.
-            // Cloud-only users/guests have no Windows logon; synthesizing DOMAIN\<upn-local>
-            // would persist an invented LoginId/LanId that names a nonexistent or different account.
+            // Only return verified on-prem identities with an explicit sAMAccountName
+            // belonging to the requested on-premises domain. Cloud-only users/guests and
+            // accounts synced from other domains are excluded so we never construct an
+            // invented or cross-domain DOMAIN\logonName.
             return _searcher.Search(searchCriteria)
-                .Where(e => !e.IsGroup && !IsServicePrincipal(e) && !string.IsNullOrWhiteSpace(e.SamAccountName))
+                .Where(e => !e.IsGroup
+                    && !IsServicePrincipal(e)
+                    && !string.IsNullOrWhiteSpace(e.SamAccountName)
+                    && PrincipalDirectory.MatchesOnPremisesDomain(e.OnPremisesDomainName, domainName))
                 .Select(e => new UserSearchResult
                 {
                     DisplayName = e.DisplayName,
@@ -31,10 +36,12 @@ namespace Dorc.Api.Services
 
         public IList<GroupSearchResult> FindGroups(string searchCriteria, string domainName)
         {
-            // Only return verified on-prem groups with an explicit sAMAccountName;
-            // cloud-only groups carry only a mail alias / display name, not a Windows SAM name.
+            // Only return verified on-prem groups with an explicit sAMAccountName
+            // belonging to the requested on-premises domain.
             return _searcher.Search(searchCriteria)
-                .Where(e => e.IsGroup && !string.IsNullOrWhiteSpace(e.SamAccountName))
+                .Where(e => e.IsGroup
+                    && !string.IsNullOrWhiteSpace(e.SamAccountName)
+                    && PrincipalDirectory.MatchesOnPremisesDomain(e.OnPremisesDomainName, domainName))
                 .Select(e => new GroupSearchResult
                 {
                     DisplayName = e.DisplayName,

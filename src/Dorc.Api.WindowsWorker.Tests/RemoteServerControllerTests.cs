@@ -1,8 +1,15 @@
+using System.Net;
 using System.Text.Json;
+using Dorc.Api.WindowsWorker.Authentication;
 using Dorc.Api.WindowsWorker.Controllers;
 using Dorc.Api.WindowsWorker.Services;
 using Dorc.ApiModel;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Dorc.Api.WindowsWorker.Tests
@@ -53,6 +60,69 @@ namespace Dorc.Api.WindowsWorker.Tests
 
             Assert.IsInstanceOfType<BadRequestObjectResult>(result.Result);
             Assert.AreEqual(0, reader.ReadCount);
+        }
+
+        [TestMethod]
+        public async Task OperatingSystem_HttpRoute_ReturnsFixtureJsonPayload()
+        {
+            const string sharedKey = "parity-test-worker-key";
+            var fixture = LoadFixture();
+            var mapped = RemoteRegistryOperatingSystemReader.MapValues(
+                fixture.Registry.ProductName,
+                fixture.Registry.CurrentVersion);
+
+            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            {
+                builder.ConfigureAppConfiguration((_, cfg) =>
+                {
+                    cfg.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["WindowsWorker:SharedKey"] = sharedKey
+                    });
+                });
+                builder.ConfigureServices(services =>
+                {
+                    services.Replace(ServiceDescriptor.Singleton<IRemoteServerOperatingSystemReader>(new CannedReader(mapped)));
+                });
+            });
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Add(WorkerKeyAuthenticationOptions.HeaderName, sharedKey);
+
+            var response = await client.GetAsync($"/remote-server/operating-system?serverName={Uri.EscapeDataString(fixture.Request.ServerName)}");
+
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.AreEqual(fixture.Response.ProductName, doc.RootElement.GetProperty("productName").GetString());
+            Assert.AreEqual(fixture.Response.CurrentVersion, doc.RootElement.GetProperty("currentVersion").GetString());
+        }
+
+        [TestMethod]
+        public async Task OperatingSystem_HttpRoute_MissingRegistryKey_Returns400ErrorEnvelope()
+        {
+            const string sharedKey = "parity-test-worker-key";
+
+            await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+            {
+                builder.ConfigureAppConfiguration((_, cfg) =>
+                {
+                    cfg.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["WindowsWorker:SharedKey"] = sharedKey
+                    });
+                });
+                builder.ConfigureServices(services =>
+                {
+                    services.Replace(ServiceDescriptor.Singleton<IRemoteServerOperatingSystemReader>(new CannedReader(null)));
+                });
+            });
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Add(WorkerKeyAuthenticationOptions.HeaderName, sharedKey);
+
+            var response = await client.GetAsync("/remote-server/operating-system?serverName=SERVER01");
+
+            Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.IsFalse(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
         }
 
         private static RegistryFixture LoadFixture()

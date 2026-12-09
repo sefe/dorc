@@ -117,6 +117,7 @@ models/DeploymentRequestApiModel.ts
 models/DeploymentRequestAttemptApiModel.ts
 models/DeploymentResultApiModel.ts
 models/DeploymentResultAttemptApiModel.ts
+models/DirectoryPrincipalApiModel.ts
 models/DiscoverDaemonsResult.ts
 models/EnvBuildsApiModel.ts
 models/EnvironmentApiModel.ts
@@ -204,7 +205,6 @@ models/UpdateEnvironmentHistoryRequest.ts
 models/UserAccountType.ts
 models/UserApiModel.ts
 models/UserDbPermissionApiModel.ts
-models/DirectoryPrincipalApiModel.ts
 models/UserPermDto.ts
 models/UserSearchResult.ts
 models/index.ts
