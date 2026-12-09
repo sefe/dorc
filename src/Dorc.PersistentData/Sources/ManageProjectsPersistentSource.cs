@@ -484,6 +484,9 @@ namespace Dorc.PersistentData.Sources
 
                             if (isScriptContentChanged)
                             {
+                                var retainedContentHash = ScriptContentHash.RetainForPath(
+                                    oldScript.ContentHash, oldScript.Path, apiComponent.ScriptPath);
+
                                 if (isScriptShared)
                                 {
                                     // Script is shared with other components, create a new script
@@ -493,18 +496,29 @@ namespace Dorc.PersistentData.Sources
                                         Path = apiComponent.ScriptPath,
                                         NonProdOnly = apiComponent.NonProdOnly,
                                         IsPathJSON = IsScriptPathJson(apiComponent.ScriptPath),
-                                        PowerShellVersionNumber = apiComponent.PSVersion.ToSafePsVersionString()
+                                        PowerShellVersionNumber = apiComponent.PSVersion.ToSafePsVersionString(),
+                                        ContentHash = retainedContentHash
                                     };
                                     component.Script = newScript;
                                 }
                                 else
                                 {
                                     // Script is not shared, update it
+                                    var pathChanged = !string.Equals(oldScript.Path, apiComponent.ScriptPath, StringComparison.Ordinal);
                                     oldScript.Name = apiComponent.ComponentName;
                                     oldScript.Path = apiComponent.ScriptPath;
                                     oldScript.NonProdOnly = apiComponent.NonProdOnly;
                                     oldScript.IsPathJSON = IsScriptPathJson(apiComponent.ScriptPath);
                                     oldScript.PowerShellVersionNumber = apiComponent.PSVersion.ToSafePsVersionString();
+                                    oldScript.ContentHash = retainedContentHash;
+                                    if (pathChanged)
+                                    {
+                                        var scriptEntry = context.Entry(oldScript);
+                                        if (scriptEntry is not null)
+                                        {
+                                            scriptEntry.Property(s => s.ContentHash).IsModified = true;
+                                        }
+                                    }
                                 }
                             }
                             else
@@ -521,7 +535,9 @@ namespace Dorc.PersistentData.Sources
                                             Path = apiComponent.ScriptPath,
                                             NonProdOnly = apiComponent.NonProdOnly,
                                             IsPathJSON = IsScriptPathJson(apiComponent.ScriptPath),
-                                            PowerShellVersionNumber = apiComponent.PSVersion.ToSafePsVersionString()
+                                            PowerShellVersionNumber = apiComponent.PSVersion.ToSafePsVersionString(),
+                                            ContentHash = ScriptContentHash.RetainForPath(
+                                                oldScript.ContentHash, oldScript.Path, apiComponent.ScriptPath)
                                         };
                                         component.Script = newScript;
                                     }
