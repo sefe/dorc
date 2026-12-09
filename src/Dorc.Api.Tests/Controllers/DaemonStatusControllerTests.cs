@@ -1,6 +1,7 @@
 using Dorc.Api.Controllers;
 using Dorc.Api.Interfaces;
 using Dorc.ApiModel;
+using Dorc.Core;
 using Dorc.Core.Interfaces;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Http;
