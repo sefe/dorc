@@ -56,6 +56,14 @@ public sealed class DorcMcpHostConfigurationTests
         Assert.IsFalse(DorcMcpHostConfiguration.IsHttpTransport("Stdio"));
         Assert.IsFalse(DorcMcpHostConfiguration.IsHttpTransport(null));
 
+        Assert.ThrowsExactly<InvalidOperationException>(() => DorcMcpHostConfiguration.ValidateHttpsBaseUri("http://dorc.local:8080"));
+        Assert.ThrowsExactly<InvalidOperationException>(() => DorcMcpHostConfiguration.ValidateHttpsBaseUri("/relative/path"));
+        Assert.AreEqual(new Uri("https://dorc.local/"), DorcMcpHostConfiguration.ValidateHttpsBaseUri("https://dorc.local"));
+        var httpBaseConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["DorcApi:BaseUrl"] = "http://dorc.local:8080" })
+            .Build();
+        Assert.ThrowsExactly<InvalidOperationException>(() => DorcMcpHostConfiguration.ConfigureDorcMcpServices(new ServiceCollection(), httpBaseConfig, false));
+
         var configFull = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {

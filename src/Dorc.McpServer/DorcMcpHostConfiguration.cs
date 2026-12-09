@@ -107,6 +107,19 @@ public static class DorcMcpHostConfiguration
         return string.Equals(transport, "Http", StringComparison.OrdinalIgnoreCase);
     }
 
+    public static Uri ValidateHttpsBaseUri(string baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl) ||
+            !Uri.TryCreate(baseUrl.Trim().TrimEnd('/') + "/", UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "DorcApi:BaseUrl (or DORC_API_BASE_URL) must be an absolute HTTPS URL.");
+        }
+
+        return uri;
+    }
+
     public static HostApplicationBuilder CreateHostBuilder(string[] args)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
@@ -158,6 +171,12 @@ public static class DorcMcpHostConfiguration
         var apiOptions = ResolveApiOptions(configuration);
         var mcpOptions = ResolveMcpOptions(configuration);
 
+        Uri? validatedBaseUri = null;
+        if (!string.IsNullOrWhiteSpace(apiOptions.BaseUrl))
+        {
+            validatedBaseUri = ValidateHttpsBaseUri(apiOptions.BaseUrl);
+        }
+
         services.AddSingleton(apiOptions);
         services.AddSingleton(mcpOptions);
         services.AddSingleton<ProductionEnvironmentGuard>();
@@ -174,12 +193,11 @@ public static class DorcMcpHostConfiguration
         var hasOAuthCredentials = !string.IsNullOrWhiteSpace(apiOptions.ClientId) ||
                                   !string.IsNullOrWhiteSpace(apiOptions.ClientSecret);
 
-        var gatewayHttpBuilder = services.AddHttpClient<IDorcApiGateway, DorcApiGateway>((sp, client) =>
+        var gatewayHttpBuilder = services.AddHttpClient<IDorcApiGateway, DorcApiGateway>((_, client) =>
         {
-            var opts = sp.GetRequiredService<DorcApiOptions>();
-            if (!string.IsNullOrWhiteSpace(opts.BaseUrl))
+            if (validatedBaseUri is not null)
             {
-                client.BaseAddress = new Uri(opts.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute);
+                client.BaseAddress = validatedBaseUri;
             }
         });
 

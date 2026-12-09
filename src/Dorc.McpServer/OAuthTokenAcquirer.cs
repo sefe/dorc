@@ -67,7 +67,7 @@ public sealed class OAuthTokenAcquirer : IOAuthTokenAcquirer, IDisposable
             return _cachedTokenEndpoint;
         }
 
-        var baseUri = new Uri(_options.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = DorcMcpHostConfiguration.ValidateHttpsBaseUri(_options.BaseUrl);
         var apiConfigUri = new Uri(baseUri, "ApiConfig");
 
         using var apiConfigResponse = await _httpClient.GetAsync(apiConfigUri, cancellationToken).ConfigureAwait(false);
