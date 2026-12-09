@@ -90,9 +90,9 @@ jobs:
 
           $status = 0
 
-          # 1. Evaluated PackageReference, RuntimeIdentifier(s), and NoWarn via MSBuild (catches multiline, conditional, and Directory.Build.props)
+          # 1. Evaluated PackageReference, RuntimeIdentifier(s), TargetFramework(s), and NoWarn via MSBuild (catches multiline, conditional, and Directory.Build.props)
           foreach ($proj in $projects) {
-            $json = dotnet msbuild $proj -p:Configuration=Release -getProperty:RuntimeIdentifier -getProperty:RuntimeIdentifiers -getProperty:NoWarn -getItem:PackageReference | Out-String
+            $json = dotnet msbuild $proj -p:Configuration=Release -getProperty:RuntimeIdentifier -getProperty:RuntimeIdentifiers -getProperty:TargetFramework -getProperty:TargetFrameworks -getProperty:NoWarn -getItem:PackageReference | Out-String
             if ($LASTEXITCODE -ne 0) {
               Write-Host "::error::dotnet msbuild property/item evaluation failed for $proj"
               exit 1
@@ -106,6 +106,18 @@ jobs:
             if ($noWarnIds -contains 'CA1416') {
               Write-Host "::error::CA1416 is suppressed in evaluated NoWarn on $proj (Release)."
               $status = 1
+            }
+
+            $tfms = @()
+            if ($data.Properties.TargetFramework) { $tfms += $data.Properties.TargetFramework }
+            if ($data.Properties.TargetFrameworks) {
+              $tfms += ($data.Properties.TargetFrameworks -split ';' | Where-Object { $_ -and $_.Trim() })
+            }
+            foreach ($tfm in $tfms) {
+              if ($tfm.Trim() -match '(?i)-windows') {
+                Write-Host "::error::Windows TargetFramework '$($tfm.Trim())' evaluated on $proj (Release). SC-1 requires Linux support."
+                $status = 1
+              }
             }
 
             $rids = @()
@@ -219,8 +231,11 @@ jobs:
                 }
               }
 
-              # Check [SupportedOSPlatform("windows...")] attributes (including assembly-level and multi-attribute lists)
-              foreach ($m in [regex]::Matches($clean, '(?s)(?<asm>\bassembly\s*:\s*)?\b(?:System\.Runtime\.Versioning\.)?SupportedOSPlatform(?:Attribute)?\s*\(\s*"windows[^"]*"\s*\)(?:(?:\s*,\s*[^\]]+)?\s*\]\s*(?:\[[^\]]*\]\s*)*(?:\b(?:public|internal|private|protected|static|sealed|abstract|partial|async|readonly|virtual|override|new|unsafe|extern|ref)\s+)*(?:(?:class|struct|record(?:\s+class|\s+struct)?|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_<>,\.\?\s\[\]]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|=>|\{)))?')) {
+              # Check [SupportedOSPlatform("windows...")] attributes (including assembly-level and multi-attribute lists).
+              # Match C# string literals as units when skipping attributes so ']' inside strings like [Route("[controller]")] does not end the attribute early.
+              $attrUnit = '(?:@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|[^\]"])'
+              $attrPattern = "(?s)(?<asm>\bassembly\s*:\s*)?\b(?:System\.Runtime\.Versioning\.)?SupportedOSPlatform(?:Attribute)?\s*\(\s*""windows[^""]*""\s*\)(?:(?:\s*,\s*$attrUnit+)?\s*\]\s*(?:\[$attrUnit*\]\s*)*(?:\b(?:public|internal|private|protected|static|sealed|abstract|partial|async|readonly|virtual|override|new|unsafe|extern|ref)\s+)*(?:(?:class|struct|record(?:\s+class|\s+struct)?|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_<>,\.\?\s\[\]]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|=>|\{)))?"
+              foreach ($m in [regex]::Matches($clean, $attrPattern)) {
                 $target = if ($m.Groups['asm'].Success) { 'assembly' } elseif ($m.Groups[1].Success) { $m.Groups[1].Value } elseif ($m.Groups[2].Success) { $m.Groups[2].Value } else { '<attribute>' }
                 $foundSuppressions.Add("$rel|SupportedOSPlatform|$target")
               }
@@ -256,28 +271,30 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # Explicit temporary transitive exceptions until PowerShell/WMI move behind the worker (S-005).
-          # Any package outside this map fails the gate.
-          $allowedTransitive = @{
-            'src/Dorc.Core' = @(
-              'System.DirectoryServices',
-              'System.DirectoryServices.AccountManagement',
-              'System.DirectoryServices.Protocols',
-              'System.Management'
-            )
+          # Explicit temporary transitive dependency edges until PowerShell/WMI move behind the worker (S-005).
+          # Checking exact parent -> child edges prevents a new project or package from smuggling in a Windows package under an existing package name.
+          $coreEdges = @(
+            'Microsoft.PowerShell.SDK->System.DirectoryServices.Protocols',
+            'Microsoft.SqlServer.SqlManagementObjects->System.Management',
+            'Microsoft.Windows.Compatibility->System.DirectoryServices',
+            'Microsoft.Windows.Compatibility->System.DirectoryServices.AccountManagement',
+            'Microsoft.Windows.Compatibility->System.DirectoryServices.Protocols',
+            'Microsoft.Windows.Compatibility->System.Management',
+            'System.DirectoryServices.AccountManagement->System.DirectoryServices',
+            'System.DirectoryServices.AccountManagement->System.DirectoryServices.Protocols',
+            'System.Management.Automation->System.DirectoryServices',
+            'System.Management.Automation->System.Management'
+          )
+          $allowedEdgesByProject = @{
+            'src/Dorc.Core' = $coreEdges
             'src/Dorc.PersistentData' = @(
-              'System.Management'
+              'Microsoft.SqlServer.SqlManagementObjects->System.Management'
             )
-            'src/Dorc.Api' = @(
-              'System.DirectoryServices',
-              'System.DirectoryServices.AccountManagement',
-              'System.DirectoryServices.Protocols',
-              'System.Management'
-            )
+            'src/Dorc.Api' = $coreEdges
           }
 
           $status = 0
-          foreach ($entry in $allowedTransitive.GetEnumerator()) {
+          foreach ($entry in $allowedEdgesByProject.GetEnumerator()) {
             $projDir = $entry.Key
             $assetsPath = Join-Path $projDir 'obj/project.assets.json'
             if (-not (Test-Path -LiteralPath $assetsPath)) {
@@ -285,28 +302,48 @@ jobs:
               exit 1
             }
             $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json
-            $resolved = @()
             foreach ($libKey in $assets.libraries.PSObject.Properties.Name) {
               $pkgId = ($libKey -split '/')[0]
               if ($pkgId -eq 'Dorc.Core.Windows') {
                 Write-Host "::error::Windows-only project 'Dorc.Core.Windows' was restored into Linux graph for $projDir."
                 $status = 1
               }
-              elseif ($pkgId -match '^System\.DirectoryServices(\.|$)' -or $pkgId -eq 'System.Management') {
-                $resolved += $pkgId
+            }
+
+            $observedEdges = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($fwProp in $assets.project.frameworks.PSObject.Properties) {
+              if ($fwProp.Value.dependencies) {
+                foreach ($depProp in $fwProp.Value.dependencies.PSObject.Properties) {
+                  if ($depProp.Name -match '^System\.DirectoryServices(\.|$)' -or $depProp.Name -eq 'System.Management') {
+                    [void]$observedEdges.Add("<project>->$($depProp.Name)")
+                  }
+                }
               }
             }
-            foreach ($pkgId in ($resolved | Sort-Object -Unique)) {
-              if ($entry.Value -notcontains $pkgId) {
-                Write-Host "::error::Unexpected transitive Windows package '$pkgId' in restored Linux graph for $projDir."
+            foreach ($tfmProp in $assets.targets.PSObject.Properties) {
+              foreach ($libProp in $tfmProp.Value.PSObject.Properties) {
+                $parent = ($libProp.Name -split '/')[0]
+                if ($libProp.Value.dependencies) {
+                  foreach ($depProp in $libProp.Value.dependencies.PSObject.Properties) {
+                    if ($depProp.Name -match '^System\.DirectoryServices(\.|$)' -or $depProp.Name -eq 'System.Management') {
+                      [void]$observedEdges.Add("$parent->$($depProp.Name)")
+                    }
+                  }
+                }
+              }
+            }
+
+            foreach ($edge in ($observedEdges | Sort-Object)) {
+              if ($entry.Value -notcontains $edge) {
+                Write-Host "::error::Unexpected Windows package dependency edge '$edge' in restored Linux graph for $projDir."
                 $status = 1
               } else {
-                Write-Host "::warning::Temporary transitive Windows package '$pkgId' in $projDir (explicitly baselined until S-005)."
+                Write-Host "::warning::Temporary transitive Windows dependency edge '$edge' in $projDir (explicitly baselined until S-005)."
               }
             }
           }
           if ($status -eq 0) {
-            Write-Host "OK — restored Linux compile graph matches explicit transitive package baseline."
+            Write-Host "OK — restored Linux compile graph matches explicit transitive dependency edge baseline."
           }
           exit $status
 

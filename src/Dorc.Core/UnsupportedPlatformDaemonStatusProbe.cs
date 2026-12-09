@@ -36,9 +36,9 @@ namespace Dorc.Core
             _daemonsPersistentSource = daemonsPersistentSource;
         }
 
-        public List<DaemonStatus> GetDaemonStatuses(int envId)
+        public List<DaemonStatus> GetDaemonStatuses(int envId, ClaimsPrincipal principal)
         {
-            var environment = _environmentsPersistentSource.GetEnvironment(envId, null);
+            var environment = _environmentsPersistentSource.GetEnvironment(envId, principal);
             return GetDaemonStatusesForEnvironment(environment);
         }
 
@@ -109,7 +109,9 @@ namespace Dorc.Core
                             DaemonName = daemonApiModel.Name,
                             EnvName = environment.EnvironmentName,
                             ServerId = serverApiModel.ServerId,
-                            DaemonId = daemonApiModel.Id
+                            DaemonId = daemonApiModel.Id,
+                            Status = "Unsupported",
+                            ErrorMessage = WindowsOnlyMessage
                         });
                     }
                 }

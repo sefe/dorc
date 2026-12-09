@@ -111,7 +111,25 @@ namespace Dorc.Api.Security
 
         public string GetUserId(ClaimsPrincipal user)
         {
-            return IsM2MAuthentication(user) ? GetClientId(user) : (user?.FindFirst(PidClaimType)?.Value ?? string.Empty);
+            if (IsM2MAuthentication(user))
+            {
+                return GetClientId(user);
+            }
+
+            if (_config?.GetIsUseAdAsSearcher() == true && _config.GetIsUseAdSidsForAccessControl())
+            {
+                var login = GetUserLogin(user);
+                if (!string.IsNullOrWhiteSpace(login))
+                {
+                    var principal = _userGroupReader.FindByName(login);
+                    if (!string.IsNullOrWhiteSpace(principal?.OnPremisesSid))
+                    {
+                        return principal.OnPremisesSid;
+                    }
+                }
+            }
+
+            return user?.FindFirst(PidClaimType)?.Value ?? string.Empty;
         }
 
         private string? GetSamAccountName(ClaimsPrincipal user)
@@ -144,9 +162,11 @@ namespace Dorc.Api.Security
                 return new List<string> { GetClientId(cUser) };
             }
 
+            var oid = cUser?.FindFirst(PidClaimType)?.Value ?? string.Empty;
+            var login = GetUserLogin(cUser);
             var lookupKey = _config?.GetIsUseAdAsSearcher() == true
-                ? (GetUserLogin(cUser) is { Length: > 0 } login ? login : GetUserId(cUser))
-                : GetUserId(cUser);
+                ? (!string.IsNullOrWhiteSpace(login) ? login : oid)
+                : (!string.IsNullOrWhiteSpace(oid) ? oid : login);
             var pids = new List<string>(_userGroupReader.GetIdentifiersForUser(lookupKey));
 
             // add samAccountName as one of pids for backward compatibility with AD
