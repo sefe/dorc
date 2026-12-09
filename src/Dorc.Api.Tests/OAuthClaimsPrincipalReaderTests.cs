@@ -73,12 +73,11 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
-        public void GetUserId_WhenAdSearcherAndAdSidsEnabled_ReturnsOnPremisesSid()
+        public void GetUserId_WhenAdSearcherEnabled_ReturnsOnPremisesSid()
         {
             var groupReader = Substitute.For<IUserGroupReader>();
             var config = Substitute.For<IConfigurationSettings>();
             config.GetIsUseAdAsSearcher().Returns(true);
-            config.GetIsUseAdSidsForAccessControl().Returns(true);
             groupReader.FindByName("jdoe").Returns(new Dorc.ApiModel.DirectoryPrincipalApiModel
             {
                 OnPremisesSid = "S-1-5-21-1001"
