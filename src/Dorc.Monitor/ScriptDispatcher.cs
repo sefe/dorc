@@ -67,6 +67,8 @@ namespace Dorc.Monitor
             int deploymentRequestId,
             bool isProduction,
             string environmentName,
+            string? executionIdentityReference,
+            RequestExecutionIdentityAdoption identityAdoption,
             StringBuilder componentResultLogBuilder,
             CancellationToken cancellationToken)
         {
@@ -80,16 +82,27 @@ namespace Dorc.Monitor
             // probe and the password reset controller. Four independent copies of the same four
             // key names and the same production boolean is four places for a security decision
             // to drift.
-            var tier = isProduction ? DeploymentTier.Production : DeploymentTier.NonProduction;
-            using var credential = _credentialSource.Resolve(tier, cancellationToken);
+            // Environment-keyed. An environment naming its own execution identity deploys under
+            // it; one that does not falls back to the tier default and behaves exactly as before,
+            // so migration proceeds environment by environment rather than as a flag day.
+            using var credential = identityAdoption.Resolve(
+                _credentialSource,
+                isProduction ? DeploymentTier.Production : DeploymentTier.NonProduction,
+                executionIdentityReference,
+                cancellationToken);
 
             if (credential == null)
             {
+                var refusalMessage = RequestExecutionIdentityAdoption.FormatRefusalMessage(
+                    environmentName,
+                    executionIdentityReference,
+                    _credentialSource.Description);
                 logger.LogError(
                     "No deployment credential is available for environment '{EnvironmentName}'."
                     + " Credentials are read from {Source}.",
-                    environmentName,
+                    LogText.SingleLine(environmentName),
                     _credentialSource.Description);
+                componentResultLogBuilder?.AppendLine(refusalMessage);
 
                 isScriptExecutionSuccessful = false;
                 return isScriptExecutionSuccessful;

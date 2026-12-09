@@ -74,6 +74,7 @@ namespace Dorc.Api.Controllers
         /// <returns>New DaemonStatusApiModel object</returns>
         [HttpPut]
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(DaemonStatusApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string))]
         [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, Type = typeof(string))]
         public IActionResult PutDaemonState([FromBody] DaemonStatusApiModel value)
         {
@@ -85,12 +86,19 @@ namespace Dorc.Api.Controllers
                         new NonEnoughRightsException("User doesn't have \"Write\" rights for this action!"));
 
                 var result = _daemonStatusProbe.ChangeDaemonState(DaemonStatusMapping.ToCore(value), User);
-                return StatusCode(StatusCodes.Status200OK,
-                    result == null ? null : DaemonStatusMapping.ToApi(result));
+                if (result == null)
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                        "Daemon action could not be completed because deployment credentials or target environment are unavailable.");
+
+                return StatusCode(StatusCodes.Status200OK, DaemonStatusMapping.ToApi(result));
             }
             catch (NonEnoughRightsException)
             {
                 throw;
+            }
+            catch (Dorc.Core.Security.UnmappedDaemonTargetException e)
+            {
+                return StatusCode(StatusCodes.Status400BadRequest, e.Message);
             }
             catch (Exception e)
             {

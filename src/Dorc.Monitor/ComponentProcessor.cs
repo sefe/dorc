@@ -45,6 +45,8 @@ namespace Dorc.Monitor
             int environmentId,
             bool isProductionEnvironment,
             string environmentName,
+            string? executionIdentityReference,
+            RequestExecutionIdentityAdoption identityAdoption,
             string scriptRoot,
             IDictionary<string, VariableValue> commonProperties,
             CancellationToken cancellationToken)
@@ -73,6 +75,7 @@ namespace Dorc.Monitor
             var deploymentResultStatus = DeploymentResultStatus.StatusNotSet;
             var preserveRunningStatusOnInterruption = false;
             StringBuilder componentResultLogBuilder = new StringBuilder();
+            bool resultLogAlreadyPersisted = false;
 
             try
             {
@@ -100,6 +103,8 @@ namespace Dorc.Monitor
                             requestId,
                             isProductionRequest,
                             environmentName,
+                            executionIdentityReference,
+                            identityAdoption,
                             componentResultLogBuilder,
                             terreformOperation,
                             cancellationToken);
@@ -144,9 +149,12 @@ namespace Dorc.Monitor
                             _logger.LogWarning(warningMessage);
                             componentResultLogBuilder.AppendLine(warningMessage);
 
+                            var warningLog = componentResultLogBuilder.ToString();
                             requestsPersistentSource.UpdateResultLog(
                                 deploymentResult,
-                                componentResultLogBuilder.ToString());
+                                warningLog);
+                            deploymentResult.Log = warningLog;
+                            resultLogAlreadyPersisted = true;
                             requestsPersistentSource.UpdateResultStatus(
                                 deploymentResult,
                                 deploymentResultStatus);
@@ -174,6 +182,8 @@ namespace Dorc.Monitor
                                      deploymentResult.Id,
                                      isProductionRequest,
                                      environmentName,
+                                     executionIdentityReference,
+                                     identityAdoption,
                                      componentResultLogBuilder,
                                      cancellationToken);
 
@@ -218,21 +228,30 @@ namespace Dorc.Monitor
             }
             finally
             {
-                if (preserveRunningStatusOnInterruption)
+                if (!resultLogAlreadyPersisted && componentResultLogBuilder.Length > 0)
                 {
-                    if (componentResultLogBuilder.Length > 0)
+                    var appendedLog = componentResultLogBuilder.ToString();
+                    try
                     {
-                        deploymentResult.Log = componentResultLogBuilder.ToString();
-                        requestsPersistentSource.UpdateResultLog(deploymentResult, deploymentResult.Log);
+                        if (!requestsPersistentSource.AppendResultLog(deploymentResult, appendedLog))
+                        {
+                            deploymentResult.Log = string.IsNullOrEmpty(deploymentResult.Log)
+                                ? appendedLog
+                                : deploymentResult.Log + Environment.NewLine + appendedLog;
+                            requestsPersistentSource.UpdateResultLog(deploymentResult, deploymentResult.Log);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "Failed to persist diagnostic log for deployment result {DeploymentResultId}; continuing with status finalization.",
+                            deploymentResult.Id);
                     }
                 }
-                else
+
+                if (!preserveRunningStatusOnInterruption)
                 {
-                    deploymentResult.Log = componentResultLogBuilder.ToString();
-                    if (componentResultLogBuilder.Length > 0)
-                    {
-                        requestsPersistentSource.UpdateResultLog(deploymentResult, deploymentResult.Log);
-                    }
                     requestsPersistentSource.UpdateResultStatus(
                         deploymentResult,
                         deploymentResultStatus);
