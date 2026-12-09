@@ -275,6 +275,22 @@ namespace Dorc.Monitor.Security
             }
         }
 
+        internal static void ReleaseRootLocks(string pathPrefix)
+        {
+            var normalizedPrefix = NormalizeDirectoryPath(pathPrefix);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var prefixWithSeparator = normalizedPrefix + Path.DirectorySeparatorChar;
+
+            foreach (var key in HeldRootLocks.Keys)
+            {
+                if ((key.Equals(normalizedPrefix, comparison) || key.StartsWith(prefixWithSeparator, comparison))
+                    && HeldRootLocks.TryRemove(key, out var stream))
+                {
+                    stream.Dispose();
+                }
+            }
+        }
+
         private static string NormalizeDirectoryPath(string path) =>
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
