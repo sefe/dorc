@@ -96,7 +96,7 @@ var configBuilder = new ConfigurationBuilder()
     .AddConfiguration(builder.Configuration)
     .Build();
 
-var configurationSettings = new ConfigurationSettings(configBuilder);
+var configurationSettings = new ConfigurationSettings(builder.Configuration);
 
 #region Logging Configuration
 builder.Logging.ClearProviders();
