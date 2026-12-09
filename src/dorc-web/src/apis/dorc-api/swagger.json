@@ -13832,6 +13832,39 @@
         },
         "additionalProperties": false
       },
+      "DirectoryPrincipalApiModel": {
+        "type": "object",
+        "properties": {
+          "DisplayName": {
+            "type": "string",
+            "nullable": true
+          },
+          "PrincipalId": {
+            "type": "string",
+            "nullable": true
+          },
+          "OnPremisesSid": {
+            "type": "string",
+            "nullable": true
+          },
+          "SamAccountName": {
+            "type": "string",
+            "nullable": true
+          },
+          "Username": {
+            "type": "string",
+            "nullable": true
+          },
+          "IsGroup": {
+            "type": "boolean"
+          },
+          "Email": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
       "DiscoverDaemonsResult": {
         "type": "object",
         "properties": {
@@ -16396,39 +16429,6 @@
             "items": {
               "type": "string"
             },
-            "nullable": true
-          }
-        },
-        "additionalProperties": false
-      },
-      "DirectoryPrincipalApiModel": {
-        "type": "object",
-        "properties": {
-          "DisplayName": {
-            "type": "string",
-            "nullable": true
-          },
-          "OnPremisesSid": {
-            "type": "string",
-            "nullable": true
-          },
-          "PrincipalId": {
-            "type": "string",
-            "nullable": true
-          },
-          "Username": {
-            "type": "string",
-            "nullable": true
-          },
-          "IsGroup": {
-            "type": "boolean"
-          },
-          "Email": {
-            "type": "string",
-            "nullable": true
-          },
-          "SamAccountName": {
-            "type": "string",
             "nullable": true
           }
         },

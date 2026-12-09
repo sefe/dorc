@@ -57,21 +57,21 @@ namespace Dorc.Core.Tests
             _config.GetConfigValue("DORC_ProdDeployUsername").Returns("svc_deploy");
             _config.GetConfigValue("DORC_ProdDeployPassword").Returns("secret");
 
-            Assert.ThrowsException<PlatformNotSupportedException>(() =>
+            Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
                 _sut.GetDaemonStatuses("PROD", new ClaimsPrincipal()));
         }
 
         [TestMethod]
         public void ChangeDaemonState_ThrowsPlatformNotSupported()
         {
-            Assert.ThrowsException<PlatformNotSupportedException>(() =>
+            Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
                 _sut.ChangeDaemonState(new DaemonStatus { EnvName = "DEV" }, new ClaimsPrincipal()));
         }
 
         [TestMethod]
         public void DiscoverAndMapDaemons_ThrowsPlatformNotSupported()
         {
-            Assert.ThrowsException<PlatformNotSupportedException>(() =>
+            Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
                 _sut.DiscoverAndMapDaemons("DEV", new ClaimsPrincipal()));
         }
     }

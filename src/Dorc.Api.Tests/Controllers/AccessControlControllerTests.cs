@@ -596,6 +596,20 @@ namespace Dorc.Api.Tests.Controllers
             };
             Assert.AreEqual(StatusCodes.Status400BadRequest, (_controller.Put(swapSid) as ObjectResult)?.StatusCode);
 
+            // 4b. New entry missing both Sid and Pid -> 400 without deleting or saving any grants
+            var missingPrincipal = new AccessSecureApiModel
+            {
+                Type = AccessControlType.Environment,
+                Name = "TestEnv",
+                Privileges = new List<AccessControlApiModel>
+                {
+                    new AccessControlApiModel { Id = 0, Name = "LegacyClientUser", Sid = null, Pid = "", Allow = 1 }
+                }
+            };
+            Assert.AreEqual(StatusCodes.Status400BadRequest, (_controller.Put(missingPrincipal) as ObjectResult)?.StatusCode);
+            _accessControlPersistentSource.DidNotReceive().DeleteAccessControl(Arg.Any<int>(), Arg.Any<Guid>(), Arg.Any<ClaimsPrincipal>());
+            _accessControlPersistentSource.DidNotReceive().AddAccessControl(Arg.Any<AccessControlApiModel>(), Arg.Any<Guid>(), Arg.Any<ClaimsPrincipal>());
+
             // 5. Non-owner modifying Deny bit -> 403
             var modifyDeny = new AccessSecureApiModel
             {
