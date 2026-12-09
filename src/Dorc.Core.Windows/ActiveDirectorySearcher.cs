@@ -17,6 +17,7 @@ namespace Dorc.Core.Windows
     public class ActiveDirectorySearcher : IActiveDirectorySearcher
     {
         private readonly DirectoryEntry _activeDirectoryRoot;
+        private readonly string _domainName;
         private readonly ILogger _log;
         private static readonly string[] adProps = { "cn", "displayname", "objectsid", "mail", "sAMAccountName" };
 
@@ -26,6 +27,7 @@ namespace Dorc.Core.Windows
 
             var context = new DirectoryContext(DirectoryContextType.Domain, domainName);
             var d = Domain.GetDomain(context);
+            _domainName = string.IsNullOrWhiteSpace(d.Name) ? domainName : d.Name;
             var de = d.GetDirectoryEntry();
             var ldapRoot = $"LDAP://{de.Properties["DistinguishedName"].Value}";
             _activeDirectoryRoot = new DirectoryEntry(ldapRoot);
@@ -135,6 +137,7 @@ namespace Dorc.Core.Windows
                 SamAccountName = samAccountName,
                 DisplayName = displayName,
                 Sid = GetSidString((byte[])de.Properties["objectSid"].Value),
+                OnPremisesDomainName = _domainName,
                 IsGroup = de.Properties["objectClass"]?.Contains("group") == true,
                 Email = de.Properties["mail"].Value != null ? de.Properties["mail"].Value?.ToString() : de.Properties["UserPrincipalName"].Value?.ToString()
             };
