@@ -196,6 +196,32 @@ namespace Dorc.Api.Tests.Sources
         }
 
         [TestMethod]
+        public void TogglingVisibilityWithEchoedCiphertextDoesNotDoubleEncrypt()
+        {
+            _stored.Add(new ConfigValue
+            {
+                Id = 19,
+                Key = "EchoedSecret",
+                Value = "enc:real-secret",
+                Secure = true,
+                VisibleToScripts = true
+            });
+
+            var updated = _source.UpdateConfigValue(new ConfigValueApiModel
+            {
+                Id = 19,
+                Key = "EchoedSecret",
+                Value = "enc:real-secret",
+                Secure = true,
+                VisibleToScripts = false
+            });
+
+            Assert.IsFalse(_stored.Single().VisibleToScripts);
+            Assert.AreEqual("enc:real-secret", _stored.Single().Value);
+            Assert.IsFalse(updated.VisibleToScripts);
+        }
+
+        [TestMethod]
         public void TheClassificationIsReportedBackToCallers()
         {
             var hidden = new ConfigValue

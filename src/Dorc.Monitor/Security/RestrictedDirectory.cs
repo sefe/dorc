@@ -83,9 +83,29 @@ namespace Dorc.Monitor.Security
             IReadOnlyCollection<SecurityIdentifier> privilegedOwners,
             out FileIdentity directoryIdentity,
             out SafeFileHandle pinnedHandle,
+            params IdentityReference[] additionalModifyIdentities) =>
+            EnsureWithOwnersAndPrivilegedPeersAndPin(
+                path,
+                expectedParentIdentity,
+                privilegedOwners,
+                additionalPrivilegedIdentities: null,
+                out directoryIdentity,
+                out pinnedHandle,
+                additionalModifyIdentities);
+
+        internal static string EnsureWithOwnersAndPrivilegedPeersAndPin(
+            string path,
+            FileIdentity? expectedParentIdentity,
+            IReadOnlyCollection<SecurityIdentifier> privilegedOwners,
+            IReadOnlyCollection<SecurityIdentifier>? additionalPrivilegedIdentities,
+            out FileIdentity directoryIdentity,
+            out SafeFileHandle pinnedHandle,
             params IdentityReference[] additionalModifyIdentities)
         {
-            var security = BuildSecurity(additionalModifyIdentities);
+            var security = BuildSecurity(
+                additionalModifyIdentities,
+                inheritToChildren: true,
+                additionalPrivilegedIdentities);
 
             if (File.Exists(path))
             {
@@ -174,17 +194,38 @@ namespace Dorc.Monitor.Security
             string path,
             out FileIdentity directoryIdentity,
             out SafeFileHandle pinnedHandle) =>
+            EnsureProgramDataRootAndPin(path, out directoryIdentity, out pinnedHandle, out _);
+
+        internal static DirectoryInfo EnsureProgramDataRootAndPin(
+            string path,
+            out FileIdentity directoryIdentity,
+            out SafeFileHandle pinnedHandle,
+            out IReadOnlyList<SecurityIdentifier> preservedPeerIdentities) =>
             EnsureProgramDataRootWithOwners(
                 path,
                 PrivilegedIdentities().ToArray(),
                 out directoryIdentity,
-                out pinnedHandle);
+                out pinnedHandle,
+                out preservedPeerIdentities);
 
         internal static DirectoryInfo EnsureProgramDataRootWithOwners(
             string path,
             IReadOnlyCollection<SecurityIdentifier> privilegedOwners,
             out FileIdentity directoryIdentity,
-            out SafeFileHandle pinnedHandle)
+            out SafeFileHandle pinnedHandle) =>
+            EnsureProgramDataRootWithOwners(
+                path,
+                privilegedOwners,
+                out directoryIdentity,
+                out pinnedHandle,
+                out _);
+
+        internal static DirectoryInfo EnsureProgramDataRootWithOwners(
+            string path,
+            IReadOnlyCollection<SecurityIdentifier> privilegedOwners,
+            out FileIdentity directoryIdentity,
+            out SafeFileHandle pinnedHandle,
+            out IReadOnlyList<SecurityIdentifier> preservedPeerIdentities)
         {
             var security = BuildProgramDataRootSecurity();
             var bootstrapPrivilegedSecurity = BuildSecurity([], inheritToChildren: false);
@@ -208,7 +249,7 @@ namespace Dorc.Monitor.Security
                 createdBootstrapRoot = true;
             }
 
-            IReadOnlyList<SecurityIdentifier> preservedPeerIdentities = Array.Empty<SecurityIdentifier>();
+            preservedPeerIdentities = Array.Empty<SecurityIdentifier>();
             bool needsDaclHardening;
             using (var inspectHandle = ReparseFreeHandles.OpenVerifiedDirectoryHandle(
                 path,
@@ -260,35 +301,37 @@ namespace Dorc.Monitor.Security
 
                 // Provision terraform-plans, artifacts, and PowerShellEvidence under %ProgramData%\dorc
                 // while the root still blocks Authenticated Users from creating subdirectories, preventing
-                // any local user from squatting any reserved directory name.
+                // any local user from squatting any reserved directory name. Preserve peer Monitor
+                // identities with FullControl (not downgraded to Modify) so co-hosted Monitors retain
+                // WRITE_DAC on shared roots.
                 var terraformPlansPath = Path.Join(path, Terraform.TerraformPlanStore.DirectoryName);
-                EnsureWithOwnersAndPin(
+                EnsureWithOwnersAndPrivilegedPeersAndPin(
                     terraformPlansPath,
                     directoryIdentity,
                     effectiveChildOwners,
+                    preservedPeerIdentities,
                     out _,
-                    out var terraformPlansPinHandle,
-                    preservedPeerIdentities.Cast<IdentityReference>().ToArray());
+                    out var terraformPlansPinHandle);
                 terraformPlansPinHandle.Dispose();
 
                 var artifactsPath = Path.Join(path, ArtifactsDirectoryName);
-                EnsureWithOwnersAndPin(
+                EnsureWithOwnersAndPrivilegedPeersAndPin(
                     artifactsPath,
                     directoryIdentity,
                     effectiveChildOwners,
+                    preservedPeerIdentities,
                     out _,
-                    out var artifactsPinHandle,
-                    preservedPeerIdentities.Cast<IdentityReference>().ToArray());
+                    out var artifactsPinHandle);
                 artifactsPinHandle.Dispose();
 
                 var powerShellEvidencePath = Path.Join(path, PowerShellEvidenceDirectoryName);
-                EnsureWithOwnersAndPin(
+                EnsureWithOwnersAndPrivilegedPeersAndPin(
                     powerShellEvidencePath,
                     directoryIdentity,
                     effectiveChildOwners,
+                    preservedPeerIdentities,
                     out _,
-                    out var powerShellEvidencePinHandle,
-                    preservedPeerIdentities.Cast<IdentityReference>().ToArray());
+                    out var powerShellEvidencePinHandle);
                 powerShellEvidencePinHandle.Dispose();
 
                 ReconcileLegacyTerraformPlansV2Root(path, directoryIdentity, effectiveChildOwners, preservedPeerIdentities);
@@ -569,6 +612,7 @@ namespace Dorc.Monitor.Security
                 }
 
                 ReparseFreeHandles.ApplyProtectedDacl(legacyPin, hardenedSecurity, legacyPath);
+                var hardenedFileSecurity = BuildProtectedFileSecurity(preservedPeerIdentities);
                 var cutoff = DateTime.UtcNow - Terraform.TerraformPlanStore.OrphanedPlanRetention;
 
                 foreach (var child in new DirectoryInfo(legacyPath).EnumerateDirectories())
@@ -578,22 +622,10 @@ namespace Dorc.Monitor.Security
                         continue;
                     }
 
-                    try
-                    {
-                        using var childHandle = ReparseFreeHandles.OpenVerifiedDirectoryHandle(
-                            child.FullName,
-                            ReparseFreeHandles.FileListDirectory
-                            | ReparseFreeHandles.FileReadAttributes
-                            | ReparseFreeHandles.ReadControl
-                            | ReparseFreeHandles.WriteDac);
-                        ReparseFreeHandles.ApplyProtectedDacl(childHandle, hardenedSecurity, child.FullName);
-                    }
-                    catch
-                    {
-                        // Best-effort hardening on legacy children.
-                    }
+                    ConfineLegacySubtree(child, hardenedSecurity, hardenedFileSecurity);
 
-                    if (child.LastWriteTimeUtc <= cutoff || !child.EnumerateFileSystemInfos().Any())
+                    var newestWriteUtc = GetNewestNonReparseWriteTimeUtc(child);
+                    if (newestWriteUtc <= cutoff || !child.EnumerateFileSystemInfos().Any())
                     {
                         try
                         {
@@ -618,6 +650,126 @@ namespace Dorc.Monitor.Security
             {
                 // Best-effort removal when legacy v2 root is now empty.
             }
+        }
+
+        private static FileSecurity BuildProtectedFileSecurity(
+            IReadOnlyList<SecurityIdentifier> preservedPeerIdentities)
+        {
+            var fileSecurity = new FileSecurity();
+            fileSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            var allPrivileged = preservedPeerIdentities.Count == 0
+                ? PrivilegedIdentities().Distinct()
+                : PrivilegedIdentities().Concat(preservedPeerIdentities).Distinct();
+            foreach (var identity in allPrivileged)
+            {
+                fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                    identity,
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.None,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+            }
+
+            return fileSecurity;
+        }
+
+        private static void ConfineLegacySubtree(
+            DirectoryInfo directory,
+            DirectorySecurity hardenedDirectorySecurity,
+            FileSecurity hardenedFileSecurity)
+        {
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return;
+            }
+
+            string canonicalDir;
+            try
+            {
+                using var dirHandle = ReparseFreeHandles.OpenVerifiedDirectoryHandle(
+                    directory.FullName,
+                    ReparseFreeHandles.FileListDirectory
+                    | ReparseFreeHandles.FileReadAttributes
+                    | ReparseFreeHandles.ReadControl
+                    | ReparseFreeHandles.WriteDac);
+                canonicalDir = ReparseFreeHandles.GetCanonicalPath(dirHandle, directory.FullName);
+                ReparseFreeHandles.ApplyProtectedDacl(dirHandle, hardenedDirectorySecurity, directory.FullName);
+            }
+            catch
+            {
+                return;
+            }
+
+            IEnumerable<FileSystemInfo> entries;
+            try
+            {
+                entries = directory.EnumerateFileSystemInfos();
+            }
+            catch
+            {
+                return;
+            }
+
+            foreach (var entry in entries)
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
+
+                if (entry is DirectoryInfo subDir)
+                {
+                    ConfineLegacySubtree(subDir, hardenedDirectorySecurity, hardenedFileSecurity);
+                }
+                else if (entry is FileInfo file)
+                {
+                    try
+                    {
+                        var expectedCanonicalFile = Path.Join(canonicalDir, file.Name);
+                        using var fileHandle = ReparseFreeHandles.OpenVerifiedRegularFileForDacl(
+                            file.FullName,
+                            expectedCanonicalFile);
+                        ReparseFreeHandles.VerifySingleLinkRegularFile(fileHandle, file.FullName);
+                        ReparseFreeHandles.ApplyProtectedDacl(fileHandle, hardenedFileSecurity, file.FullName);
+                    }
+                    catch
+                    {
+                        // Best-effort confinement on legacy regular files; skip multi-link or vanished files.
+                    }
+                }
+            }
+        }
+
+        private static DateTime GetNewestNonReparseWriteTimeUtc(DirectoryInfo directory)
+        {
+            var newest = directory.LastWriteTimeUtc;
+            IEnumerable<FileSystemInfo> entries;
+            try
+            {
+                entries = directory.EnumerateFileSystemInfos();
+            }
+            catch
+            {
+                return newest;
+            }
+
+            foreach (var entry in entries)
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
+
+                var candidate = entry is DirectoryInfo subDir
+                    ? GetNewestNonReparseWriteTimeUtc(subDir)
+                    : entry.LastWriteTimeUtc;
+                if (candidate > newest)
+                {
+                    newest = candidate;
+                }
+            }
+
+            return newest;
         }
 
         private static bool NeedsProgramDataRootDaclHardening(
@@ -960,6 +1112,10 @@ namespace Dorc.Monitor.Security
             yield return WindowsIdentity.GetCurrent().User!;
             yield return new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
             yield return new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            foreach (var trustedMonitorSid in Dorc.Core.DorcProgramData.GetTrustedMonitorSids())
+            {
+                yield return trustedMonitorSid;
+            }
         }
     }
 }

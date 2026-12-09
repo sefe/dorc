@@ -708,7 +708,8 @@ namespace Dorc.Monitor.RequestProcessors
 
         private void SetUpConfigValuesAsProperties(EnvironmentApiModel environment, IReadOnlyList<ConfigValueApiModel> configValues)
         {
-            ReportSecureConfigValuesStillReachingScripts(configValues);
+            ReportSecureConfigValuesStillReachingScripts(
+                configValues.Where(cv => AppliesToEnvironment(cv, environment)));
 
             // attempt to add any other properties that don't need defaults
             foreach (var configValue in configValues)
@@ -725,15 +726,14 @@ namespace Dorc.Monitor.RequestProcessors
 
                 if (_variableResolver.GetPropertyValue(configValue.Key) == null)
                 {
-                    var needToSetConfigForEnv = !configValue.IsForProd.HasValue
-                        || (environment.EnvironmentIsProd && configValue.IsForProd.HasValue && configValue.IsForProd.Value)
-                        || (!environment.EnvironmentIsProd && configValue.IsForProd.HasValue && !configValue.IsForProd.Value);
-
-                    if (needToSetConfigForEnv)
+                    if (AppliesToEnvironment(configValue, environment))
                         _variableResolver.SetPropertyValue(configValue.Key, configValue.Value);
                 }
             }
         }
+
+        private static bool AppliesToEnvironment(ConfigValueApiModel configValue, EnvironmentApiModel environment) =>
+            !configValue.IsForProd.HasValue || configValue.IsForProd.Value == environment.EnvironmentIsProd;
 
         /// <summary>
         /// Records which secure values a deployment still receives.
