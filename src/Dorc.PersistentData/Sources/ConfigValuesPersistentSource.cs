@@ -219,14 +219,18 @@ namespace Dorc.PersistentData.Sources
                     else if (configValue.Secure && model.VisibleToScripts.HasValue && configValue.VisibleToScripts != model.VisibleToScripts.Value)
                     {
                         configValue.VisibleToScripts = model.VisibleToScripts.Value;
-                        if (model.Value != null && !string.Equals(model.Value, oldPlain, StringComparison.Ordinal))
+                        if (model.Value != null
+                            && !string.Equals(model.Value, oldPlain, StringComparison.Ordinal)
+                            && !string.Equals(model.Value, configValue.Value, StringComparison.Ordinal))
                         {
                             configValue.Value = _propertyEncrypt.EncryptValue(model.Value);
                         }
                     }
 
                     // 4) Else if Value changed update (encrypt if Secure)
-                    else if (model.Value != null && !string.Equals(model.Value, oldPlain, StringComparison.Ordinal))
+                    else if (model.Value != null
+                        && !string.Equals(model.Value, oldPlain, StringComparison.Ordinal)
+                        && (!configValue.Secure || !string.Equals(model.Value, configValue.Value, StringComparison.Ordinal)))
                     {
                         configValue.Value = configValue.Secure
                             ? _propertyEncrypt.EncryptValue(model.Value)
