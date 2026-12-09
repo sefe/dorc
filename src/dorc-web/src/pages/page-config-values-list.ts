@@ -141,6 +141,9 @@ export class PageConfigValuesList extends ResponsiveMixin(PageElement) {
       return;
     }
 
+    const confirmedSeq = ++this.refreshRequestSeq;
+    this.latestAppliedRefreshSeq = confirmedSeq;
+
     let replaced = false;
     const next = this.configValues.map(item => {
       if (item.Id === updated.Id) {
@@ -427,7 +430,13 @@ export class PageConfigValuesList extends ResponsiveMixin(PageElement) {
     }) as EventListener);
 
     this.addEventListener('config-value-saved', ((e: CustomEvent) => {
-      const { id } = e.detail as { id: number };
+      const { id, value } = e.detail as {
+        id: number;
+        value?: ConfigValueApiModel;
+      };
+      if (value) {
+        this.applyUpdatedConfigValue(value);
+      }
       this.getConfigValuesList(() => {
         if (id != null) {
           this.setRowUpdating(id, false);

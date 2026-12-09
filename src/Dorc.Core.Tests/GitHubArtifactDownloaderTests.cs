@@ -788,5 +788,34 @@ namespace Dorc.Core.Tests
                 CancellationToken cancellationToken) =>
                 Task.FromResult(_factory());
         }
+
+        [TestMethod]
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        public void DorcProgramData_GetTrustedMonitorSids_ParsesValidDistinctSidsAndIgnoresMalformed()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Inconclusive("Windows SID parsing test.");
+            }
+
+            var previous = Environment.GetEnvironmentVariable(DorcProgramData.TrustedMonitorSidsEnvVar);
+            try
+            {
+                Environment.SetEnvironmentVariable(DorcProgramData.TrustedMonitorSidsEnvVar, null);
+                Assert.AreEqual(0, DorcProgramData.GetTrustedMonitorSids().Count);
+
+                Environment.SetEnvironmentVariable(
+                    DorcProgramData.TrustedMonitorSidsEnvVar,
+                    "S-1-5-19; invalid-sid , S-1-5-20; S-1-5-19");
+                var sids = DorcProgramData.GetTrustedMonitorSids();
+                Assert.AreEqual(2, sids.Count);
+                Assert.AreEqual("S-1-5-19", sids[0].Value);
+                Assert.AreEqual("S-1-5-20", sids[1].Value);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(DorcProgramData.TrustedMonitorSidsEnvVar, previous);
+            }
+        }
     }
 }

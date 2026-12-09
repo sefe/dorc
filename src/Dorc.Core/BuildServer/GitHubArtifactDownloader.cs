@@ -337,6 +337,11 @@ namespace Dorc.Core.BuildServer
                 }
 
                 var security = BuildRestrictedArtifactDirectorySecurity(out var privilegedOwners);
+                foreach (var trustedMonitorSid in DorcProgramData.GetTrustedMonitorSids())
+                {
+                    privilegedOwners.Add(trustedMonitorSid);
+                }
+
                 var trustedAncestorPrincipals = new HashSet<System.Security.Principal.SecurityIdentifier>(privilegedOwners)
                 {
                     new System.Security.Principal.SecurityIdentifier(TrustedInstallerSidValue)
