@@ -93,11 +93,32 @@ namespace Dorc.Monitor.Security
                 out pinnedHandle,
                 additionalModifyIdentities);
 
+        private static readonly object TraverseRootAclLock = new();
+
         internal static string EnsureWithOwnersAndPrivilegedPeersAndPin(
             string path,
             FileIdentity? expectedParentIdentity,
             IReadOnlyCollection<SecurityIdentifier> privilegedOwners,
             IReadOnlyCollection<SecurityIdentifier>? additionalPrivilegedIdentities,
+            out FileIdentity directoryIdentity,
+            out SafeFileHandle pinnedHandle,
+            params IdentityReference[] additionalModifyIdentities) =>
+            EnsureWithOwnersAndPrivilegedPeersAndPin(
+                path,
+                expectedParentIdentity,
+                privilegedOwners,
+                additionalPrivilegedIdentities,
+                preserveNonInheritingTraverse: false,
+                out directoryIdentity,
+                out pinnedHandle,
+                additionalModifyIdentities);
+
+        internal static string EnsureWithOwnersAndPrivilegedPeersAndPin(
+            string path,
+            FileIdentity? expectedParentIdentity,
+            IReadOnlyCollection<SecurityIdentifier> privilegedOwners,
+            IReadOnlyCollection<SecurityIdentifier>? additionalPrivilegedIdentities,
+            bool preserveNonInheritingTraverse,
             out FileIdentity directoryIdentity,
             out SafeFileHandle pinnedHandle,
             params IdentityReference[] additionalModifyIdentities)
@@ -165,7 +186,31 @@ namespace Dorc.Monitor.Security
                         $"Refusing to use directory '{path}' because its NTFS owner '{pinnedOwner}' is not a privileged account.");
                 }
 
-                ReparseFreeHandles.ApplyProtectedDacl(pinnedHandle, security, path);
+                if (preserveNonInheritingTraverse)
+                {
+                    lock (TraverseRootAclLock)
+                    {
+                        var currentSecurity = ReparseFreeHandles.GetDirectorySecurity(pinnedHandle, path);
+                        var preservedTraverse = ExtractNonInheritingTraverseIdentities(
+                            currentSecurity,
+                            privilegedOwners);
+                        foreach (var traverseSid in preservedTraverse)
+                        {
+                            Grant(
+                                security,
+                                traverseSid,
+                                FileSystemRights.Traverse | FileSystemRights.Synchronize,
+                                InheritanceFlags.None);
+                        }
+
+                        ReparseFreeHandles.ApplyProtectedDacl(pinnedHandle, security, path);
+                    }
+                }
+                else
+                {
+                    ReparseFreeHandles.ApplyProtectedDacl(pinnedHandle, security, path);
+                }
+
                 return ReparseFreeHandles.GetCanonicalPath(pinnedHandle, path);
             }
             catch
@@ -173,6 +218,133 @@ namespace Dorc.Monitor.Security
                 pinnedHandle.Dispose();
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Grants <paramref name="runnerSid"/> scoped non-inheriting Traverse-only access
+        /// (<see cref="FileSystemRights.Traverse"/> | <see cref="FileSystemRights.Synchronize"/>,
+        /// <see cref="InheritanceFlags.None"/>) on a shared Monitor-owned root directory such as
+        /// <c>terraform-plans</c>, without <see cref="FileSystemRights.ListDirectory"/> or child
+        /// inheritance, so deployment accounts lacking <c>SeChangeNotifyPrivilege</c> can traverse
+        /// to their own per-dispatch subdirectory.
+        /// </summary>
+        internal static void EnsureNonInheritingTraverseOnRoot(
+            string rootPath,
+            FileIdentity expectedRootIdentity,
+            SecurityIdentifier runnerSid)
+        {
+            UpdateNonInheritingTraverseOnRoot(rootPath, expectedRootIdentity, runnerSid, add: true);
+        }
+
+        /// <summary>
+        /// Removes <paramref name="runnerSid"/>'s scoped non-inheriting Traverse-only ACE from a
+        /// shared Monitor-owned root directory once no active dispatches require it.
+        /// </summary>
+        internal static void RevokeNonInheritingTraverseOnRoot(
+            string rootPath,
+            FileIdentity expectedRootIdentity,
+            SecurityIdentifier runnerSid)
+        {
+            UpdateNonInheritingTraverseOnRoot(rootPath, expectedRootIdentity, runnerSid, add: false);
+        }
+
+        private static void UpdateNonInheritingTraverseOnRoot(
+            string rootPath,
+            FileIdentity expectedRootIdentity,
+            SecurityIdentifier runnerSid,
+            bool add)
+        {
+            var basePrivileged = PrivilegedIdentities().ToHashSet();
+            if (basePrivileged.Contains(runnerSid) || BroadGroupSids.Contains(runnerSid))
+            {
+                return;
+            }
+
+            lock (TraverseRootAclLock)
+            {
+                using var handle = ReparseFreeHandles.OpenVerifiedDirectoryHandle(
+                    rootPath,
+                    ReparseFreeHandles.FileReadAttributes
+                    | ReparseFreeHandles.ReadControl
+                    | ReparseFreeHandles.WriteDac);
+                ReparseFreeHandles.VerifyFileIdentity(handle, expectedRootIdentity, rootPath);
+
+                var currentSecurity = ReparseFreeHandles.GetDirectorySecurity(handle, rootPath);
+                var preservedPeers = ExtractPreservedPeerPrivilegedIdentities(currentSecurity, basePrivileged);
+                var allPrivileged = preservedPeers.Count == 0
+                    ? basePrivileged
+                    : basePrivileged.Concat(preservedPeers).ToHashSet();
+                if (allPrivileged.Contains(runnerSid))
+                {
+                    return;
+                }
+
+                var traverseIdentities = ExtractNonInheritingTraverseIdentities(currentSecurity, allPrivileged)
+                    .ToHashSet();
+                if (add)
+                {
+                    if (!traverseIdentities.Add(runnerSid))
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    if (!traverseIdentities.Remove(runnerSid))
+                    {
+                        return;
+                    }
+                }
+
+                var updatedSecurity = BuildSecurity([], inheritToChildren: true, preservedPeers);
+                foreach (var sid in traverseIdentities)
+                {
+                    Grant(
+                        updatedSecurity,
+                        sid,
+                        FileSystemRights.Traverse | FileSystemRights.Synchronize,
+                        InheritanceFlags.None);
+                }
+
+                ReparseFreeHandles.ApplyProtectedDacl(handle, updatedSecurity, rootPath);
+            }
+        }
+
+        private static IReadOnlyList<SecurityIdentifier> ExtractNonInheritingTraverseIdentities(
+            DirectorySecurity currentSecurity,
+            IReadOnlyCollection<SecurityIdentifier> privilegedIdentities)
+        {
+            if (!currentSecurity.AreAccessRulesProtected)
+            {
+                return Array.Empty<SecurityIdentifier>();
+            }
+
+            var privilegedSet = privilegedIdentities.ToHashSet();
+            var traverseIdentities = new List<SecurityIdentifier>();
+            foreach (var rule in currentSecurity
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>())
+            {
+                if (rule.IsInherited || rule.AccessControlType != AccessControlType.Allow)
+                {
+                    continue;
+                }
+
+                var sid = (SecurityIdentifier)rule.IdentityReference;
+                if (privilegedSet.Contains(sid) || BroadGroupSids.Contains(sid))
+                {
+                    continue;
+                }
+
+                if ((rule.FileSystemRights & ~FileSystemRights.Synchronize) == FileSystemRights.Traverse
+                    && rule.InheritanceFlags == InheritanceFlags.None
+                    && rule.PropagationFlags == PropagationFlags.None)
+                {
+                    traverseIdentities.Add(sid);
+                }
+            }
+
+            return traverseIdentities.Distinct().ToArray();
         }
 
         /// <summary>
@@ -271,11 +443,11 @@ namespace Dorc.Monitor.Security
                     || NeedsProgramDataRootDaclHardening(currentSecurity, preservedPeerIdentities);
             }
 
-            security = BuildProgramDataRootSecurity(preservedPeerIdentities);
-            bootstrapPrivilegedSecurity = BuildSecurity([], inheritToChildren: false, preservedPeerIdentities);
             var effectiveChildOwners = preservedPeerIdentities.Count == 0
                 ? privilegedOwners
                 : privilegedOwners.Concat(preservedPeerIdentities).Distinct().ToArray();
+            security = BuildProgramDataRootSecurity(effectiveChildOwners);
+            bootstrapPrivilegedSecurity = BuildSecurity([], inheritToChildren: false, effectiveChildOwners);
 
             var pinDesiredAccess = ReparseFreeHandles.FileListDirectory
                 | ReparseFreeHandles.FileReadAttributes
@@ -309,7 +481,8 @@ namespace Dorc.Monitor.Security
                     terraformPlansPath,
                     directoryIdentity,
                     effectiveChildOwners,
-                    preservedPeerIdentities,
+                    effectiveChildOwners,
+                    preserveNonInheritingTraverse: true,
                     out _,
                     out var terraformPlansPinHandle);
                 terraformPlansPinHandle.Dispose();
@@ -319,7 +492,7 @@ namespace Dorc.Monitor.Security
                     artifactsPath,
                     directoryIdentity,
                     effectiveChildOwners,
-                    preservedPeerIdentities,
+                    effectiveChildOwners,
                     out _,
                     out var artifactsPinHandle);
                 artifactsPinHandle.Dispose();
@@ -329,7 +502,7 @@ namespace Dorc.Monitor.Security
                     powerShellEvidencePath,
                     directoryIdentity,
                     effectiveChildOwners,
-                    preservedPeerIdentities,
+                    effectiveChildOwners,
                     out _,
                     out var powerShellEvidencePinHandle);
                 powerShellEvidencePinHandle.Dispose();
@@ -629,7 +802,7 @@ namespace Dorc.Monitor.Security
                     // `.monitor-instance.lock` inside its legacy service root. Acquire that lock
                     // before confining or deleting the subtree, and skip live instances whose lock
                     // is already held so active plans/applies are not broken mid-flight.
-                    if (!TryAcquireLegacyInstanceLock(child.FullName, out var legacyInstanceLock))
+                    if (!TryAcquireLegacyInstanceLock(child.FullName, out var legacyInstanceLock, out var createdTemporaryLock))
                     {
                         continue;
                     }
@@ -639,10 +812,27 @@ namespace Dorc.Monitor.Security
                     {
                         ConfineLegacySubtree(child, canonicalLegacyRoot, hardenedSecurity, hardenedFileSecurity);
 
-                        var newestWriteUtc = GetNewestNonReparseWriteTimeUtc(child, initialChildWriteUtc);
                         var hasNonLockEntries = child.EnumerateFileSystemInfos().Any(
                             e => !string.Equals(e.Name, LegacyMonitorInstanceLockFileName, StringComparison.OrdinalIgnoreCase));
-                        shouldDeleteChild = newestWriteUtc <= cutoff || !hasNonLockEntries;
+                        if (!hasNonLockEntries)
+                        {
+                            shouldDeleteChild = true;
+                        }
+                        else
+                        {
+                            // Derive expiry for non-empty subtrees strictly from non-lock artefact
+                            // timestamps so probing with a temporary sentinel never prevents expiry.
+                            var newestArtefactWriteUtc = GetNewestNonLockArtefactWriteTimeUtc(child);
+                            shouldDeleteChild = (newestArtefactWriteUtc ?? initialChildWriteUtc) <= cutoff;
+                        }
+
+                        if (shouldDeleteChild)
+                        {
+                            // Delete all non-lock contents while still holding the exclusive
+                            // instance lock so a restarting older Monitor cannot acquire the lock
+                            // and write fresh artefacts into a tree being recursively deleted.
+                            DeleteLegacySubtreeContentsExceptLock(child);
+                        }
                     }
                     finally
                     {
@@ -653,11 +843,34 @@ namespace Dorc.Monitor.Security
                     {
                         try
                         {
-                            child.Delete(recursive: true);
+                            if (!createdTemporaryLock)
+                            {
+                                var lockPath = Path.Join(child.FullName, LegacyMonitorInstanceLockFileName);
+                                if (File.Exists(lockPath))
+                                {
+                                    File.Delete(lockPath);
+                                }
+                            }
+
+                            Directory.Delete(child.FullName, recursive: false);
                         }
                         catch
                         {
-                            // Best-effort cleanup of legacy v2 orphans.
+                            // Best-effort non-recursive removal; safely fails if an older Monitor
+                            // re-acquired the directory after the lock was released.
+                        }
+                    }
+                    else if (createdTemporaryLock)
+                    {
+                        try
+                        {
+                            // Creating and deleting the temporary sentinel refreshes LastWriteTimeUtc;
+                            // restore the original timestamp so retained directories can still age out.
+                            Directory.SetLastWriteTimeUtc(child.FullName, initialChildWriteUtc);
+                        }
+                        catch
+                        {
+                            // Best-effort timestamp restoration.
                         }
                     }
                 }
@@ -676,13 +889,63 @@ namespace Dorc.Monitor.Security
             }
         }
 
+        private static void DeleteLegacySubtreeContentsExceptLock(DirectoryInfo legacyInstanceDir)
+        {
+            IEnumerable<FileSystemInfo> entries;
+            try
+            {
+                entries = legacyInstanceDir.EnumerateFileSystemInfos();
+            }
+            catch
+            {
+                return;
+            }
+
+            foreach (var entry in entries)
+            {
+                if (string.Equals(entry.Name, LegacyMonitorInstanceLockFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        if (entry is DirectoryInfo dir)
+                        {
+                            Directory.Delete(dir.FullName, recursive: false);
+                        }
+                        else
+                        {
+                            entry.Delete();
+                        }
+                    }
+                    else if (entry is DirectoryInfo subDir)
+                    {
+                        subDir.Delete(recursive: true);
+                    }
+                    else
+                    {
+                        entry.Delete();
+                    }
+                }
+                catch
+                {
+                    // Best-effort deletion of individual legacy entries while holding lock.
+                }
+            }
+        }
+
         private const string LegacyMonitorInstanceLockFileName = ".monitor-instance.lock";
 
         private static bool TryAcquireLegacyInstanceLock(
             string legacyInstanceRoot,
-            out FileStream lockStream)
+            out FileStream lockStream,
+            out bool createdTemporaryLock)
         {
             lockStream = null!;
+            createdTemporaryLock = false;
             var lockPath = Path.Join(legacyInstanceRoot, LegacyMonitorInstanceLockFileName);
             if (Dorc.Core.Security.PathConfinement.HasExistingReparsePoint(lockPath))
             {
@@ -708,6 +971,7 @@ namespace Dorc.Monitor.Security
                     FileShare.None,
                     bufferSize: 1,
                     FileOptions.DeleteOnClose);
+                createdTemporaryLock = true;
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -837,9 +1101,9 @@ namespace Dorc.Monitor.Security
             }
         }
 
-        private static DateTime GetNewestNonReparseWriteTimeUtc(DirectoryInfo directory, DateTime? directoryWriteUtcOverride = null)
+        private static DateTime? GetNewestNonLockArtefactWriteTimeUtc(DirectoryInfo directory)
         {
-            var newest = directoryWriteUtcOverride ?? directory.LastWriteTimeUtc;
+            DateTime? newest = null;
             IEnumerable<FileSystemInfo> entries;
             try
             {
@@ -847,7 +1111,7 @@ namespace Dorc.Monitor.Security
             }
             catch
             {
-                return newest;
+                return null;
             }
 
             foreach (var entry in entries)
@@ -858,12 +1122,22 @@ namespace Dorc.Monitor.Security
                     continue;
                 }
 
-                var candidate = entry is DirectoryInfo subDir
-                    ? GetNewestNonReparseWriteTimeUtc(subDir)
-                    : entry.LastWriteTimeUtc;
-                if (candidate > newest)
+                DateTime? candidate;
+                if (entry is DirectoryInfo subDir)
                 {
-                    newest = candidate;
+                    var descendantNewest = GetNewestNonLockArtefactWriteTimeUtc(subDir);
+                    candidate = descendantNewest.HasValue && descendantNewest.Value > subDir.LastWriteTimeUtc
+                        ? descendantNewest.Value
+                        : subDir.LastWriteTimeUtc;
+                }
+                else
+                {
+                    candidate = entry.LastWriteTimeUtc;
+                }
+
+                if (candidate.HasValue && (!newest.HasValue || candidate.Value > newest.Value))
+                {
+                    newest = candidate.Value;
                 }
             }
 

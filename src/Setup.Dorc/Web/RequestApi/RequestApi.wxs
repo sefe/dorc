@@ -58,6 +58,10 @@
 		<Json:JsonFile Id="OnePasswordBaseUrl" ElementPath="$.AppSettings.OnePassword.BaseUrl" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.BASE.URL]" />
 		<Json:JsonFile Id="OnePasswordApiKey" ElementPath="$.AppSettings.OnePassword.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.APIKEY]" />
 		<Json:JsonFile Id="OnePasswordVaultId" ElementPath="$.AppSettings.OnePassword.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.VAULT.ID]" />
+		<Json:JsonFile Id="OnePasswordProdApiKeyApi" ElementPath="$.AppSettings.OnePassword.Prod.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.APIKEY]" />
+		<Json:JsonFile Id="OnePasswordProdVaultIdApi" ElementPath="$.AppSettings.OnePassword.Prod.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.VAULT.ID]" />
+		<Json:JsonFile Id="OnePasswordNonProdApiKeyApi" ElementPath="$.AppSettings.OnePassword.NonProd.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.APIKEY]" />
+		<Json:JsonFile Id="OnePasswordNonProdVaultIdApi" ElementPath="$.AppSettings.OnePassword.NonProd.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.VAULT.ID]" />
 		<Json:JsonFile Id="OnePasswordItemId" ElementPath="$.AppSettings.OnePassword.ItemId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.ITEM.ID]" />
 		<Json:JsonFile Id="OpenSearchSettingsUriConfig" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.ConnectionUri" Value="[OPENSEARCH.URI]"  />
 		<Json:JsonFile Id="OpenSearchSettingsUserNameConfig" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.UserName" Value="[OPENSEARCH.USERNAME]"  />
@@ -162,6 +166,10 @@
 		  <Json:JsonFile Id="OnePasswordBaseUrlProd" ElementPath="$.AppSettings.OnePassword.BaseUrl" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.BASE.URL]" />
 		  <Json:JsonFile Id="OnePasswordApiKeyProd" ElementPath="$.AppSettings.OnePassword.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.APIKEY]" />
 		  <Json:JsonFile Id="OnePasswordVaultIdProd" ElementPath="$.AppSettings.OnePassword.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.VAULT.ID]" />
+		  <Json:JsonFile Id="OnePasswordProdApiKeyApiProd" ElementPath="$.AppSettings.OnePassword.Prod.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.APIKEY]" />
+		  <Json:JsonFile Id="OnePasswordProdVaultIdApiProd" ElementPath="$.AppSettings.OnePassword.Prod.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.VAULT.ID]" />
+		  <Json:JsonFile Id="OnePasswordNonProdApiKeyApiProd" ElementPath="$.AppSettings.OnePassword.NonProd.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.APIKEY]" />
+		  <Json:JsonFile Id="OnePasswordNonProdVaultIdApiProd" ElementPath="$.AppSettings.OnePassword.NonProd.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.VAULT.ID]" />
 		  <Json:JsonFile Id="OnePasswordItemIdProd" ElementPath="$.AppSettings.OnePassword.ItemId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.ITEM.ID]" />
 		  <Json:JsonFile Id="OpenSearchSettingsUriConfigProd" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.ConnectionUri" Value="[OPENSEARCH.URI]"  />
 		  <Json:JsonFile Id="OpenSearchSettingsUserNameConfigProd" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.UserName" Value="[OPENSEARCH.USERNAME]"  />
