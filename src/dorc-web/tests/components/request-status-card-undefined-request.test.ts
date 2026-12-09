@@ -146,11 +146,10 @@ describe('request-status-card with an undefined deployRequest', () => {
     expect(el.dialogOpened).to.be.true;
 
     const copyButton = el.shadowRoot!.querySelector(
-      'vaadin-button[aria-label="Copy UNC Log Path"]'
+      'vaadin-button[aria-label="Copy Path"]'
     ) as HTMLElement | null;
-    if (copyButton) {
-      copyButton.click();
-    }
+    expect(copyButton).to.not.be.null;
+    copyButton!.click();
 
     el.deployRequest = {
       Id: 43,
