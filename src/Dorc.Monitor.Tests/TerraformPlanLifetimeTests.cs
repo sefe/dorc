@@ -320,9 +320,9 @@ namespace Dorc.Monitor.Tests
             }
 
             var configValues = Substitute.For<IConfigValuesPersistentSource>();
-            configValues.GetConfigValue("DORC_Deploy_payments-env_Username").Returns("LOCAL SERVICE");
+            configValues.GetExactKeyConfigValue("DORC_Deploy_payments-env_Username").Returns("LOCAL SERVICE");
             configValues.GetSecureConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
-            configValues.GetConfigValue("DORC_Deploy_trading-env_Username").Returns(@"NT AUTHORITY\NETWORK SERVICE");
+            configValues.GetExactKeyConfigValue("DORC_Deploy_trading-env_Username").Returns(@"NT AUTHORITY\NETWORK SERVICE");
             configValues.GetSecureConfigValue("DORC_Deploy_trading-env_Password").Returns("trading-secret");
 
             var credentialSource = new ConfigValueDeploymentCredentialSource(
@@ -1072,7 +1072,7 @@ namespace Dorc.Monitor.Tests
                     Arg.Any<CancellationToken>())
                 .Returns(Task.CompletedTask);
 
-            _configValues.GetConfigValue("DORC_Deploy_payments-env_Username").Returns("LOCAL SERVICE");
+            _configValues.GetExactKeyConfigValue("DORC_Deploy_payments-env_Username").Returns("LOCAL SERVICE");
             _configValues.GetSecureConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
             _credentialSource = new ConfigValueDeploymentCredentialSource(
                 _configValues,

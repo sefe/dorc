@@ -198,12 +198,6 @@ namespace Dorc.Core
                     {
                         var daemons = _daemonsPersistentSource.GetDaemonsForServer(serverApiModel.ServerId);
 
-                        // No mappings yet - fall back to all daemons so discovery can happen
-                        if (!daemons.Any())
-                        {
-                            daemons = _daemonsPersistentSource.GetDaemons();
-                        }
-
                         foreach (var daemonApiModel in daemons)
                         {
                             try
@@ -418,6 +412,16 @@ namespace Dorc.Core
 
             if (credential == null)
             {
+                if (!string.IsNullOrWhiteSpace(environment.ExecutionIdentityReference))
+                {
+                    var safeEnv = LogText.SingleLine(environment.EnvironmentName);
+                    var safeIdentity = LogText.SingleLine(environment.ExecutionIdentityReference);
+                    var safeSource = LogText.SingleLine(_credentialSource.Description);
+                    var refusal = $"Daemon action refused: execution identity '{safeIdentity}' for environment '{safeEnv}' could not be resolved from {safeSource}. Bound environments do not fall back to the shared tier account.";
+                    _logger.LogError("{Refusal}", refusal);
+                    throw new InvalidOperationException(refusal);
+                }
+
                 _logger.LogError("No deployment credential is available for daemon action.");
                 return null;
             }

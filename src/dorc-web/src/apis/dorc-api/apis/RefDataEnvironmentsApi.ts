@@ -31,7 +31,7 @@ export interface RefDataEnvironmentsDeleteRequest {
 
 export interface RefDataEnvironmentsEnvironmentIdExecutionIdentityPutRequest {
     environmentId: number;
-    environmentExecutionIdentityApiModel?: EnvironmentExecutionIdentityApiModel;
+    environmentExecutionIdentityApiModel: EnvironmentExecutionIdentityApiModel;
 }
 
 export interface RefDataEnvironmentsGetRequest {
@@ -111,6 +111,7 @@ export class RefDataEnvironmentsApi extends BaseAPI {
     refDataEnvironmentsEnvironmentIdExecutionIdentityPut({ environmentId, environmentExecutionIdentityApiModel }: RefDataEnvironmentsEnvironmentIdExecutionIdentityPutRequest, opts?: OperationOpts): Observable<AjaxResponse<EnvironmentApiModel>>
     refDataEnvironmentsEnvironmentIdExecutionIdentityPut({ environmentId, environmentExecutionIdentityApiModel }: RefDataEnvironmentsEnvironmentIdExecutionIdentityPutRequest, opts?: OperationOpts): Observable<EnvironmentApiModel | AjaxResponse<EnvironmentApiModel>> {
         throwIfNullOrUndefined(environmentId, 'environmentId', 'refDataEnvironmentsEnvironmentIdExecutionIdentityPut');
+        throwIfNullOrUndefined(environmentExecutionIdentityApiModel, 'environmentExecutionIdentityApiModel', 'refDataEnvironmentsEnvironmentIdExecutionIdentityPut');
 
         const headers: HttpHeaders = {
             'Content-Type': 'application/json',

@@ -171,7 +171,7 @@ namespace Dorc.Api.Controllers
                 .ToList();
 
             var environmentNamesByDbId = new Dictionary<int, HashSet<string>>();
-            var isProdByEnvironmentName = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var allInstanceEnvironmentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var instanceDb in instanceDatabases)
             {
@@ -181,7 +181,25 @@ namespace Dorc.Api.Controllers
                 }
 
                 var mappedEnvironmentNames = GetMappedEnvironmentNames(instanceDb, environmentNamesByDbId);
-                if (mappedEnvironmentNames.Any(mappedEnv => IsProductionEnvironment(mappedEnv, isProdByEnvironmentName)))
+                foreach (var mappedEnv in mappedEnvironmentNames)
+                {
+                    allInstanceEnvironmentNames.Add(mappedEnv);
+                }
+            }
+
+            var isProdByEnvironmentName = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            if (allInstanceEnvironmentNames.Count > 0)
+            {
+                var batchFlags = _environmentsPersistentSource.GetEnvironmentsIsProd(allInstanceEnvironmentNames);
+                if (batchFlags != null)
+                {
+                    foreach (var kvp in batchFlags)
+                    {
+                        isProdByEnvironmentName[kvp.Key] = kvp.Value;
+                    }
+                }
+
+                if (allInstanceEnvironmentNames.Any(mappedEnv => IsProductionEnvironment(mappedEnv, isProdByEnvironmentName)))
                 {
                     return false;
                 }
@@ -287,7 +305,20 @@ namespace Dorc.Api.Controllers
             var domainName = _configurationSettingsEngine.GetConfigurationDomainNameIntra();
 
             if (credential == null)
+            {
+                if (!string.IsNullOrWhiteSpace(executionIdentityReference))
+                {
+                    var safeIdentity = LogText.SingleLine(executionIdentityReference);
+                    var safeSource = LogText.SingleLine(_credentialSource.Description);
+                    return new ApiBoolResult
+                    {
+                        Message = $"Password reset refused: execution identity '{safeIdentity}' could not be resolved from {safeSource}. Bound environments do not fall back to the shared tier account.",
+                        Result = false
+                    };
+                }
+
                 return new ApiBoolResult { Message = "Unable to retrieve DOrc Login details", Result = false };
+            }
 
             return ExecuteImpersonated(
                 credential,

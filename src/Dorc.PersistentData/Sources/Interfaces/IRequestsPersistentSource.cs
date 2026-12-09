@@ -91,6 +91,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         void UpdateEnvironmentOwnerEmail(int requestId, string email);
         void ArchiveCurrentAttempt(int requestId);
         IEnumerable<DeploymentRequestAttemptApiModel> GetAttemptsForRequest(int requestId);
+        string? GetLatestAttemptResultLog(int requestId, int deploymentResultId);
         int GetNextAttemptNumber(int requestId);
     }
 }
