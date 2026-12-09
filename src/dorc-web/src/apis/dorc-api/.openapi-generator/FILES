@@ -207,6 +207,7 @@ models/UserApiModel.ts
 models/UserDbPermissionApiModel.ts
 models/UserPermDto.ts
 models/UserSearchResult.ts
+models/ValidationProblemDetails.ts
 models/index.ts
 runtime.ts
 servers.ts
