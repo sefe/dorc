@@ -61,9 +61,9 @@ namespace Dorc.Core
             _domainName = configurationSettingsEngine.GetConfigurationDomainNameIntra();
         }
 
-        public List<DaemonStatus> GetDaemonStatuses(int envId)
+        public List<DaemonStatus> GetDaemonStatuses(int envId, ClaimsPrincipal principal)
         {
-            var environment = _environmentsPersistentSource.GetEnvironment(envId, null);
+            var environment = _environmentsPersistentSource.GetEnvironment(envId, principal);
             return GetDaemonStatusesForEnvironment(environment);
         }
 
