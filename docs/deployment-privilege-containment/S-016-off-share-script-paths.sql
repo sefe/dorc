@@ -67,9 +67,11 @@ WITH PowerShellScripts AS (
             jp.MatchingKeyCount,
             jp.HasDuplicateJsonKeys,
             jp.HasNonStringScriptPath,
+            jp.HasInvalidGenericArguments,
             jp.HasWrongCaseKey,
             CASE WHEN s.IsPathJSON = 1 AND COALESCE(ISJSON(s.[Path]), 0) = 1 AND LEFT(LTRIM(s.[Path]), 1) = N'{'
-                      AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0 AND jp.HasNonStringScriptPath = 0
+                      AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0
+                      AND jp.HasNonStringScriptPath = 0 AND jp.HasInvalidGenericArguments = 0
                  THEN jp.StringScriptPath
                  WHEN s.IsPathJSON = 1
                  THEN NULL
@@ -82,6 +84,7 @@ WITH PowerShellScripts AS (
                         CASE WHEN COUNT(*) > COUNT(DISTINCT j.[key] COLLATE Latin1_General_BIN2) THEN 1 ELSE 0 END AS HasDuplicateJsonKeys,
                         MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] = 1 THEN j.[value] END) AS StringScriptPath,
                         COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] NOT IN (0, 1) THEN 1 ELSE 0 END), 0) AS HasNonStringScriptPath,
+                        COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'GenericArguments' AND j.[type] NOT IN (0, 1) THEN 1 ELSE 0 END), 0) AS HasInvalidGenericArguments,
                         COALESCE(MAX(CASE WHEN LOWER(j.[key]) = N'scriptpath' AND j.[key] COLLATE Latin1_General_BIN2 <> N'ScriptPath' THEN 1 ELSE 0 END), 0) AS HasWrongCaseKey
                 FROM    OPENJSON(CASE WHEN s.IsPathJSON = 1 AND COALESCE(ISJSON(s.[Path]), 0) = 1 AND LEFT(LTRIM(s.[Path]), 1) = N'{' THEN s.[Path] END) j
             ) jp
@@ -155,9 +158,11 @@ WITH PowerShellScripts AS (
             jp.MatchingKeyCount,
             jp.HasDuplicateJsonKeys,
             jp.HasNonStringScriptPath,
+            jp.HasInvalidGenericArguments,
             jp.HasWrongCaseKey,
             CASE WHEN s.IsPathJSON = 1 AND COALESCE(ISJSON(s.[Path]), 0) = 1 AND LEFT(LTRIM(s.[Path]), 1) = N'{'
-                      AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0 AND jp.HasNonStringScriptPath = 0
+                      AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0
+                      AND jp.HasNonStringScriptPath = 0 AND jp.HasInvalidGenericArguments = 0
                  THEN jp.StringScriptPath
                  WHEN s.IsPathJSON = 1
                  THEN NULL
@@ -170,6 +175,7 @@ WITH PowerShellScripts AS (
                         CASE WHEN COUNT(*) > COUNT(DISTINCT j.[key] COLLATE Latin1_General_BIN2) THEN 1 ELSE 0 END AS HasDuplicateJsonKeys,
                         MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] = 1 THEN j.[value] END) AS StringScriptPath,
                         COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] NOT IN (0, 1) THEN 1 ELSE 0 END), 0) AS HasNonStringScriptPath,
+                        COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'GenericArguments' AND j.[type] NOT IN (0, 1) THEN 1 ELSE 0 END), 0) AS HasInvalidGenericArguments,
                         COALESCE(MAX(CASE WHEN LOWER(j.[key]) = N'scriptpath' AND j.[key] COLLATE Latin1_General_BIN2 <> N'ScriptPath' THEN 1 ELSE 0 END), 0) AS HasWrongCaseKey
                 FROM    OPENJSON(CASE WHEN s.IsPathJSON = 1 AND COALESCE(ISJSON(s.[Path]), 0) = 1 AND LEFT(LTRIM(s.[Path]), 1) = N'{' THEN s.[Path] END) j
             ) jp
@@ -267,9 +273,11 @@ WITH PowerShellScripts AS (
             jp.MatchingKeyCount,
             jp.HasDuplicateJsonKeys,
             jp.HasNonStringScriptPath,
+            jp.HasInvalidGenericArguments,
             jp.HasWrongCaseKey,
             CASE WHEN s.IsPathJSON = 1 AND COALESCE(ISJSON(s.[Path]), 0) = 1 AND LEFT(LTRIM(s.[Path]), 1) = N'{'
-                      AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0 AND jp.HasNonStringScriptPath = 0
+                      AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0
+                      AND jp.HasNonStringScriptPath = 0 AND jp.HasInvalidGenericArguments = 0
                  THEN jp.StringScriptPath
                  WHEN s.IsPathJSON = 1
                  THEN NULL
@@ -282,6 +290,7 @@ WITH PowerShellScripts AS (
                         CASE WHEN COUNT(*) > COUNT(DISTINCT j.[key] COLLATE Latin1_General_BIN2) THEN 1 ELSE 0 END AS HasDuplicateJsonKeys,
                         MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] = 1 THEN j.[value] END) AS StringScriptPath,
                         COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] NOT IN (0, 1) THEN 1 ELSE 0 END), 0) AS HasNonStringScriptPath,
+                        COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'GenericArguments' AND j.[type] NOT IN (0, 1) THEN 1 ELSE 0 END), 0) AS HasInvalidGenericArguments,
                         COALESCE(MAX(CASE WHEN LOWER(j.[key]) = N'scriptpath' AND j.[key] COLLATE Latin1_General_BIN2 <> N'ScriptPath' THEN 1 ELSE 0 END), 0) AS HasWrongCaseKey
                 FROM    OPENJSON(CASE WHEN s.IsPathJSON = 1 AND COALESCE(ISJSON(s.[Path]), 0) = 1 AND LEFT(LTRIM(s.[Path]), 1) = N'{' THEN s.[Path] END) j
             ) jp

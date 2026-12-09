@@ -147,8 +147,10 @@ namespace Dorc.PersistentData.Sources
                 // Capture old values for audit
                 var oldApiModel = MapToScriptApiModel(foundScript);
                 var oldIsEnabled = foundScript.Components.FirstOrDefault()?.IsEnabled ?? false;
+                var previousPath = foundScript.Path;
                 var previousContentHash = foundScript.ContentHash;
-                var nextContentHash = ScriptContentHash.RetainForPath(previousContentHash, foundScript.Path, script.Path);
+                var nextContentHash = ScriptContentHash.RetainForPath(previousContentHash, previousPath, script.Path);
+                var pathChanged = !string.Equals(previousPath, script.Path, StringComparison.Ordinal);
                 var baselineCleared = !string.Equals(previousContentHash, nextContentHash, StringComparison.Ordinal);
                 var projectNames = string.Join(", ", foundScript.Components
                     .SelectMany(c => c.Projects)
@@ -166,6 +168,14 @@ namespace Dorc.PersistentData.Sources
                 foundScript.IsPathJSON = script.IsPathJSON;
                 foundScript.PowerShellVersionNumber = script.PowerShellVersionNumber.ToSafePsVersionString();
                 foundScript.ContentHash = nextContentHash;
+                if (pathChanged)
+                {
+                    var scriptEntry = context.Entry(foundScript);
+                    if (scriptEntry is not null)
+                    {
+                        scriptEntry.Property(s => s.ContentHash).IsModified = true;
+                    }
+                }
                 foreach (var scriptComponent in foundScript.Components)
                 {
                     scriptComponent.IsEnabled = script.IsEnabled;

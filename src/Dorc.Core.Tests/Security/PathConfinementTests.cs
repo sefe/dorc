@@ -272,5 +272,24 @@ namespace Dorc.Core.Tests.Security
             Assert.IsFalse(PathConfinement.IsWithin(@"/tmp/drops/team-a\payload", "/tmp/drops/team-a"));
             Assert.IsTrue(PathConfinement.IsWithin("/tmp/drops/team-a/payload", "/tmp/drops/team-a"));
         }
+
+        [TestMethod]
+        public void HasExistingReparsePointAllowsDoubleDotInFilenameButRejectsParentSegment()
+        {
+            var dir = Path.Combine(Path.GetTempPath(), $"dorc-reparse-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var safeFile = Path.Combine(dir, "Deploy..ps1");
+                File.WriteAllText(safeFile, "# ok");
+
+                Assert.IsFalse(PathConfinement.HasExistingReparsePoint(safeFile));
+                Assert.IsTrue(PathConfinement.HasExistingReparsePoint(Path.Combine(dir, "..", "evil.ps1")));
+            }
+            finally
+            {
+                Directory.Delete(dir, true);
+            }
+        }
     }
 }
