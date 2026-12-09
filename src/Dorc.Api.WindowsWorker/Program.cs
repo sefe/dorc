@@ -12,6 +12,10 @@ public partial class Program
     {
         var builder = WebApplication.CreateBuilder(args);
 
+        // U-12 decision (S-008): the worker is hosted as a Windows Service — matching the DOrc
+        // Monitor model, no IIS dependency. No-op when launched from a console.
+        builder.Host.UseWindowsService(options => options.ServiceName = "DorcApiWindowsWorker");
+
         var port = builder.Configuration.GetValue<int?>("WindowsWorker:Port") ?? 5005;
         // Clear ASPNETCORE_URLS, ignore HTTP_PORTS/HTTPS_PORTS via PreferHostingUrls(false), and replace
         // Kestrel's default configuration loader so Kestrel:Endpoints cannot add an off-host listener.
