@@ -694,12 +694,21 @@ namespace Dorc.Monitor.Terraform
                 RestrictedDirectory.EnsureProgramDataRootAndPin(
                     normalizedProgramDataRoot,
                     out var programDataIdentity,
-                    out var programDataPinHandle);
+                    out var programDataPinHandle,
+                    out var preservedPeerIdentities);
                 using (programDataPinHandle)
                 {
-                    var canonicalUnderProgramData = RestrictedDirectory.EnsureAndPin(
+                    var effectiveOwners = preservedPeerIdentities.Count == 0
+                        ? RestrictedDirectory.PrivilegedIdentities().ToArray()
+                        : RestrictedDirectory.PrivilegedIdentities()
+                            .Concat(preservedPeerIdentities)
+                            .Distinct()
+                            .ToArray();
+                    var canonicalUnderProgramData = RestrictedDirectory.EnsureWithOwnersAndPrivilegedPeersAndPin(
                         root,
                         programDataIdentity,
+                        effectiveOwners,
+                        preservedPeerIdentities,
                         out rootIdentity,
                         out var pinnedRootUnderProgramData);
                     rootPinHandle = pinnedRootUnderProgramData;
