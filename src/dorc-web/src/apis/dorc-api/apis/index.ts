@@ -5,6 +5,7 @@ export * from './ApiConfigApi';
 export * from './ApiRegistrationAuditApi';
 export * from './ApiRootApi';
 export * from './BundledRequestsApi';
+export * from './ChangeRequestApi';
 export * from './CloudResourceAuditApi';
 export * from './ConfigValuesApi';
 export * from './ContainerAuditApi';

@@ -195,6 +195,7 @@ namespace Dorc.PersistentData.Sources
                     Description = apiProject.ProjectDescription,
                     ObjectId = Guid.NewGuid(),
                     TerraformGitRepoUrl = apiProject.TerraformGitRepoUrl,
+                    NotificationEmail = apiProject.NotificationEmail,
                     LeanIXUrl = apiProject.LeanIXUrl,
                     BusinessVertical = ProjectNamingCodes.NormaliseBusinessVertical(apiProject.BusinessVertical),
                     ApplicationCode = ProjectNamingCodes.NormaliseApplicationCode(apiProject.ApplicationCode),
@@ -244,6 +245,7 @@ namespace Dorc.PersistentData.Sources
 
                 currentProj.Description = newProjectDetails.ProjectDescription;
                 currentProj.TerraformGitRepoUrl = newProjectDetails.TerraformGitRepoUrl;
+                currentProj.NotificationEmail = newProjectDetails.NotificationEmail;
                 currentProj.LeanIXUrl = newProjectDetails.LeanIXUrl;
                 currentProj.BusinessVertical = ProjectNamingCodes.NormaliseBusinessVertical(newProjectDetails.BusinessVertical);
                 currentProj.ApplicationCode = ProjectNamingCodes.NormaliseApplicationCode(newProjectDetails.ApplicationCode);
@@ -477,6 +479,7 @@ namespace Dorc.PersistentData.Sources
                 ArtefactsUrl = project.ArtefactsUrl,
                 ArtefactsBuildRegex = project.ArtefactsBuildRegex,
                 TerraformGitRepoUrl = project.TerraformGitRepoUrl,
+                NotificationEmail = project.NotificationEmail,
                 TerraformStateBackends = System.Text.Json.JsonSerializer.Deserialize<List<TerraformStateBackendApiModel>>(
                     project.TerraformStateBackendsJson ?? "[]"),
                 LeanIXUrl = project.LeanIXUrl,

@@ -36,6 +36,10 @@ namespace Dorc.PersistentData.EntityTypeConfigurations
             builder.Property(e => e.TerraformStateBackendsJson).HasColumnType("nvarchar(max)");
 
             builder
+                .Property(e => e.NotificationEmail)
+                .HasMaxLength(512);
+
+            builder
                 .Property(e => e.LeanIXUrl)
                 .HasMaxLength(512);
 

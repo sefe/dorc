@@ -48,6 +48,10 @@ export class AddEditProject extends LitElement {
       'proj-terraform-git-url',
       this._project.TerraformGitRepoUrl ?? ''
     );
+    this.setTextField(
+      'application-support-email',
+      this._project.NotificationEmail ?? ''
+    );
 
     this._checkName(this._project.ProjectName ?? '');
     this._validateUrlForProvider();
@@ -345,6 +349,16 @@ export class AddEditProject extends LitElement {
         @value-changed="${this._terraformGitRepoUrlChanged}"
         helper-text="Git repository URL for Terraform code (e.g., https://github.com/org/repo.git)"
       ></vaadin-text-field>
+      <vaadin-text-field
+        id="application-support-email"
+        style="width: 490px;"
+        label="Application Support Email"
+        maxlength="${this.maxFieldLength}"
+        title="Maximum length: ${this.maxFieldLength} symbols"
+        value="${this._project?.NotificationEmail ?? ''}"
+        @value-changed="${this._notificationEmailChanged}"
+        helper-text="Email address for application support notifications"
+      ></vaadin-text-field>
       <div style="color: var(--dorc-error-color)">${this.ErrorMessage}</div>
       <vaadin-horizontal-layout style="margin-right: 30px">
         <vaadin-button
@@ -429,6 +443,16 @@ export class AddEditProject extends LitElement {
       const model: ProjectApiModel = JSON.parse(JSON.stringify(this._project));
 
       model.TerraformGitRepoUrl = data.target.value;
+      this._project = model;
+      this._inputValueChanged();
+    }
+  }
+
+  _notificationEmailChanged(data: any) {
+    if (this._project !== undefined && data.target !== undefined) {
+      const model: ProjectApiModel = JSON.parse(JSON.stringify(this._project));
+
+      model.NotificationEmail = data.target.value;
       this._project = model;
       this._inputValueChanged();
     }
