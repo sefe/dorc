@@ -25,7 +25,7 @@ namespace Dorc.Api.Controllers
         private readonly IVariableResolver _variableResolver;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IVariableScopeOptionsResolver _variableScopeOptionsResolver;
-        private readonly IActiveDirectorySearcher _directorySearcher;
+        private readonly IEntraUserResolver _entraUserResolver;
         private readonly ILogger<PropertyValuesController> _logger;
 
         public PropertyValuesController(IScopedPropertyValueEditor scopedPropertyValueEditor,
@@ -33,7 +33,7 @@ namespace Dorc.Api.Controllers
             [FromKeyedServices("VariableResolver")] IVariableResolver variableResolver,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IVariableScopeOptionsResolver variableScopeOptionsResolver,
-            IActiveDirectorySearcher activeDirectorySearcher,
+            IEntraUserResolver entraUserResolver,
             ILogger<PropertyValuesController> logger)
         {
             _variableScopeOptionsResolver = variableScopeOptionsResolver;
@@ -41,7 +41,7 @@ namespace Dorc.Api.Controllers
             _variableResolver = variableResolver;
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
             _scopedPropertyValueEditor = scopedPropertyValueEditor;
-            _directorySearcher = activeDirectorySearcher;
+            _entraUserResolver = entraUserResolver;
             _logger = logger;
         }
 
@@ -105,7 +105,7 @@ namespace Dorc.Api.Controllers
                 {
                     try
                     {
-                        var ownerData = _directorySearcher.GetUserDataById(ownerId);
+                        var ownerData = _entraUserResolver.GetUserDataById(ownerId);
                         if (!string.IsNullOrEmpty(ownerData?.Email))
                         {
                             emails.Add(ownerData.Email);
