@@ -346,14 +346,21 @@ namespace Dorc.Monitor.Tests
             var builtinUsersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
             var authenticatedUsersSid = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
 
-            // Root directory must be protected and exclude every deployment identity and host Users.
+            // Root directory must be protected, exclude host Users/AuthenticatedUsers, and grant
+            // active deployment identities ONLY scoped non-inheriting Traverse (no ListDirectory
+            // or inheritance) so accounts lacking SeChangeNotifyPrivilege can reach their own leaf.
             var rootAcl = new DirectoryInfo(_root).GetAccessControl();
             Assert.IsTrue(rootAcl.AreAccessRulesProtected);
             var rootRules = rootAcl.GetAccessRules(true, true, typeof(SecurityIdentifier))
                 .Cast<FileSystemAccessRule>()
                 .ToList();
-            Assert.IsFalse(rootRules.Any(r => localServiceSid.Equals(r.IdentityReference)));
-            Assert.IsFalse(rootRules.Any(r => networkServiceSid.Equals(r.IdentityReference)));
+            foreach (var activeSid in new[] { localServiceSid, networkServiceSid })
+            {
+                var rule = rootRules.Single(r => activeSid.Equals(r.IdentityReference));
+                Assert.AreEqual(System.Security.AccessControl.AccessControlType.Allow, rule.AccessControlType);
+                Assert.AreEqual(InheritanceFlags.None, rule.InheritanceFlags);
+                Assert.AreEqual(FileSystemRights.Traverse, rule.FileSystemRights & ~FileSystemRights.Synchronize);
+            }
             Assert.IsFalse(rootRules.Any(r => builtinUsersSid.Equals(r.IdentityReference)));
             Assert.IsFalse(rootRules.Any(r => authenticatedUsersSid.Equals(r.IdentityReference)));
 

@@ -498,6 +498,7 @@ WITH ActiveRequestSnapshots AS (
             jp.MatchingKeyCount,
             jp.HasDuplicateJsonKeys,
             jp.HasNonStringScriptPath,
+            jp.HasInvalidGenericArguments,
             jp.HasWrongCaseKey,
             CASE
                 WHEN drd.ScriptJson IS NULL
@@ -509,7 +510,7 @@ WITH ActiveRequestSnapshots AS (
                 WHEN COALESCE(fs.IsPathJson, 0) = 1
                  AND COALESCE(ISJSON(fs.StoredPath), 0) = 1
                  AND LEFT(LTRIM(fs.StoredPath), 1) = N'{'
-                 AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0 AND jp.HasNonStringScriptPath = 0
+                 AND jp.HasDuplicateJsonKeys = 0 AND jp.MatchingKeyCount = 1 AND jp.HasWrongCaseKey = 0 AND jp.HasNonStringScriptPath = 0 AND jp.HasInvalidGenericArguments = 0
                 THEN jp.StringScriptPath
                 WHEN COALESCE(fs.IsPathJson, 0) = 1
                 THEN NULL
@@ -538,6 +539,7 @@ WITH ActiveRequestSnapshots AS (
                         CASE WHEN COUNT(*) > COUNT(DISTINCT j.[key] COLLATE Latin1_General_BIN2) THEN 1 ELSE 0 END AS HasDuplicateJsonKeys,
                         MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] = 1 THEN j.[value] END) AS StringScriptPath,
                         COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'ScriptPath' AND j.[type] NOT IN (0, 1) THEN 1 ELSE 0 END), 0) AS HasNonStringScriptPath,
+                        COALESCE(MAX(CASE WHEN j.[key] COLLATE Latin1_General_BIN2 = N'GenericArguments' AND j.[type] NOT IN (0, 4) THEN 1 ELSE 0 END), 0) AS HasInvalidGenericArguments,
                         COALESCE(MAX(CASE WHEN LOWER(j.[key]) = N'scriptpath' AND j.[key] COLLATE Latin1_General_BIN2 <> N'ScriptPath' THEN 1 ELSE 0 END), 0) AS HasWrongCaseKey
                 FROM    OPENJSON(
                             CASE WHEN COALESCE(fs.IsPathJson, 0) = 1
@@ -583,6 +585,7 @@ FlaggedSnapshots AS (
                         WHEN s.FrozenIsPathJson = 1 AND s.MatchingKeyCount > 1 THEN 'conflicting frozen JSON ScriptPath properties'
                         WHEN s.FrozenIsPathJson = 1 AND s.HasWrongCaseKey = 1 THEN 'mis-cased frozen JSON ScriptPath property'
                         WHEN s.FrozenIsPathJson = 1 AND s.HasNonStringScriptPath = 1 THEN 'non-string frozen JSON $.ScriptPath'
+                        WHEN s.FrozenIsPathJson = 1 AND s.HasInvalidGenericArguments = 1 THEN 'invalid frozen JSON $.GenericArguments'
                         WHEN s.FrozenEffectiveScriptPath IS NULL OR LTRIM(RTRIM(s.FrozenEffectiveScriptPath)) = '' THEN NULL
                         WHEN LTRIM(s.FrozenEffectiveScriptPath) LIKE N'\\%'
                           OR LTRIM(s.FrozenEffectiveScriptPath) LIKE N'//%' THEN 'frozen PowerShell snapshot: UNC path (verify under ScriptRoot or cancel & resubmit)'

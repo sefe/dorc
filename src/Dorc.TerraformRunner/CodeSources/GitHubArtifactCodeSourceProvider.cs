@@ -117,7 +117,8 @@ namespace Dorc.TerraformRunner.CodeSources
                 httpClient,
                 new Uri(artifactsUrl),
                 authorization,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                onRedirect: nextUri => ValidatePermittedArtefactHost(nextUri.AbsoluteUri, scriptGroup.AllowedArtefactHosts));
             response.EnsureSuccessStatusCode();
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -164,7 +165,8 @@ namespace Dorc.TerraformRunner.CodeSources
                 httpClient,
                 new Uri(downloadUrl),
                 authorization,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                onRedirect: nextUri => ValidatePermittedArtefactHost(nextUri.AbsoluteUri, scriptGroup.AllowedArtefactHosts));
             downloadResponse.EnsureSuccessStatusCode();
 
             string? ephemeralStagingDirectory = null;

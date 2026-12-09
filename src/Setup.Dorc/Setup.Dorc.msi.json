@@ -206,6 +206,22 @@
       "DeployProperty": "ONE_PASSWORD_VAULT_ID"
     },
     {
+      "MSIParameter": "ONE.PASSWORD.PROD.APIKEY",
+      "DeployProperty": "ONE_PASSWORD_PROD_APIKEY"
+    },
+    {
+      "MSIParameter": "ONE.PASSWORD.PROD.VAULT.ID",
+      "DeployProperty": "ONE_PASSWORD_PROD_VAULT_ID"
+    },
+    {
+      "MSIParameter": "ONE.PASSWORD.NONPROD.APIKEY",
+      "DeployProperty": "ONE_PASSWORD_NONPROD_APIKEY"
+    },
+    {
+      "MSIParameter": "ONE.PASSWORD.NONPROD.VAULT.ID",
+      "DeployProperty": "ONE_PASSWORD_NONPROD_VAULT_ID"
+    },
+    {
       "MSIParameter": "ONE.PASSWORD.ITEM.ID",
       "DeployProperty": "ONE_PASSWORD_ITEM_ID"
     },

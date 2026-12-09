@@ -88,6 +88,20 @@ namespace Dorc.Core.Configuration
             return _configuration.GetSection("AppSettings:OnePassword")["VaultId"];
         }
 
+        public string? GetOnePasswordApiKey(Security.DeploymentTier tier)
+        {
+            var tierSection = tier == Security.DeploymentTier.Production ? "Prod" : "NonProd";
+            var tierValue = _configuration.GetSection($"AppSettings:OnePassword:{tierSection}")["ApiKey"];
+            return !string.IsNullOrWhiteSpace(tierValue) ? tierValue : GetOnePasswordApiKey();
+        }
+
+        public string? GetOnePasswordVaultId(Security.DeploymentTier tier)
+        {
+            var tierSection = tier == Security.DeploymentTier.Production ? "Prod" : "NonProd";
+            var tierValue = _configuration.GetSection($"AppSettings:OnePassword:{tierSection}")["VaultId"];
+            return !string.IsNullOrWhiteSpace(tierValue) ? tierValue : GetOnePasswordVaultId();
+        }
+
         public string? GetOnePasswordItemId()
         {
             return _configuration.GetSection("AppSettings:OnePassword")["ItemId"];

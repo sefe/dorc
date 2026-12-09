@@ -156,14 +156,35 @@ namespace Dorc.Monitor.Tests
         public void RefusesAnOffShareScriptPathWhenEnforcing()
         {
             _settings.GetScriptPathEnforcementEnabled().Returns(true);
+            var logBuilder = new StringBuilder();
 
-            Assert.IsFalse(Dispatch(@"\\attacker\share\payload.ps1"));
+            var ok = NewDispatcher().Dispatch(
+                ScriptRoot,
+                new ScriptApiModel
+                {
+                    Path = @"\\attacker\share\payload.ps1",
+                    IsPathJSON = false,
+                    PowerShellVersionNumber = "7.4",
+                    Revision = "rev-1"
+                },
+                new Dictionary<string, VariableValue>(),
+                requestId: 42,
+                deploymentRequestId: 42,
+                isProduction: false,
+                environmentName: "SOME-ENV",
+                executionIdentityReference: null,
+                identityAdoption: new RequestExecutionIdentityAdoption(),
+                logBuilder,
+                CancellationToken.None);
+
+            Assert.IsFalse(ok);
 
             _evidenceCapture.DidNotReceiveWithAnyArgs().Prepare(default!, default!, default, default, default!);
             _pipeServer.DidNotReceive().Start(
                 Arg.Any<string>(), Arg.Any<ScriptGroup>(),
                 Arg.Any<ScriptGroupReaderIdentity>(), Arg.Any<CancellationToken>());
             Assert.IsTrue(_scriptLogger.Entries.Any(e => e.Level == LogLevel.Error));
+            StringAssert.Contains(logBuilder.ToString(), "Refusing to execute");
         }
 
         [TestMethod]
@@ -537,6 +558,7 @@ namespace Dorc.Monitor.Tests
             };
             var result = new DeploymentResultApiModel { Id = 900, ComponentId = 21, RequestId = 88 };
 
+            var resultLogBuilder = new StringBuilder();
             bool reachedExecutionOrReturnedTrue;
             try
             {
@@ -549,7 +571,7 @@ namespace Dorc.Monitor.Tests
                     environmentName: "DEV",
                     executionIdentityReference: null,
                     identityAdoption: new RequestExecutionIdentityAdoption(),
-                    new StringBuilder(),
+                    resultLogBuilder,
                     TerraformRunnerOperations.CreatePlan,
                     CancellationToken.None);
             }
@@ -560,6 +582,11 @@ namespace Dorc.Monitor.Tests
                 // proves confinement succeeded.
                 Assert.IsFalse(ex is DispatchAcceptedException && !expectAllowed);
                 reachedExecutionOrReturnedTrue = true;
+            }
+
+            if (!expectAllowed)
+            {
+                StringAssert.Contains(resultLogBuilder.ToString(), "Refusing Terraform SharedFolder path");
             }
 
             if (!expectAllowed)

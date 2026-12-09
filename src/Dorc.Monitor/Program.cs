@@ -289,6 +289,8 @@ builder.Services.AddTransient<IClaimsPrincipalReader, DirectToolClaimsPrincipalR
 
 if (OperatingSystem.IsWindows())
 {
+    DorcProgramData.ConfigureTrustedMonitorSids(
+        configurationRoot.GetSection("AppSettings")["TrustedMonitorSids"]);
     Dorc.Monitor.Security.RestrictedDirectory.EnsureProgramDataRoot(DorcProgramData.Root);
 }
 
