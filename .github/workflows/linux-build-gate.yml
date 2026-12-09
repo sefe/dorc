@@ -90,14 +90,23 @@ jobs:
 
           $status = 0
 
-          # 1. Evaluated PackageReference & RuntimeIdentifier(s) via MSBuild (catches multiline, conditional, and Directory.Build.props)
+          # 1. Evaluated PackageReference, RuntimeIdentifier(s), and NoWarn via MSBuild (catches multiline, conditional, and Directory.Build.props)
           foreach ($proj in $projects) {
-            $json = dotnet msbuild $proj -p:Configuration=Release -getProperty:RuntimeIdentifier -getProperty:RuntimeIdentifiers -getItem:PackageReference | Out-String
+            $json = dotnet msbuild $proj -p:Configuration=Release -getProperty:RuntimeIdentifier -getProperty:RuntimeIdentifiers -getProperty:NoWarn -getItem:PackageReference | Out-String
             if ($LASTEXITCODE -ne 0) {
               Write-Host "::error::dotnet msbuild property/item evaluation failed for $proj"
               exit 1
             }
             $data = $json | ConvertFrom-Json
+
+            $noWarnIds = @()
+            if ($data.Properties.NoWarn) {
+              $noWarnIds = ($data.Properties.NoWarn -split '[;,\s]+' | Where-Object { $_ })
+            }
+            if ($noWarnIds -contains 'CA1416') {
+              Write-Host "::error::CA1416 is suppressed in evaluated NoWarn on $proj (Release)."
+              $status = 1
+            }
 
             $rids = @()
             if ($data.Properties.RuntimeIdentifier) { $rids += $data.Properties.RuntimeIdentifier }
@@ -198,24 +207,25 @@ jobs:
           }
 
           $repoRoot = (Get-Location).Path
+          $scanRoots = @($roots) + (@('src/Includes', 'src/Dorc.OpenSearchData') | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
           $foundSuppressions = [System.Collections.Generic.List[string]]::new()
-          foreach ($root in $roots) {
+          foreach ($root in $scanRoots) {
             foreach ($file in Get-ChildItem -Path $root -Recurse -Filter '*.cs' -File) {
               if ($file.FullName -match '[/\\](obj|bin)[/\\]') { continue }
               $rel = [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName) -replace '\\', '/'
               $clean = Strip-CSharpComments (Get-Content -LiteralPath $file.FullName -Raw)
 
-              # Check #pragma warning disable directives (handles comma-separated lists like CS0618, CA1416)
+              # Check #pragma warning disable directives (handles comma-separated lists and bare disable-all)
               foreach ($m in [regex]::Matches($clean, '(?m)^\s*#\s*pragma\s+warning\s+disable\b([^\r\n]*)')) {
-                $ids = ($m.Groups[1].Value -split '[,\s]+' | Where-Object { $_ })
-                if ($ids -contains 'CA1416') {
+                $ids = @($m.Groups[1].Value -split '[,\s]+' | Where-Object { $_ })
+                if ($ids.Count -eq 0 -or $ids -contains 'CA1416') {
                   $foundSuppressions.Add("$rel|PragmaDisable|CA1416")
                 }
               }
 
-              # Check [SupportedOSPlatform("windows...")] attributes (including full namespace and Attribute suffix)
-              foreach ($m in [regex]::Matches($clean, '(?s)\b(?:System\.Runtime\.Versioning\.)?SupportedOSPlatform(?:Attribute)?\s*\(\s*"windows[^"]*"\s*\)(?:\s*\]\s*(?:\[[^\]]*\]\s*)*)?(?:\b(?:public|internal|private|protected|static|sealed|abstract|partial|async|readonly|virtual|override|new|unsafe|extern|ref)\s+)*(?:(?:class|struct|record(?:\s+class|\s+struct)?|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_<>,\.\?\s\[\]]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|=>|\{))')) {
-                $target = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+              # Check [SupportedOSPlatform("windows...")] attributes (including assembly-level and multi-attribute lists)
+              foreach ($m in [regex]::Matches($clean, '(?s)(?<asm>\bassembly\s*:\s*)?\b(?:System\.Runtime\.Versioning\.)?SupportedOSPlatform(?:Attribute)?\s*\(\s*"windows[^"]*"\s*\)(?:(?:\s*,\s*[^\]]+)?\s*\]\s*(?:\[[^\]]*\]\s*)*(?:\b(?:public|internal|private|protected|static|sealed|abstract|partial|async|readonly|virtual|override|new|unsafe|extern|ref)\s+)*(?:(?:class|struct|record(?:\s+class|\s+struct)?|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_<>,\.\?\s\[\]]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|=>|\{)))?')) {
+                $target = if ($m.Groups['asm'].Success) { 'assembly' } elseif ($m.Groups[1].Success) { $m.Groups[1].Value } elseif ($m.Groups[2].Success) { $m.Groups[2].Value } else { '<attribute>' }
                 $foundSuppressions.Add("$rel|SupportedOSPlatform|$target")
               }
 
@@ -241,10 +251,10 @@ jobs:
       - name: Restore
         run: |
           set -euo pipefail
-          dotnet restore src/Dorc.Core/Dorc.Core.csproj
-          dotnet restore src/Dorc.PersistentData/Dorc.PersistentData.csproj
-          dotnet restore src/Dorc.Api/Dorc.Api.csproj
-          dotnet restore src/Dorc.Core.Tests/Dorc.Core.Tests.csproj
+          dotnet restore src/Dorc.Core/Dorc.Core.csproj -p:Configuration=Release
+          dotnet restore src/Dorc.PersistentData/Dorc.PersistentData.csproj -p:Configuration=Release
+          dotnet restore src/Dorc.Api/Dorc.Api.csproj -p:Configuration=Release
+          dotnet restore src/Dorc.Core.Tests/Dorc.Core.Tests.csproj -p:Configuration=Release
 
       - name: Guard — restored Linux compile graph transitive Windows packages
         shell: pwsh
@@ -282,7 +292,11 @@ jobs:
             $resolved = @()
             foreach ($libKey in $assets.libraries.PSObject.Properties.Name) {
               $pkgId = ($libKey -split '/')[0]
-              if ($pkgId -match '^System\.DirectoryServices(\.|$)' -or $pkgId -eq 'System.Management') {
+              if ($pkgId -eq 'Dorc.Core.Windows') {
+                Write-Host "::error::Windows-only project 'Dorc.Core.Windows' was restored into Linux graph for $projDir."
+                $status = 1
+              }
+              elseif ($pkgId -match '^System\.DirectoryServices(\.|$)' -or $pkgId -eq 'System.Management') {
                 $resolved += $pkgId
               }
             }
