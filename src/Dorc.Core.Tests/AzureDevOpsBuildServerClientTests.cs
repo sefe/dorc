@@ -144,7 +144,7 @@ namespace Dorc.Core.Tests
                 new(id: 6259, name: DefinitionName, project: targetProjectRef)
             };
 
-            _webClient.GetBuildDefinitionsForProjects(ServerUrl, ProjectName, ".*").Returns(defs);
+            _webClient.GetBuildDefinitionsForProjectsAsync(ServerUrl, ProjectName, ".*", Arg.Any<CancellationToken>()).Returns(defs);
             _webClient.GetBuildsFromDefinitionsAsync(ServerUrl, Arg.Any<List<BuildDefinitionReference>>())
                 .Returns(new List<Build>
                 {
@@ -169,7 +169,7 @@ namespace Dorc.Core.Tests
             var projectRef = new TeamProjectReference(name: ProjectName);
             var buildDefRef = new BuildDefinitionReference(id: 6259, name: DefinitionName, project: projectRef);
 
-            _webClient.GetBuildDefinitionsForProjects(ServerUrl, projectPaths, ".*")
+            _webClient.GetBuildDefinitionsForProjectsAsync(ServerUrl, projectPaths, ".*", Arg.Any<CancellationToken>())
                 .Returns(new List<BuildDefinitionReference> { buildDefRef });
 
             _webClient.GetBuildsFromDefinitionsAsync(
