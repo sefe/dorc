@@ -45,7 +45,7 @@ namespace Dorc.Api.Services
             For<IAccountExistenceChecker>().Use<AccountExistenceChecker>().Scoped();
         }
 
-        internal static IEntraUserResolver CreateEntraUserResolver(IServiceContext ctx)
+        public static IEntraUserResolver CreateEntraUserResolver(IServiceContext ctx)
         {
             var config = ctx.GetInstance<IConfigurationSettings>();
             var loggerFactory = ctx.GetInstance<ILoggerFactory>();
