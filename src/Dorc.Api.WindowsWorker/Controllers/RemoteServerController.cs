@@ -87,6 +87,14 @@ namespace Dorc.Api.WindowsWorker.Controllers
                 return BadRequest(new { error = "serverName is required" });
             }
 
+            if (serverName.Length > 255 ||
+                serverName.Any(character =>
+                    !char.IsLetterOrDigit(character) &&
+                    character is not '.' and not '-' and not '_'))
+            {
+                return BadRequest(new { error = "serverName is invalid" });
+            }
+
             try
             {
                 var wmi = new WmiUtil(serverName);
