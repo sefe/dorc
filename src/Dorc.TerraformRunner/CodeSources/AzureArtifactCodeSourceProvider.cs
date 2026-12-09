@@ -51,6 +51,7 @@ namespace Dorc.TerraformRunner.CodeSources
             }
             else
             {
+                ValidateArtifactDownloadUrl(azureBaseUrl, scriptGroup.AllowedArtefactHosts);
                 downloaded = await DownloadFromAzure(scriptGroup, workingDir, cancellationToken);
             }
 
@@ -204,7 +205,7 @@ namespace Dorc.TerraformRunner.CodeSources
                 uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
             {
                 ValidateArtifactDownloadUrl(downloadUrl, allowedArtefactHosts);
-                return await DownloadFromHttpAsync(downloadUrl, workingDir, bearerToken, cancellationToken);
+                return await DownloadFromHttpAsync(downloadUrl, workingDir, bearerToken, allowedArtefactHosts, cancellationToken);
             }
 
             throw new NotSupportedException($"The '{uri.Scheme}' scheme is not supported. Only 'file', 'http', and 'https' schemes are allowed.");
@@ -258,6 +259,7 @@ namespace Dorc.TerraformRunner.CodeSources
             string downloadUrl,
             string workingDir,
             string bearerToken,
+            IList<string>? allowedArtefactHosts,
             CancellationToken cancellationToken)
         {
             var handler = _httpMessageHandler ?? new HttpClientHandler { AllowAutoRedirect = false };
@@ -272,7 +274,8 @@ namespace Dorc.TerraformRunner.CodeSources
                 httpClient,
                 new Uri(downloadUrl),
                 authorization,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                onRedirect: nextUri => ValidateRedirectDestination(nextUri, allowedArtefactHosts));
             response.EnsureSuccessStatusCode();
 
             // Determine if it's a ZIP file based on content type or URL
@@ -343,6 +346,30 @@ namespace Dorc.TerraformRunner.CodeSources
             {
                 throw new InvalidOperationException(
                     $"Refusing to download Azure DevOps artifact from '{downloadUrl}': host '{uri.Host}' is not permitted by the configured artefact host allow-list.");
+            }
+        }
+
+        private static void ValidateRedirectDestination(Uri nextUri, IList<string>? allowedArtefactHosts)
+        {
+            if (!string.Equals(nextUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to follow non-HTTPS artifact redirect to '{nextUri}'.");
+            }
+
+            if (allowedArtefactHosts == null || allowedArtefactHosts.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to follow artifact redirect to '{nextUri}': no artefact host allow-list is configured.");
+            }
+
+            var targetUrl = nextUri.AbsoluteUri;
+            var permitted = IsHostInAllowList(targetUrl, allowedArtefactHosts)
+                || (SourceHost.Is(targetUrl, "artifacts.visualstudio.com") && AllowsAzureDevOpsCloud(allowedArtefactHosts));
+            if (!permitted)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to follow artifact redirect to '{nextUri}': host '{nextUri.Host}' is not permitted by the configured artefact host allow-list.");
             }
         }
 

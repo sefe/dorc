@@ -431,6 +431,12 @@ namespace Dorc.Core
 
                 if (!string.IsNullOrWhiteSpace(dirPath))
                 {
+                    var bundleFilePath = Path.Join(dirPath, "bundle.json");
+                    if (Security.PathConfinement.HasExistingReparsePoint(bundleFilePath))
+                    {
+                        return null;
+                    }
+
                     var dirInfo = new DirectoryInfo(dirPath);
                     if (dirInfo.Exists)
                     {
