@@ -7,6 +7,7 @@ using Dorc.TerraformRunner.Pipes;
 using Dorc.TerraformRunner.State;
 using Microsoft.Extensions.Logging;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -38,6 +39,7 @@ namespace Dorc.TerraformRunner
         // this is the runner-side backstop for that gap. Populated per
         // operation from the ScriptGroup; empty when nothing is flagged.
         private IReadOnlyList<string> _sensitiveValues = Array.Empty<string>();
+        private bool _hasSensitiveInputs;
 
         // ARM_* variables injected into every terraform child process for this
         // operation. Populated from the environment's well-known credential
@@ -70,7 +72,7 @@ namespace Dorc.TerraformRunner
         // Monitor dispatcher from the request's IsSensitive flags); values
         // come from CommonProperties. Only non-empty values are kept - an
         // empty value would otherwise redact the entire output.
-        private async Task CollectSensitiveValuesAsync(ScriptGroup scriptGroup, CancellationToken cancellationToken)
+        protected async Task CollectSensitiveValuesAsync(ScriptGroup scriptGroup, CancellationToken cancellationToken)
         {
             _parameters = new Dictionary<string, TerraformTemplateParameter>();
             _manifest = null;
@@ -82,30 +84,130 @@ namespace Dorc.TerraformRunner
                 _parameters = manifest.Parameters.ToDictionary(p => p.Name, StringComparer.Ordinal);
                 _manifest = manifest;
             }
-            var names = (scriptGroup.SensitivePropertyNames ?? new List<string>())
+            var sensitiveNamesFromProps = scriptGroup.SensitivePropertyNames ?? new List<string>();
+            var allSensitiveNames = sensitiveNamesFromProps
                 .Concat(_parameters.Values.Where(p => p.Sensitive).Select(p => p.Name))
-                .Distinct(StringComparer.Ordinal);
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
             var props = scriptGroup.CommonProperties;
 
             // Sensitivity is metadata, not a guess based on the value. Even
             // whitespace can be a credential; only the empty value is skipped.
-            _sensitiveValues = names
-                .Select(name => props is not null && props.TryGetValue(name, out var vv) ? vv?.Value?.ToString()
-                    : _parameters.TryGetValue(name, out var parameter) ? parameter.Default : null)
-                .Where(v => !string.IsNullOrEmpty(v))
-                .Select(v => v!)
-                .ToList();
+            // Always retain all flagged property values for redaction (even for
+            // catalog runs where a non-sensitive parameter may reference a secure
+            // property such as $StoredPassword$).
+            var collected = new List<string>();
+            var flaggedPropValues = new List<string>();
+            var flaggedPropNameSet = new HashSet<string>(sensitiveNamesFromProps, StringComparer.Ordinal);
+            foreach (var name in allSensitiveNames)
+            {
+                _parameters.TryGetValue(name, out var parameter);
+                object? rawObj = props is not null && props.TryGetValue(name, out var vv)
+                    ? vv?.Value
+                    : parameter?.Default;
+                foreach (var rawValue in ExtractNonEmptyValues(rawObj))
+                {
+                    collected.Add(rawValue);
+                    if (flaggedPropNameSet.Contains(name))
+                    {
+                        flaggedPropValues.Add(rawValue);
+                    }
+                    if (parameter?.Type == TerraformParameterType.Number &&
+                        ParameterValidator.TryParseNumberExact(rawValue, out var number))
+                    {
+                        var canonical = number.ToString(CultureInfo.InvariantCulture);
+                        if (!string.IsNullOrEmpty(canonical) && canonical != rawValue)
+                        {
+                            collected.Add(canonical);
+                        }
+
+                        var trimmed = canonical.Contains('.')
+                            ? canonical.TrimEnd('0').TrimEnd('.')
+                            : canonical;
+                        if (trimmed == "-0")
+                        {
+                            trimmed = "0";
+                        }
+                        if (!string.IsNullOrEmpty(trimmed) && trimmed != rawValue && trimmed != canonical)
+                        {
+                            collected.Add(trimmed);
+                        }
+                    }
+                }
+            }
+            _sensitiveValues = collected;
+
+            if (_manifest is null)
+            {
+                _hasSensitiveInputs = sensitiveNamesFromProps.Count > 0;
+            }
+            else
+            {
+                var hasDirectSensitiveParam = _parameters.Values.Any(p => p.Sensitive)
+                    || sensitiveNamesFromProps.Any(_parameters.ContainsKey);
+                var hasResolvedSensitiveReference = !hasDirectSensitiveParam && flaggedPropValues.Count > 0 &&
+                    _parameters.Values.Any(p =>
+                    {
+                        object? rawParam = props is not null && props.TryGetValue(p.Name, out var vv)
+                            ? vv?.Value
+                            : p.Default;
+                        return ExtractNonEmptyValues(rawParam).Any(val =>
+                            flaggedPropValues.Any(s => val.Contains(s, StringComparison.Ordinal)));
+                    });
+                _hasSensitiveInputs = hasDirectSensitiveParam || hasResolvedSensitiveReference;
+            }
         }
 
-        private string RedactSensitiveValues(string text)
+        private static IEnumerable<string> ExtractNonEmptyValues(object? value)
+        {
+            if (value is null)
+            {
+                yield break;
+            }
+
+            if (value is string s)
+            {
+                if (!string.IsNullOrEmpty(s))
+                {
+                    yield return s;
+                }
+
+                yield break;
+            }
+
+            if (value is IEnumerable<string> items)
+            {
+                foreach (var item in items.Where(item => !string.IsNullOrEmpty(item)))
+                {
+                    yield return item;
+                }
+
+                yield break;
+            }
+
+            var text = value.ToString();
+            if (!string.IsNullOrEmpty(text))
+            {
+                yield return text;
+            }
+        }
+
+        internal bool ShouldStreamOutput(TerraformCommand command) =>
+            command != TerraformCommand.Show &&
+            !((command == TerraformCommand.PlanDetailedExitCode || command == TerraformCommand.Apply) && _hasSensitiveInputs) &&
+            !_sensitiveValues.Any(v => v.Contains('\n') || v.Contains('\r'));
+
+        internal string RedactSensitiveValues(string text)
         {
             if (string.IsNullOrEmpty(text) || _sensitiveValues.Count == 0) return text;
             var representations = _sensitiveValues.SelectMany(value =>
             {
+                var lfNormalized = value.Replace("\r\n", "\n");
+                var crlfNormalized = lfNormalized.Replace("\n", "\r\n");
                 var jsonEscaped = JsonSerializer.Serialize(value)[1..^1];
                 var jsonNetEscaped = Newtonsoft.Json.JsonConvert.SerializeObject(value)[1..^1];
                 var hclEscaped = QuoteHclString(value)[1..^1];
-                return new[] { value, jsonEscaped, jsonNetEscaped, hclEscaped };
+                return new[] { value, lfNormalized, crlfNormalized, jsonEscaped, jsonNetEscaped, hclEscaped };
             }).Where(value => value.Length > 0).Distinct().OrderByDescending(value => value.Length);
             foreach (var representation in representations)
                 text = text.Replace(representation, "[REDACTED]");
@@ -241,7 +343,7 @@ namespace Dorc.TerraformRunner
             return workingDir;
         }
 
-        private (string? SubscriptionId, bool FromEnvironment, string? Source) ConfigureOperation(
+        protected (string? SubscriptionId, bool FromEnvironment, string? Source) ConfigureOperation(
             ScriptGroup scriptGroup)
         {
             _usesPlatformBackend = TerraformStateConfiguration.Resolve(scriptGroup) is not null;
@@ -520,6 +622,42 @@ namespace Dorc.TerraformRunner
             return escaped.ToString().Replace("${", "$${").Replace("%{", "%%{") + "\"";
         }
 
+        protected virtual ProcessStartInfo CreateTerraformProcessStartInfo(
+            string workingDir,
+            IReadOnlyList<string> commandArgs)
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "terraform",
+                WorkingDirectory = workingDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            // ArgumentList passes each argument as a discrete value; the runtime
+            // applies platform-correct quoting. This eliminates the prior
+            // "Arguments = string concatenation" injection surface where paths
+            // with spaces or shell metacharacters could split into extra tokens.
+            foreach (var arg in commandArgs) startInfo.ArgumentList.Add(arg);
+            // Per-environment identity: credentials resolved from environment
+            // properties are injected into the terraform CHILD process only,
+            // never the host environment, so concurrent deployments for other
+            // environments cannot observe them.
+            foreach (var variable in _armEnvironment)
+            {
+                startInfo.Environment[variable.Key] = variable.Value;
+            }
+            if (_usesPlatformBackend)
+            {
+                // Host-level key/SAS credentials must not override the platform's
+                // explicitly selected data-plane Azure AD authentication.
+                startInfo.Environment.Remove("ARM_ACCESS_KEY");
+                startInfo.Environment.Remove("ARM_SAS_TOKEN");
+            }
+            return startInfo;
+        }
+
         protected virtual async Task<string> RunTerraformCommandAsync(
             string workingDir,
             TerraformCommand command,
@@ -527,40 +665,20 @@ namespace Dorc.TerraformRunner
             CancellationToken cancellationToken)
         {
             using var process = new System.Diagnostics.Process();
-            process.StartInfo.FileName = "terraform";
-            // ArgumentList passes each argument as a discrete value; the runtime
-            // applies platform-correct quoting. This eliminates the prior
-            // "Arguments = string concatenation" injection surface where paths
-            // with spaces or shell metacharacters could split into extra tokens.
-            foreach (var arg in commandArgs) process.StartInfo.ArgumentList.Add(arg);
-            // Per-environment identity: credentials resolved from environment
-            // properties are injected into the terraform CHILD process only,
-            // never the host environment, so concurrent deployments for other
-            // environments cannot observe them.
-            foreach (var variable in _armEnvironment)
-            {
-                process.StartInfo.Environment[variable.Key] = variable.Value;
-            }
-            if (_usesPlatformBackend)
-            {
-                // Host-level key/SAS credentials must not override the platform's
-                // explicitly selected data-plane Azure AD authentication.
-                process.StartInfo.Environment.Remove("ARM_ACCESS_KEY");
-                process.StartInfo.Environment.Remove("ARM_SAS_TOKEN");
-            }
-            process.StartInfo.WorkingDirectory = workingDir;
-            process.StartInfo.UseShellExecute = false;
-            process.StartInfo.RedirectStandardOutput = true;
-            process.StartInfo.RedirectStandardError = true;
-            process.StartInfo.CreateNoWindow = true;
+            process.StartInfo = CreateTerraformProcessStartInfo(workingDir, commandArgs);
 
             var outputBuilder = new StringBuilder();
             var errorBuilder = new StringBuilder();
+            var streamOutput = ShouldStreamOutput(command);
 
             process.OutputDataReceived += (_, e) =>
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
+                    if (streamOutput)
+                    {
+                        logger.Information($"terraform:{RedactSensitiveValues(e.Data)}");
+                    }
                     outputBuilder.AppendLine(e.Data);
                 }
             };
@@ -569,6 +687,10 @@ namespace Dorc.TerraformRunner
             {
                 if (!string.IsNullOrEmpty(e.Data))
                 {
+                    if (streamOutput)
+                    {
+                        logger.Warning($"terraform-error:{RedactSensitiveValues(e.Data)}");
+                    }
                     errorBuilder.AppendLine(e.Data);
                 }
             };
@@ -584,6 +706,9 @@ namespace Dorc.TerraformRunner
                 try
                 {
                     await process.WaitForExitAsync(cancellationToken);
+                    // WaitForExitAsync can return before async OutputDataReceived/ErrorDataReceived
+                    // EOF callbacks finish; parameterless WaitForExit drains both streams.
+                    process.WaitForExit();
                 }
                 catch (OperationCanceledException)
                 {
@@ -718,6 +843,7 @@ namespace Dorc.TerraformRunner
                 ConfigureOperation(scriptGroup);
                 TerraformSourceArchive.RestorePlanSource(planFile, terraformWorkingDir, cancellationToken);
                 _usesPlatformBackend |= File.Exists(Path.Join(terraformWorkingDir, TerraformBackendRenderer.BackendFileName));
+                _hasSensitiveInputs |= ReadPlanHasSensitiveInputs(terraformWorkingDir);
 
                 if (!string.IsNullOrWhiteSpace(sourceArchiveFilePath))
                 {
@@ -866,6 +992,7 @@ namespace Dorc.TerraformRunner
                 StateContainerName = scriptGroup.TerraformStateContainerName,
                 StateKey = scriptGroup.TerraformStateKey,
                 StateSubscriptionId = scriptGroup.TerraformStateSubscriptionId,
+                HasSensitiveInputs = _hasSensitiveInputs,
                 WorkloadTarget = TerraformWorkloadTarget.Describe(_manifest, scriptGroup.CommonProperties,
                     _workloadSubscriptionId, name =>
                         (scriptGroup.SensitivePropertyNames?.Contains(name, StringComparer.OrdinalIgnoreCase) ?? false) ||
@@ -884,6 +1011,22 @@ namespace Dorc.TerraformRunner
                 $"Archived the planned terraform source ({entryCount} entries) " +
                 $"for module '{scriptGroup.TerraformTemplateName ?? "(ad-hoc)"}@{scriptGroup.TerraformTemplateVersion ?? "-"}' " +
                 $"at commit {scriptGroup.TerraformResolvedGitSha ?? "(unknown)"}.");
+        }
+
+        internal static bool ReadPlanHasSensitiveInputs(string terraformWorkingDir)
+        {
+            var provenancePath = Path.Join(terraformWorkingDir, TerraformSourceArchive.ProvenanceEntryName);
+            try
+            {
+                using var provenance = JsonDocument.Parse(File.ReadAllText(provenancePath));
+                return !(provenance.RootElement.ValueKind == JsonValueKind.Object
+                    && provenance.RootElement.TryGetProperty("HasSensitiveInputs", out var prop)
+                    && prop.ValueKind == JsonValueKind.False);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                return true;
+            }
         }
 
         private void DeleteTempTerraformFolder(string folderPath)
