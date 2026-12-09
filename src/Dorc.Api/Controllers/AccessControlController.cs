@@ -180,6 +180,11 @@ namespace Dorc.Api.Controllers
                                 "Changing the principal (Sid/Pid) of an existing access control entry is not allowed.");
                         }
                     }
+                    else if (string.IsNullOrWhiteSpace(privilege.Sid) && string.IsNullOrWhiteSpace(privilege.Pid))
+                    {
+                        return StatusCode(StatusCodes.Status400BadRequest,
+                            "New access control entries must specify either Sid or Pid.");
+                    }
                 }
 
                 var newIds = accessControl.Privileges.Where(p => p.Id > 0).Select(p => p.Id).ToHashSet();

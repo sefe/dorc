@@ -123,8 +123,62 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
+        public void Post_WithoutAdminOrPowerUserRole_Returns403()
+        {
+            var newServer = new ServerApiModel { Name = "attacker.example" };
+
+            var actionResult = _controller.Post(newServer);
+
+            var result = Assert.IsInstanceOfType<ObjectResult>(actionResult);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, result.StatusCode);
+            _serversPersistentSource.DidNotReceive().AddServer(Arg.Any<ServerApiModel>(), Arg.Any<ClaimsPrincipal>());
+        }
+
+        [TestMethod]
+        public async Task OperatingSystemProbe_EndToEndClientJson_MatchesPrimaryAndWorkerContract()
+        {
+            const string workerPayload = """{"productName":"Windows Server 2022 Datacenter","currentVersion":"10.0"}""";
+            using var httpClient = new HttpClient(new StubHttpHandler(System.Net.HttpStatusCode.OK, workerPayload))
+            {
+                BaseAddress = new Uri("http://127.0.0.1:5005/")
+            };
+            var workerClient = new Dorc.Api.Services.HttpWindowsWorkerClient(httpClient);
+            var controller = new RefDataServersController(
+                _securityPrivilegesChecker,
+                _serversPersistentSource,
+                _serversAuditPersistentSource,
+                _environmentsPersistentSource,
+                _daemonsPersistentSource,
+                _claimsPrincipalReader,
+                workerClient)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext { User = _user }
+                }
+            };
+            _serversPersistentSource.GetServer("SERVER01", _user)
+                .Returns(new ServerApiModel { ServerId = 12, Name = "SERVER01" });
+
+            var actionResult = await controller.GetServerOperatingFromTarget("SERVER01", CancellationToken.None);
+
+            var ok = Assert.IsInstanceOfType<OkObjectResult>(actionResult);
+            var primaryJson = JsonSerializer.Serialize(ok.Value, new JsonSerializerOptions { PropertyNamingPolicy = null });
+            using var doc = JsonDocument.Parse(primaryJson);
+            Assert.AreEqual("Windows Server 2022 Datacenter", doc.RootElement.GetProperty("ProductName").GetString());
+            Assert.AreEqual("10.0", doc.RootElement.GetProperty("CurrentVersion").GetString());
+        }
+
+        [TestMethod]
         public void Post_WithTagsArray_PersistsTagsAndWritesAuditWithTagsArray()
         {
+            var adminUser = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.Name, "TestUser"),
+                new Claim(ClaimTypes.Role, "Admin")
+            }, "TestAuth"));
+            _controller.HttpContext.User = adminUser;
+
             var newServer = new ServerApiModel
             {
                 Name = "NPVM01",
@@ -141,8 +195,8 @@ namespace Dorc.Api.Tests.Controllers
                 UserEditable = true
             };
 
-            _serversPersistentSource.GetServer("NPVM01", _user).Returns((ServerApiModel)null!);
-            _serversPersistentSource.AddServer(newServer, _user).Returns(createdServer);
+            _serversPersistentSource.GetServer("NPVM01", adminUser).Returns((ServerApiModel)null!);
+            _serversPersistentSource.AddServer(newServer, adminUser).Returns(createdServer);
 
             var actionResult = _controller.Post(newServer);
             Assert.IsInstanceOfType<OkObjectResult>(actionResult);
@@ -294,6 +348,24 @@ namespace Dorc.Api.Tests.Controllers
             StringAssert.Contains(serialized, "\"Tags\":[\"PATCH\",\"PATCH_SCOPE_PR\",\"PATCH_MODE_MANUAL\"]");
             Assert.IsFalse(serialized.Contains("ApplicationTags", StringComparison.OrdinalIgnoreCase),
                 "Serialized ServerApiModel must never contain ApplicationTags.");
+        }
+
+        private sealed class StubHttpHandler : HttpMessageHandler
+        {
+            private readonly System.Net.HttpStatusCode _statusCode;
+            private readonly string _body;
+
+            public StubHttpHandler(System.Net.HttpStatusCode statusCode, string body)
+            {
+                _statusCode = statusCode;
+                _body = body;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+                Task.FromResult(new HttpResponseMessage(_statusCode)
+                {
+                    Content = new StringContent(_body, System.Text.Encoding.UTF8, "application/json")
+                });
         }
     }
 }
