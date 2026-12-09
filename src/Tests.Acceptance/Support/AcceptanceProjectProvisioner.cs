@@ -671,14 +671,17 @@ Write-Output ""LIFECYCLE_SCRIPT_EXECUTION_VERIFIED_$cid""
                 }
             }
 
-            var usersResp = caller.ExecuteRaw("DirectorySearch/users", Method.Get, new Dictionary<string, string>
+            var usersResp = caller.ExecuteRaw("AccessControl/SearchUsers", Method.Get, new Dictionary<string, string>
             {
-                ["userSearchCriteria"] = "svc"
+                ["search"] = "svc"
             });
             if (usersResp.StatusCode == HttpStatusCode.OK)
             {
                 var users = DorcApiClient.Deserialize<List<DirectoryPrincipalApiModel>>(usersResp.Content);
-                var first = users?.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u.PrincipalId));
+                var first = users?.FirstOrDefault(u =>
+                    !u.IsGroup &&
+                    !string.IsNullOrWhiteSpace(u.PrincipalId) &&
+                    !string.IsNullOrWhiteSpace(u.Username));
                 if (first != null)
                 {
                     return (first.DisplayName ?? first.Username ?? "DirectoryIdentity", first.PrincipalId);

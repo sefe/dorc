@@ -98,26 +98,40 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void HttpClientTimeout_FallsBackToSecondary()
+        public void Search_UnauthorizedAccessException_PropagatesWithoutFallback()
         {
-            var primary = new StubDirectory { Throws = new TaskCanceledException("timeout", new TimeoutException()) };
+            var primary = new StubDirectory { Throws = new UnauthorizedAccessException("denied") };
             var fallback = new StubDirectory { SearchResult = new List<DirectoryPrincipalApiModel> { new() { Username = "bob" } } };
 
-            var users = Build(primary, fallback).Search("bob");
-
-            Assert.AreEqual(1, users.Count);
-            Assert.AreEqual(1, fallback.Calls);
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => Build(primary, fallback).Search("bob"));
+            Assert.AreEqual(0, fallback.Calls);
         }
 
         [TestMethod]
-        public void CallerCancellation_PropagatesWithoutFallback()
+        [DataRow(401)]
+        [DataRow(403)]
+        public void Search_GraphPermissionError_PropagatesWithoutFallback(int statusCode)
         {
-            using var cts = new CancellationTokenSource();
-            cts.Cancel();
-            var primary = new StubDirectory { Throws = new OperationCanceledException(cts.Token) };
+            var primary = new StubDirectory { Throws = new Microsoft.Kiota.Abstractions.ApiException("denied") { ResponseStatusCode = statusCode } };
             var fallback = new StubDirectory { SearchResult = new List<DirectoryPrincipalApiModel> { new() { Username = "bob" } } };
 
-            Assert.ThrowsExactly<OperationCanceledException>(() => Build(primary, fallback).Search("bob"));
+            Assert.ThrowsExactly<Microsoft.Kiota.Abstractions.ApiException>(() => Build(primary, fallback).Search("bob"));
+            Assert.AreEqual(0, fallback.Calls);
+        }
+
+        [TestMethod]
+        [DataRow(401)]
+        [DataRow(403)]
+        public void FindGroupIfMember_WrappedGraphPermissionError_PropagatesWithoutFallback(int statusCode)
+        {
+            var wrapped = new System.Configuration.Provider.ProviderException(
+                "Graph failure",
+                new Microsoft.Kiota.Abstractions.ApiException("denied") { ResponseStatusCode = statusCode });
+            var primary = new StubDirectory { Throws = wrapped };
+            var fallback = new StubDirectory { GroupId = "S-1-5-21-1-2-3-513" };
+
+            Assert.ThrowsExactly<System.Configuration.Provider.ProviderException>(
+                () => Build(primary, fallback).FindGroupIfMember("u", "g", "d"));
             Assert.AreEqual(0, fallback.Calls);
         }
 
