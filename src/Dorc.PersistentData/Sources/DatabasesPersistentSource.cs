@@ -570,7 +570,7 @@ namespace Dorc.PersistentData.Sources
             using (var context = _contextFactory.GetContext())
             {
                 return context.Databases
-                    .Where(d => d.Id > afterId && d.Environments.Any())
+                    .Where(d => d.Id > afterId)
                     .OrderBy(d => d.Id)
                     .Take(take)
                     .ToList();
