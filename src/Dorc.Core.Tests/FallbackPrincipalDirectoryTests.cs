@@ -176,5 +176,24 @@ namespace Dorc.Core.Tests
             Assert.ThrowsExactly<InvalidOperationException>(() => Build(primary, fallback).GetIdentifiersForUser("alice"));
             Assert.AreEqual(0, fallback.Calls);
         }
+
+        [TestMethod]
+        public void PrimaryThrowsAuthenticationFailedException_RawOrWrapped_NoFallback()
+        {
+            var authEx = new Azure.Identity.AuthenticationFailedException("invalid client secret");
+            var wrapped = new System.Configuration.Provider.ProviderException("Graph auth failed", authEx);
+
+            var primaryRaw = new StubDirectory { Throws = authEx };
+            var fallbackRaw = new StubDirectory { SearchResult = new List<DirectoryPrincipalApiModel> { new() { Username = "bob" } } };
+            Assert.ThrowsExactly<Azure.Identity.AuthenticationFailedException>(
+                () => Build(primaryRaw, fallbackRaw).Search("bob"));
+            Assert.AreEqual(0, fallbackRaw.Calls);
+
+            var primaryWrapped = new StubDirectory { Throws = wrapped };
+            var fallbackWrapped = new StubDirectory { GroupId = "S-1-5-21-1-2-3-513" };
+            Assert.ThrowsExactly<System.Configuration.Provider.ProviderException>(
+                () => Build(primaryWrapped, fallbackWrapped).FindGroupIfMember("alice", "admins", "DOMAIN"));
+            Assert.AreEqual(0, fallbackWrapped.Calls);
+        }
     }
 }
