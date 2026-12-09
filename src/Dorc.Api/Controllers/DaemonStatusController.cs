@@ -40,11 +40,18 @@ namespace Dorc.Api.Controllers
             if (id == 0)
                 return StatusCode(StatusCodes.Status400BadRequest, "Environment ID is not valid!");
 
-            var result = _daemonStatusProbe.GetDaemonStatuses(id)
-                .Select(DaemonStatusMapping.ToApi)
-                .ToList();
+            try
+            {
+                var result = _daemonStatusProbe.GetDaemonStatuses(id)
+                    .Select(DaemonStatusMapping.ToApi)
+                    .ToList();
 
-            return StatusCode(StatusCodes.Status200OK, result);
+                return StatusCode(StatusCodes.Status200OK, result);
+            }
+            catch (PlatformNotSupportedException ex)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, ex.Message);
+            }
         }
 
         /// <summary>
@@ -60,11 +67,18 @@ namespace Dorc.Api.Controllers
             if (string.IsNullOrEmpty(envName))
                 return StatusCode(StatusCodes.Status400BadRequest, "Environment name is not valid!");
 
-            var result = _daemonStatusProbe.GetDaemonStatuses(envName, User)
-                .Select(DaemonStatusMapping.ToApi)
-                .ToList();
+            try
+            {
+                var result = _daemonStatusProbe.GetDaemonStatuses(envName, User)
+                    .Select(DaemonStatusMapping.ToApi)
+                    .ToList();
 
-            return StatusCode(StatusCodes.Status200OK, result);
+                return StatusCode(StatusCodes.Status200OK, result);
+            }
+            catch (PlatformNotSupportedException ex)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, ex.Message);
+            }
         }
 
         /// <summary>
@@ -133,6 +147,10 @@ namespace Dorc.Api.Controllers
                 // Call the probe to discover and map daemons
                 var result = _daemonStatusProbe.DiscoverAndMapDaemons(envName, User);
                 return Ok(result);
+            }
+            catch (PlatformNotSupportedException ex)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, ex.Message);
             }
             catch (Exception ex)
             {
