@@ -31,7 +31,13 @@ namespace Dorc.Api.Security
         {
             if (_config.GetIsUseAdSidsForAccessControl() && !IsM2MAuthentication(user))
             {
-                var data = _adUserGroupsReader.GetUserData(GetUserName(user));
+                var login = GetUserLogin(user);
+                if (string.IsNullOrWhiteSpace(login))
+                {
+                    return _oauthReader.GetUserId(user);
+                }
+
+                var data = _adUserGroupsReader.GetUserData(login);
                 return data.Sid;
             }
             return _oauthReader.GetUserId(user);
@@ -49,7 +55,13 @@ namespace Dorc.Api.Security
         {
             if (_config.GetIsUseAdSidsForAccessControl() && !IsM2MAuthentication(user))
             {
-                return _adUserGroupsReader.GetSidsForUser(GetUserLogin(user));
+                var login = GetUserLogin(user);
+                if (string.IsNullOrWhiteSpace(login))
+                {
+                    return _oauthReader.GetSidsForUser(user);
+                }
+
+                return _adUserGroupsReader.GetSidsForUser(login);
             }
             return _oauthReader.GetSidsForUser(user);
         }
