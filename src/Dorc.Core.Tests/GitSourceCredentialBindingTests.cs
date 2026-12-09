@@ -24,8 +24,13 @@ namespace Dorc.Core.Tests
         private static GitCodeSourceProvider NewProvider() =>
             new(Substitute.For<IRunnerLogger>());
 
-        private static ScriptGroup WithPat(string pat = "the-pat") =>
-            new() { TerraformGitRepoUrl = ConfiguredRepository, TerraformGitPat = pat };
+        private static ScriptGroup WithPat(string pat = "the-pat", IList<string>? allowedHosts = null) =>
+            new()
+            {
+                TerraformGitRepoUrl = ConfiguredRepository,
+                TerraformGitPat = pat,
+                AllowedTerraformSourceHosts = allowedHosts ?? new List<string> { "github.corp.example.com" }
+            };
 
         [TestMethod]
         public void SuppliesTheCredentialForTheConfiguredRepository()
@@ -99,6 +104,35 @@ namespace Dorc.Core.Tests
         {
             Assert.ThrowsExactly<InvalidOperationException>(() =>
                 NewProvider().CreateCredentials(WithPat(), "not-a-url", isGitHub: true, isAzureDevOps: false));
+        }
+
+        [TestMethod]
+        public void RefusesPlaintextHttpEvenWhenRepoAndCallbackOriginsMatch()
+        {
+            const string httpRepo = "http://github.corp.example.com/infra/terraform.git";
+            var group = new ScriptGroup
+            {
+                TerraformGitRepoUrl = httpRepo,
+                TerraformGitPat = "the-pat",
+                AllowedTerraformSourceHosts = new List<string> { "github.corp.example.com" }
+            };
+
+            var refusal = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                NewProvider().CreateCredentials(group, httpRepo, isGitHub: true, isAzureDevOps: false));
+
+            StringAssert.Contains(refusal.Message, "HTTPS is required");
+        }
+
+        [TestMethod]
+        public void RefusesWhenAllowedTerraformSourceHostsIsEmptyOrExcludesHost()
+        {
+            var emptyAllowList = WithPat(allowedHosts: new List<string>());
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                NewProvider().CreateCredentials(emptyAllowList, ConfiguredRepository, isGitHub: true, isAzureDevOps: false));
+
+            var parentDomainOnly = WithPat(allowedHosts: new List<string> { "corp.example.com" });
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                NewProvider().CreateCredentials(parentDomainOnly, ConfiguredRepository, isGitHub: true, isAzureDevOps: false));
         }
 
         /// <summary>
