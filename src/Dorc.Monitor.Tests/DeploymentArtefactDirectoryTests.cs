@@ -56,7 +56,7 @@ namespace Dorc.Monitor.Tests
         [TestCleanup]
         public void Cleanup()
         {
-            if (_scratch is not null && Directory.Exists(_scratch))
+            if (_scratch is not null)
             {
                 TerraformPlanLifetimeTests.RemoveScratchTreeSafely(_scratch);
             }
