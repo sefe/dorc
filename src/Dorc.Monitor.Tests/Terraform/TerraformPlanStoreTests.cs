@@ -189,6 +189,72 @@ namespace Dorc.Monitor.Tests.Terraform
             }
         }
 
+        [TestMethod]
+        [SupportedOSPlatform("windows")]
+        public void EnsureProgramDataRoot_LegacyV2Subtree_RecursivelyConfinesAndRetainsByNewestDescendant()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Inconclusive("Windows NTFS ACL test.");
+            }
+
+            var fakeProgramData = Path.Join(_scratchBase, "progdata-legacy");
+            var legacyRoot = Path.Join(fakeProgramData, "terraform-plans-v2");
+            var oldParent = Path.Join(legacyRoot, "42");
+            var nestedDispatch = Path.Join(oldParent, "dispatch-1");
+            Directory.CreateDirectory(nestedDispatch);
+
+            var nestedFile = Path.Join(nestedDispatch, "42.tfplan");
+            File.WriteAllText(nestedFile, "recent-plan");
+
+            var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var looseDirAcl = new DirectoryInfo(nestedDispatch).GetAccessControl();
+            looseDirAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            looseDirAcl.AddAccessRule(new FileSystemAccessRule(
+                WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            looseDirAcl.AddAccessRule(new FileSystemAccessRule(
+                usersSid,
+                FileSystemRights.ReadAndExecute,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            new DirectoryInfo(nestedDispatch).SetAccessControl(looseDirAcl);
+
+            var looseFileAcl = new FileInfo(nestedFile).GetAccessControl();
+            looseFileAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            looseFileAcl.AddAccessRule(new FileSystemAccessRule(
+                WindowsIdentity.GetCurrent().User!,
+                FileSystemRights.FullControl,
+                AccessControlType.Allow));
+            looseFileAcl.AddAccessRule(new FileSystemAccessRule(
+                usersSid,
+                FileSystemRights.Read,
+                AccessControlType.Allow));
+            new FileInfo(nestedFile).SetAccessControl(looseFileAcl);
+
+            // Make the top child directory look expired, while the nested file is fresh.
+            Directory.SetLastWriteTimeUtc(oldParent, DateTime.UtcNow - TimeSpan.FromDays(30));
+
+            RestrictedDirectory.EnsureProgramDataRoot(fakeProgramData);
+
+            Assert.IsTrue(File.Exists(nestedFile), "Legacy subtree with fresh nested file must not be expired.");
+            Assert.IsFalse(
+                GetFileRules(nestedFile).Any(r => usersSid.Equals(r.IdentityReference)),
+                "Nested legacy file must have non-privileged reader ACE revoked.");
+            var nestedDirRules = new DirectoryInfo(nestedDispatch)
+                .GetAccessControl()
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .ToList();
+            Assert.IsFalse(
+                nestedDirRules.Any(r => usersSid.Equals(r.IdentityReference)),
+                "Nested legacy directory must have non-privileged reader ACE revoked.");
+        }
+
         [SupportedOSPlatform("windows")]
         private static List<FileSystemAccessRule> GetFileRules(string filePath) =>
             new FileInfo(filePath)
