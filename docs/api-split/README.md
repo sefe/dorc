@@ -27,8 +27,16 @@ standard double-underscore form, for example
 | `WindowsWorker:Url` | Optional | `http://127.0.0.1:5005` | Loopback worker endpoint |
 | `WindowsWorker:SharedKey` | Empty | MSI-provisioned secret | Shared primary-to-worker credential |
 
-When the worker is disabled, Windows-only public operations remain present but return
-HTTP 503 with `{"error":"windows_worker_unavailable","endpoint":"..."}`.
+When the worker is disabled, Windows-only public operations remain present and, by
+default, return HTTP 503 with `{"error":"windows_worker_unavailable","endpoint":"..."}`
+via `WorkerUnavailableExceptionFilter`. Two `DaemonStatusController` endpoints catch
+worker failures directly instead of letting them reach the filter:
+
+- `PUT /DaemonStatus` (`PutDaemonState`) returns HTTP 503 with a JSON string error
+  message.
+- `GET /DaemonStatus/discover/{envName}` (`DiscoverDaemons`) returns HTTP 500 with a
+  JSON string error message when the worker call fails (or HTTP 503 with a JSON string
+  message when `PlatformNotSupportedException` is thrown).
 
 ## Linux deployment
 
