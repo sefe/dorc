@@ -13,9 +13,10 @@ public partial class Program
         var builder = WebApplication.CreateBuilder(args);
 
         var port = builder.Configuration.GetValue<int?>("WindowsWorker:Port") ?? 5005;
-        // Clear ASPNETCORE_URLS and replace Kestrel's default configuration loader with an empty
-        // configuration so Kestrel:Endpoints / Kestrel__Endpoints__* cannot add an off-host listener.
+        // Clear ASPNETCORE_URLS, ignore HTTP_PORTS/HTTPS_PORTS via PreferHostingUrls(false), and replace
+        // Kestrel's default configuration loader so Kestrel:Endpoints cannot add an off-host listener.
         builder.WebHost.UseUrls();
+        builder.WebHost.PreferHostingUrls(false);
         builder.WebHost.ConfigureKestrel(opts =>
         {
             opts.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false);

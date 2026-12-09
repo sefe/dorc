@@ -46,9 +46,7 @@ namespace Dorc.Api.Tests.Controllers
         {
             _probe.GetDaemonStatuses(5).Throws(new PlatformNotSupportedException("Windows only"));
 
-            var result = _controller.Get(5) as ObjectResult;
-
-            Assert.IsNotNull(result);
+            Assert.IsInstanceOfType<ObjectResult>(_controller.Get(5), out var result);
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
 
@@ -58,9 +56,7 @@ namespace Dorc.Api.Tests.Controllers
             _probe.GetDaemonStatuses("DEV", Arg.Any<ClaimsPrincipal>())
                 .Throws(new PlatformNotSupportedException("Windows only"));
 
-            var result = _controller.Get("DEV") as ObjectResult;
-
-            Assert.IsNotNull(result);
+            Assert.IsInstanceOfType<ObjectResult>(_controller.Get("DEV"), out var result);
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
 
@@ -73,9 +69,7 @@ namespace Dorc.Api.Tests.Controllers
             _probe.DiscoverAndMapDaemons("DEV", Arg.Any<ClaimsPrincipal>())
                 .Throws(new PlatformNotSupportedException("Windows only"));
 
-            var result = _controller.DiscoverDaemons("DEV") as ObjectResult;
-
-            Assert.IsNotNull(result);
+            Assert.IsInstanceOfType<ObjectResult>(_controller.DiscoverDaemons("DEV"), out var result);
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
 
@@ -88,9 +82,7 @@ namespace Dorc.Api.Tests.Controllers
             _probe.ChangeDaemonState(Arg.Any<DaemonStatus>(), Arg.Any<ClaimsPrincipal>())
                 .Throws(new PlatformNotSupportedException("Windows only"));
 
-            var result = _controller.PutDaemonState(new DaemonStatusApiModel { EnvName = "DEV" }) as ObjectResult;
-
-            Assert.IsNotNull(result);
+            Assert.IsInstanceOfType<ObjectResult>(_controller.PutDaemonState(new DaemonStatusApiModel { EnvName = "DEV" }), out var result);
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
     }

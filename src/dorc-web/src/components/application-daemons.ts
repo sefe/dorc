@@ -126,7 +126,20 @@ export class ApplicationDaemons extends LitElement {
       next: (data: DaemonStatusApiModel[]) => {
         this.setDaemonStatuses(data);
       },
-      error: (err: any) => console.error(err),
+      error: (err: any) => {
+        console.error(err);
+        Notification.show(
+          `Failed to load daemon statuses: ${err?.response ?? err?.message ?? 'Unknown error'}`,
+          {
+            theme: 'error',
+            position: 'bottom-start',
+            duration: 5000
+          }
+        );
+        this.dispatchEvent(
+          new CustomEvent('daemons-loaded', { detail: { message: '' } })
+        );
+      },
       complete: () => console.log('done loading daemon statuses')
     });
   }
