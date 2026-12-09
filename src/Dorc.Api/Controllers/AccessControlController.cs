@@ -98,11 +98,12 @@ namespace Dorc.Api.Controllers
         }
 
         /// <summary>
-        /// Update an Access control
+        /// Update an Access control. New entries must specify at least one of <c>Sid</c> or <c>Pid</c>.
         /// </summary>
         /// <param name="accessControl"></param>
         /// <returns></returns>
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(AccessSecureApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string), Description = "Invalid access control payload (including new entries missing both Sid and Pid)")]
         [HttpPut]
         public IActionResult Put(AccessSecureApiModel accessControl)
         {
