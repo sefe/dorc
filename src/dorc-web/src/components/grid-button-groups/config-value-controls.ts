@@ -328,11 +328,16 @@ export class ConfigValueControls extends LitElement {
         }
       })
       .subscribe({
-        next: () => {
+        next: (saved: ConfigValueApiModel) => {
+          const confirmedModel: ConfigValueApiModel = saved ?? {
+            ...currentItem,
+            Value: currentItem.Secure ? currentItem.Value : draft.value
+          };
           const nextSaving = new Set(this.savingIds);
           nextSaving.delete(id);
           this.savingIds = nextSaving;
           if (this.value?.Id === id) {
+            this.value = { ...this.value, ...confirmedModel };
             this.exitEditMode();
           } else {
             if (this.localDraft?.id === id) {
@@ -348,7 +353,7 @@ export class ConfigValueControls extends LitElement {
           }
           this.dispatchEvent(
             new CustomEvent('config-value-saved', {
-              detail: { id },
+              detail: { id, value: confirmedModel },
               bubbles: true,
               composed: true
             })
