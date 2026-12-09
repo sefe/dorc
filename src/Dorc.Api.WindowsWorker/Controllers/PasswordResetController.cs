@@ -1,6 +1,7 @@
 using Dorc.Api.WindowsWorker.Services;
 using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Dorc.Api.WindowsWorker.Controllers
@@ -10,6 +11,7 @@ namespace Dorc.Api.WindowsWorker.Controllers
     // against its own claims and forwards the request; this side runs the reset as the
     // worker's own service account (HLPS D-3), never as the caller. CallerIdentity is
     // audit-only.
+    [Authorize(Policy = WorkerKeyAuthorizationPolicies.FromPrimary)]
     [ApiController]
     [Route("password-reset")]
     public class PasswordResetController : ControllerBase
