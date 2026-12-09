@@ -129,16 +129,14 @@ export class ApplicationDaemons extends LitElement {
       error: (err: any) => {
         console.error(err);
         Notification.show(
-          `Failed to load daemon statuses: ${err?.response ?? err?.message ?? 'Unknown error'}`,
+          `Failed to load daemon statuses: ${retrieveErrorMessage(err, 'Unknown error')}`,
           {
             theme: 'error',
             position: 'bottom-start',
             duration: 5000
           }
         );
-        this.dispatchEvent(
-          new CustomEvent('daemons-loaded', { detail: { message: '' } })
-        );
+        this.setDaemonStatuses([]);
       },
       complete: () => console.log('done loading daemon statuses')
     });

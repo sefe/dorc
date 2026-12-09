@@ -9,13 +9,13 @@ namespace Dorc.Api.Security
             if (principal?.Identity is not ClaimsIdentity identity)
                 return;
 
-            var entraRoles = identity.FindAll("roles").Select(c => c.Value).ToList();
-            foreach (var role in entraRoles)
+            var missingRoles = identity.FindAll("roles")
+                .Select(c => c.Value)
+                .Where(role => !identity.HasClaim("role", role))
+                .ToList();
+            foreach (var role in missingRoles)
             {
-                if (!identity.HasClaim("role", role))
-                {
-                    identity.AddClaim(new Claim("role", role));
-                }
+                identity.AddClaim(new Claim("role", role));
             }
         }
 
