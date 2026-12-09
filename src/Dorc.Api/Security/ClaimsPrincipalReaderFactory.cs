@@ -38,7 +38,9 @@ namespace Dorc.Api.Security
                 }
 
                 var data = _adUserGroupsReader.GetUserData(login);
-                return data.Sid;
+                return string.IsNullOrWhiteSpace(data?.Sid)
+                    ? _oauthReader.GetUserId(user)
+                    : data.Sid;
             }
             return _oauthReader.GetUserId(user);
         }
