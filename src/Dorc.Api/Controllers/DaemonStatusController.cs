@@ -35,6 +35,7 @@ namespace Dorc.Api.Controllers
         /// <returns></returns>
         [HttpGet]
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(IEnumerable<DaemonStatusApiModel>))]
+        [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, Type = typeof(string))]
         public IActionResult Get(int id)
         {
             if (id == 0)
@@ -60,6 +61,7 @@ namespace Dorc.Api.Controllers
         /// <param name="envName"></param>
         /// <returns></returns>
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(IEnumerable<DaemonStatusApiModel>))]
+        [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, Type = typeof(string))]
         [HttpGet]
         [Route("{envName}")]
         public IActionResult Get(string envName)
@@ -123,6 +125,7 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string))]
         [SwaggerResponse(StatusCodes.Status403Forbidden, Type = typeof(string))]
         [SwaggerResponse(StatusCodes.Status404NotFound, Type = typeof(string))]
+        [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, Type = typeof(string))]
         public IActionResult DiscoverDaemons(string envName)
         {
             if (string.IsNullOrEmpty(envName))
