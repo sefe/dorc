@@ -852,7 +852,13 @@ namespace Dorc.Monitor.Security
                                 }
                             }
 
-                            Directory.Delete(child.FullName, recursive: false);
+                            var childFullPath = Path.GetFullPath(child.FullName);
+                            if (!childFullPath.StartsWith(canonicalLegacyRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new IOException($"Refusing to delete legacy directory outside '{canonicalLegacyRoot}': '{childFullPath}'.");
+                            }
+
+                            child.Delete(recursive: false);
                         }
                         catch
                         {
