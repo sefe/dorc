@@ -504,12 +504,21 @@ namespace Dorc.PersistentData.Sources
                                 else
                                 {
                                     // Script is not shared, update it
+                                    var pathChanged = !string.Equals(oldScript.Path, apiComponent.ScriptPath, StringComparison.Ordinal);
                                     oldScript.Name = apiComponent.ComponentName;
                                     oldScript.Path = apiComponent.ScriptPath;
                                     oldScript.NonProdOnly = apiComponent.NonProdOnly;
                                     oldScript.IsPathJSON = IsScriptPathJson(apiComponent.ScriptPath);
                                     oldScript.PowerShellVersionNumber = apiComponent.PSVersion.ToSafePsVersionString();
                                     oldScript.ContentHash = retainedContentHash;
+                                    if (pathChanged)
+                                    {
+                                        var scriptEntry = context.Entry(oldScript);
+                                        if (scriptEntry is not null)
+                                        {
+                                            scriptEntry.Property(s => s.ContentHash).IsModified = true;
+                                        }
+                                    }
                                 }
                             }
                             else
