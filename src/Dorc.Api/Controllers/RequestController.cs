@@ -748,8 +748,8 @@ namespace Dorc.Api.Controllers
                         var safeProj = requestDto.Project.Replace("\r", string.Empty).Replace("\n", string.Empty);
                         string username = _claimsPrincipalReader.GetUserFullDomainName(User);
                         _log.LogWarning(
-                            "Production deployment {RequestId} to {Environment} for project {Project} bypassed Change Request validation via OverrideCr by {User}",
-                            result.Id, safeEnv, safeProj, username);
+                            "Production deployment {RequestId} to {Environment} for project {Project} bypassed Change Request validation via OverrideCr",
+                            result.Id, safeEnv, safeProj);
 
                         try
                         {
@@ -762,9 +762,27 @@ namespace Dorc.Api.Controllers
                                 requestDto.BuildNum ?? requestDto.BuildText ?? string.Empty,
                                 notificationEmail ?? string.Empty);
                         }
-                        catch (Exception emailEx)
+                        catch (InvalidOperationException ex)
                         {
-                            _log.LogError(emailEx,
+                            _log.LogError(ex,
+                                "Failed to send CR override notification for queued deployment request {RequestId}",
+                                result.Id);
+                        }
+                        catch (HttpRequestException ex)
+                        {
+                            _log.LogError(ex,
+                                "Failed to send CR override notification for queued deployment request {RequestId}",
+                                result.Id);
+                        }
+                        catch (System.Net.Mail.SmtpException ex)
+                        {
+                            _log.LogError(ex,
+                                "Failed to send CR override notification for queued deployment request {RequestId}",
+                                result.Id);
+                        }
+                        catch (TimeoutException ex)
+                        {
+                            _log.LogError(ex,
                                 "Failed to send CR override notification for queued deployment request {RequestId}",
                                 result.Id);
                         }

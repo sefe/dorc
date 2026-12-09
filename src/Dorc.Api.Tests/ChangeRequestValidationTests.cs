@@ -162,8 +162,9 @@ namespace Dorc.Api.Tests
             Assert.IsInstanceOfType<BadRequestObjectResult>(await controller.ValidateChangeRequest(" "));
 
             sn.ValidateChangeRequestAsync("CHG001").Returns(new ChangeRequestValidationResult { IsValid = true, CrNumber = "CHG001" });
-            var valOk = await controller.ValidateChangeRequest("CHG001") as OkObjectResult;
-            Assert.IsNotNull(valOk);
+            var valResult = await controller.ValidateChangeRequest("CHG001");
+            Assert.IsInstanceOfType<OkObjectResult>(valResult);
+            var valOk = (OkObjectResult)valResult;
             Assert.IsTrue(((ChangeRequestValidationResult)valOk.Value!).IsValid);
 
             Assert.IsInstanceOfType<BadRequestObjectResult>(await controller.CreateChangeRequest(null!));
@@ -255,8 +256,9 @@ namespace Dorc.Api.Tests
                     Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>())
                 .Returns<Task>(_ => throw new InvalidOperationException("SMTP down"));
 
-            var overrideResult = await controller.Post(MakeReq(overrideCr: true)) as OkObjectResult;
-            Assert.IsNotNull(overrideResult);
+            var rawOverrideResult = await controller.Post(MakeReq(overrideCr: true));
+            Assert.IsInstanceOfType<OkObjectResult>(rawOverrideResult);
+            var overrideResult = (OkObjectResult)rawOverrideResult;
             Assert.AreEqual(123, ((RequestStatusDto)overrideResult.Value!).Id);
         }
     }
