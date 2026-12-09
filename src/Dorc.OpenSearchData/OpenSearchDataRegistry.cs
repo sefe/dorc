@@ -10,7 +10,10 @@ namespace Dorc.OpenSearchData
     {
         public OpenSearchDataRegistry()
         {
-            var fallbackConfigRoot = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build();
+            var fallbackConfigRoot = new ConfigurationBuilder()
+                .AddJsonFile("appsettings.json")
+                .AddEnvironmentVariables()
+                .Build();
             For<IOpenSearchClient>().Use(ctx =>
             {
                 var configRoot = ctx.TryGetInstance<IConfigurationRoot>() ?? fallbackConfigRoot;

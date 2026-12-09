@@ -531,6 +531,9 @@ app.UseCors(dorcCorsRefDataPolicy);
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health/live", () => Results.Ok(new { status = "ok" }))
+    .AllowAnonymous();
+
 // All controllers and SignalR hubs require the OAuth scope. Negotiate/WinAuth was removed in S-007.
 app.MapControllers().RequireAuthorization(apiScopeAuthorizationPolicy);
 app.MapHub<DeploymentsHub>("/hubs/deployments").RequireAuthorization(apiScopeAuthorizationPolicy);

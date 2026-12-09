@@ -17,7 +17,10 @@ namespace Dorc.PersistentData
             For<DbContext>().Use(_ => _.GetInstance<DeploymentContext>()).Scoped();
             For<IDeploymentContext>().Use(_ => _.GetInstance<DeploymentContext>()).Scoped();
 
-            var configuration = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build();
+            var configuration = new ConfigurationBuilder()
+                .AddJsonFile("appsettings.json")
+                .AddEnvironmentVariables()
+                .Build();
             For<IDeploymentContextFactory>().Use(ctx =>
             {
                 var configRoot = ctx.TryGetInstance<IConfigurationRoot>() ?? configuration;
