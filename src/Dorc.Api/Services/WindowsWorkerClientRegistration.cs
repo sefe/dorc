@@ -25,15 +25,25 @@ namespace Dorc.Api.Services
                 }
 
                 if (!Uri.TryCreate(url, UriKind.Absolute, out var workerUri)
-                    || (workerUri.Scheme != Uri.UriSchemeHttp && workerUri.Scheme != Uri.UriSchemeHttps)
-                    || !workerUri.IsLoopback
-                    || workerUri.HostNameType == UriHostNameType.IPv6)
+                    || (workerUri.Scheme != Uri.UriSchemeHttp && workerUri.Scheme != Uri.UriSchemeHttps))
                 {
                     throw new InvalidOperationException(
                         $"WindowsWorker:Url must be an IPv4 loopback http(s) address (got '{url}').");
                 }
 
-                var workerBaseAddress = new Uri(workerUri.GetLeftPart(UriPartial.Authority) + "/");
+                var isIpv4Loopback = workerUri.HostNameType == UriHostNameType.IPv4
+                    && System.Net.IPAddress.TryParse(workerUri.Host, out var ip)
+                    && System.Net.IPAddress.IsLoopback(ip);
+                var isLocalhost = string.Equals(workerUri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+
+                if (!isIpv4Loopback && !isLocalhost)
+                {
+                    throw new InvalidOperationException(
+                        $"WindowsWorker:Url must be an IPv4 loopback http(s) address (got '{url}').");
+                }
+
+                var normalizedBuilder = new UriBuilder(workerUri.Scheme, isLocalhost ? "127.0.0.1" : workerUri.Host, workerUri.Port, "/");
+                var workerBaseAddress = normalizedBuilder.Uri;
 
                 services.AddTransient<WorkerKeyDelegatingHandler>();
                 services

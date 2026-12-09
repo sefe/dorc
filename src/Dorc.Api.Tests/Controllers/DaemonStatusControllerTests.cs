@@ -44,7 +44,7 @@ namespace Dorc.Api.Tests.Controllers
         [TestMethod]
         public void GetById_WhenProbeThrowsPlatformNotSupported_Returns503()
         {
-            _probe.GetDaemonStatuses(5).Throws(new PlatformNotSupportedException("Windows only"));
+            _probe.GetDaemonStatuses(5, Arg.Any<ClaimsPrincipal>()).Throws(new PlatformNotSupportedException("Windows only"));
 
             var result = Assert.IsInstanceOfType<ObjectResult>(_controller.Get(5));
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);

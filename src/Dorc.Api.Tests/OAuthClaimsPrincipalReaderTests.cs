@@ -71,5 +71,50 @@ namespace Dorc.Api.Tests
             CollectionAssert.AreEqual(new[] { "service-client-42" }, identifiers);
             groupReader.DidNotReceive().GetIdentifiersForUser(Arg.Any<string>());
         }
+
+        [TestMethod]
+        public void GetUserId_WhenAdSearcherAndAdSidsEnabled_ReturnsOnPremisesSid()
+        {
+            var groupReader = Substitute.For<IUserGroupReader>();
+            var config = Substitute.For<IConfigurationSettings>();
+            config.GetIsUseAdAsSearcher().Returns(true);
+            config.GetIsUseAdSidsForAccessControl().Returns(true);
+            groupReader.FindByName("jdoe").Returns(new Dorc.ApiModel.DirectoryPrincipalApiModel
+            {
+                OnPremisesSid = "S-1-5-21-1001"
+            });
+
+            var reader = new OAuthClaimsPrincipalReader(groupReader, config);
+            var user = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim("oid", "entra-oid-123"),
+                new Claim("samAccountName", "jdoe")
+            }, "Bearer"));
+
+            var userId = reader.GetUserId(user);
+
+            Assert.AreEqual("S-1-5-21-1001", userId);
+            groupReader.Received(1).FindByName("jdoe");
+        }
+
+        [TestMethod]
+        public void GetIdentifiersForUser_WhenGraphBackendEnabledAndTokenHasNoOid_FallsBackToLogin()
+        {
+            var groupReader = Substitute.For<IUserGroupReader>();
+            var config = Substitute.For<IConfigurationSettings>();
+            config.GetIsUseAdAsSearcher().Returns(false);
+            groupReader.GetIdentifiersForUser("jdoe@example.com").Returns(new List<string> { "entra-oid-123", "group-oid-1" });
+
+            var reader = new OAuthClaimsPrincipalReader(groupReader, config);
+            var user = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim("email", "jdoe@example.com")
+            }, "Bearer"));
+
+            var identifiers = reader.GetIdentifiersForUser(user);
+
+            CollectionAssert.AreEqual(new[] { "entra-oid-123", "group-oid-1" }, identifiers);
+            groupReader.Received(1).GetIdentifiersForUser("jdoe@example.com");
+        }
     }
 }

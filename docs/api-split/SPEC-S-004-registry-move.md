@@ -11,14 +11,18 @@ status: READY FOR REVIEW
 
 S-004 moves the `RefDataServers` remote-registry operation from the primary API to
 `Dorc.Api.WindowsWorker`. The primary endpoint and `ServerOperatingSystemApiModel`
-remain unchanged. Only the implementation boundary moves.
+success payload remain unchanged, with deliberate authorization hardening and a
+structured 400 error object recorded below.
 
 ## Contract
 
 - The primary calls `GET /remote-server/operating-system?serverName=...` over the
   authenticated loopback worker client.
 - A successful worker response preserves `ProductName` and `CurrentVersion`.
-- A missing registry key or expected remote-registry access failure remains HTTP 400.
+- Authorization hardening: unprivileged callers now receive HTTP 404 when probing an
+  unregistered target and HTTP 403 when attempting to register or rename servers.
+- A missing registry key or expected remote-registry access failure remains HTTP 400,
+  now returned as a structured error object rather than a bare string body.
 - Worker transport failure follows the S-003 `windows_worker_unavailable` HTTP 503 contract.
 
 ## Parity fixture
