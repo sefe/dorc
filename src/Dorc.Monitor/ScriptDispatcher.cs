@@ -158,6 +158,16 @@ namespace Dorc.Monitor
 
                         using (var securityContext = contextBuilder.Build())
                         {
+                            if (!VerifyScriptGroupReparsePointsUnderExecutionIdentity(
+                                    scriptGroup,
+                                    scriptsLocation,
+                                    securityContext.LogonToken))
+                            {
+                                pipeCancellationTokenSource.Cancel();
+                                isScriptExecutionSuccessful = false;
+                                return false;
+                            }
+
                             var runnerLogPathSetting = configurationSettingsEngine.GetRunnerLogPath()
                                 ?? new ConfigurationBuilder().AddJsonFile("appsettings.json").Build().GetSection("AppSettings")["RunnerLogPath"]!;
                             var runnerLogPath = runnerLogPathSetting + $"\\{startedScriptGroupPipeName}.txt";
@@ -519,6 +529,37 @@ namespace Dorc.Monitor
             return confined || !enforcing;
         }
 
+        private bool VerifyScriptGroupReparsePointsUnderExecutionIdentity(
+            ScriptGroup scriptGroup,
+            string scriptsLocation,
+            Microsoft.Win32.SafeHandles.SafeAccessTokenHandle logonToken)
+        {
+            var enforcing = configurationSettingsEngine.GetScriptPathEnforcementEnabled();
+            var confined = true;
+
+            System.Security.Principal.WindowsIdentity.RunImpersonated(logonToken, () =>
+            {
+                foreach (var scriptProperties in scriptGroup.ScriptProperties)
+                {
+                    var status = PathConfinement.InspectReparsePoints(
+                        scriptProperties.ScriptPath,
+                        out var inspectionFailure);
+                    if (status == PathConfinement.ReparsePointInspectionStatus.Clean)
+                    {
+                        continue;
+                    }
+
+                    confined = false;
+                    var reason = status == PathConfinement.ReparsePointInspectionStatus.InspectionFailed
+                        ? $"the resolved execution path could not be verified for symbolic links or junctions under the execution identity: {inspectionFailure}"
+                        : "the resolved execution path traverses a symbolic link or junction.";
+                    Report(enforcing, scriptProperties.ScriptPath, scriptsLocation, reason);
+                }
+            });
+
+            return confined || !enforcing;
+        }
+
         internal static string CombineWithScriptRoot(string scriptsLocation, string? scriptPath)
         {
             if (string.IsNullOrEmpty(scriptPath))
@@ -642,11 +683,16 @@ namespace Dorc.Monitor
 
             if (enforcing)
             {
+                var refusalMessage =
+                    $"Refusing to execute '{safeScriptPath}' against script root '{safeScriptRoot}', because"
+                    + $" {safeReason} Register the script beneath the root, or correct the component's"
+                    + " stored path.";
                 logger.LogError(
                     "Refusing to execute '{ScriptPath}' against script root '{ScriptRoot}', because"
                     + " {Reason} Register the script beneath the root, or correct the component's"
                     + " stored path.",
                     safeScriptPath, safeScriptRoot, safeReason);
+                componentResultLogBuilder?.AppendLine(refusalMessage);
             }
             else
             {

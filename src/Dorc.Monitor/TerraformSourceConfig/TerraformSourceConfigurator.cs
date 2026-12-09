@@ -191,6 +191,18 @@ namespace Dorc.Monitor.TerraformSourceConfig
             IDictionary<string, VariableValue>? properties,
             string? configuredScriptRoot = null)
         {
+            return VerifySharedFolderConfinement(component, project, properties, configuredScriptRoot, out _);
+        }
+
+        public bool VerifySharedFolderConfinement(
+            ComponentApiModel component,
+            ProjectApiModel? project,
+            IDictionary<string, VariableValue>? properties,
+            string? configuredScriptRoot,
+            out string? refusalMessage)
+        {
+            refusalMessage = null;
+
             if (component.TerraformSourceType != TerraformSourceType.SharedFolder)
             {
                 return true;
@@ -202,7 +214,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
 
             if (string.IsNullOrWhiteSpace(storedPath))
             {
-                ReportSharedFolderConfinement(
+                refusalMessage = ReportSharedFolderConfinement(
                     enforcing,
                     storedPath,
                     allowedRoots,
@@ -212,7 +224,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
 
             if (PropertyTokenExpander.ContainsUnexpandedDropFolderToken(storedPath))
             {
-                ReportSharedFolderConfinement(
+                refusalMessage = ReportSharedFolderConfinement(
                     enforcing,
                     storedPath,
                     allowedRoots,
@@ -222,7 +234,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
 
             if (HasDotDotSegment(storedPath))
             {
-                ReportSharedFolderConfinement(
+                refusalMessage = ReportSharedFolderConfinement(
                     enforcing,
                     storedPath,
                     allowedRoots,
@@ -232,7 +244,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
 
             if (allowedRoots.Count == 0)
             {
-                ReportSharedFolderConfinement(
+                refusalMessage = ReportSharedFolderConfinement(
                     enforcing,
                     storedPath,
                     allowedRoots,
@@ -242,7 +254,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
 
             if (!PathConfinement.IsWithinAny(storedPath, allowedRoots))
             {
-                ReportSharedFolderConfinement(
+                refusalMessage = ReportSharedFolderConfinement(
                     enforcing,
                     storedPath,
                     allowedRoots,
@@ -255,7 +267,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
                 var subPathDecision = ScriptPathConfinement.Check(component.TerraformSubPath);
                 if (!subPathDecision.Allowed)
                 {
-                    ReportSharedFolderConfinement(
+                    refusalMessage = ReportSharedFolderConfinement(
                         enforcing,
                         component.TerraformSubPath,
                         allowedRoots,
@@ -335,7 +347,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
             return path.Split('\\', '/').Any(segment => segment.Trim() == "..");
         }
 
-        private void ReportSharedFolderConfinement(
+        private string? ReportSharedFolderConfinement(
             bool enforcing,
             string? scriptPath,
             IReadOnlyList<string> allowedRoots,
@@ -347,10 +359,14 @@ namespace Dorc.Monitor.TerraformSourceConfig
 
             if (enforcing)
             {
+                var message =
+                    $"Refusing Terraform SharedFolder path '{safeScriptPath}' against allowed roots '{safeRoots}', because"
+                    + $" {safeReason} Register the folder beneath an allowed root, or correct the component's stored path.";
                 _logger.LogError(
                     "Refusing Terraform SharedFolder path '{ScriptPath}' against allowed roots '{AllowedRoots}', because"
                     + " {Reason} Register the folder beneath an allowed root, or correct the component's stored path.",
                     safeScriptPath, safeRoots, safeReason);
+                return message;
             }
             else
             {
@@ -359,6 +375,7 @@ namespace Dorc.Monitor.TerraformSourceConfig
                     + " because {Reason} Executing it because 'EnforceScriptPathConfinement' is not enabled."
                     + " Allowed roots: '{AllowedRoots}'.",
                     safeScriptPath, safeReason, safeRoots);
+                return null;
             }
         }
 

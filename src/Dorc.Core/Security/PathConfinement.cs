@@ -504,16 +504,38 @@ namespace Dorc.Core.Security
             return Path.GetFileName(dropLocation);
         }
 
+        public enum ReparsePointInspectionStatus
+        {
+            Clean,
+            ReparsePointDetected,
+            InspectionFailed
+        }
+
         /// <summary>
         /// Returns true when the path is invalid, contains parent-directory segments, or any
         /// existing ancestor or leaf component is a filesystem reparse point (junction/symlink).
         /// </summary>
         public static bool HasExistingReparsePoint(string? localPath)
         {
+            return InspectReparsePoints(localPath, out _) == ReparsePointInspectionStatus.ReparsePointDetected;
+        }
+
+        /// <summary>
+        /// Inspects every ancestor and leaf component of <paramref name="localPath"/> for
+        /// filesystem reparse points (junctions/symlinks). Unlike <see cref="DirectoryInfo.Exists"/>,
+        /// this uses <see cref="File.GetAttributes(string)"/> so access-denied or I/O errors are
+        /// surfaced as <see cref="ReparsePointInspectionStatus.InspectionFailed"/> rather than
+        /// silently treated as non-existent.
+        /// </summary>
+        public static ReparsePointInspectionStatus InspectReparsePoints(string? localPath, out string? failureReason)
+        {
+            failureReason = null;
+
             if (string.IsNullOrWhiteSpace(localPath)
                 || localPath.Split('\\', '/').Any(segment => segment.Trim() == ".."))
             {
-                return true;
+                failureReason = "the path is empty or contains a parent-directory segment.";
+                return ReparsePointInspectionStatus.ReparsePointDetected;
             }
 
             string fullPath;
@@ -523,7 +545,8 @@ namespace Dorc.Core.Security
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
-                return true;
+                failureReason = "the path could not be normalized.";
+                return ReparsePointInspectionStatus.ReparsePointDetected;
             }
 
             var segments = new Stack<string>();
@@ -543,24 +566,51 @@ namespace Dorc.Core.Security
             while (segments.Count > 0)
             {
                 var candidate = segments.Pop();
-                var dirInfo = new DirectoryInfo(candidate);
-                if (dirInfo.Exists)
+                FileAttributes attributes;
+                try
                 {
-                    if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0 || dirInfo.LinkTarget != null)
-                    {
-                        return true;
-                    }
+                    attributes = File.GetAttributes(candidate);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
                     continue;
                 }
-
-                var fileInfo = new FileInfo(candidate);
-                if (fileInfo.Exists && ((fileInfo.Attributes & FileAttributes.ReparsePoint) != 0 || fileInfo.LinkTarget != null))
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
                 {
-                    return true;
+                    failureReason = $"filesystem attributes could not be inspected ({ex.GetType().Name}).";
+                    return ReparsePointInspectionStatus.InspectionFailed;
+                }
+
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    failureReason = "a path segment is a symbolic link or junction.";
+                    return ReparsePointInspectionStatus.ReparsePointDetected;
+                }
+
+                try
+                {
+                    var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                    var linkTarget = isDirectory
+                        ? new DirectoryInfo(candidate).LinkTarget
+                        : new FileInfo(candidate).LinkTarget;
+                    if (linkTarget != null)
+                    {
+                        failureReason = "a path segment resolves through a link target.";
+                        return ReparsePointInspectionStatus.ReparsePointDetected;
+                    }
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    continue;
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+                {
+                    failureReason = $"link target metadata could not be inspected ({ex.GetType().Name}).";
+                    return ReparsePointInspectionStatus.InspectionFailed;
                 }
             }
 
-            return false;
+            return ReparsePointInspectionStatus.Clean;
         }
     }
 }
