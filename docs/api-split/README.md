@@ -72,6 +72,13 @@ docker run --rm -p 8080:8080 \
 registration, and Kestrel startup completed. It does not test external SQL Server,
 OpenSearch, Graph, or Kafka connectivity.
 
+> **Azure DevOps note:** `AzureDevOpsServerWebClient` reads its Azure DevOps / Entra
+> credentials directly from `appsettings.json` rather than environment variables. For
+> deployments with Azure DevOps-backed projects, mount a configured `appsettings.json`
+> into `/app/appsettings.json` (for example, `-v /path/to/appsettings.json:/app/appsettings.json:ro`)
+> containing the required `AppSettings:AadTenant`, `AppSettings:AadClientId`, and
+> `AppSettings:AadSecret` values.
+
 ## Entra ID migration
 
 Create an app registration for the API and grant these Microsoft Graph application
