@@ -13,7 +13,7 @@ using System.Text.RegularExpressions;
 
 namespace Dorc.Core
 {
-    public class PrincipalDirectory : IPrincipalDirectory, IDisposable
+    public class PrincipalDirectory : IPrincipalDirectory, IEntraUserResolver, IDisposable
     {
         // Matches well-formed Windows/AD SIDs (S-1-5-..., S-1-12-...). Used to decide
         // whether to fall back to onPremisesSecurityIdentifier filter queries on direct-lookup 404.
@@ -208,7 +208,7 @@ namespace Dorc.Core
                             $"startsWith(surname,'{objectName}') or startsWith(mail,'{objectName}') or " +
                             $"startsWith(userPrincipalName,'{objectName}'))";
                         requestConfiguration.QueryParameters.Select =
-                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled", "onPremisesSamAccountName", "onPremisesSecurityIdentifier" };
+                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled", "onPremisesSamAccountName", "onPremisesSecurityIdentifier", "onPremisesDomainName" };
                     }).GetAwaiter().GetResult();
 
                 // Drain every page. The replaced DirectorySearcher.FindAll() returned up to the
@@ -226,6 +226,7 @@ namespace Dorc.Core
                             PrincipalId = user.Id,
                             OnPremisesSid = user.OnPremisesSecurityIdentifier,
                             SamAccountName = user.OnPremisesSamAccountName,
+                            OnPremisesDomainName = user.OnPremisesDomainName,
                             IsGroup = false,
                             Email = user.Mail ?? user.UserPrincipalName
                         });
@@ -251,7 +252,7 @@ namespace Dorc.Core
                             $"startsWith(displayName,'{objectName}') or startsWith(mailNickname,'{objectName}') or " +
                             $"startsWith(onPremisesSamAccountName, '{objectName}')";
                         requestConfiguration.QueryParameters.Select =
-                            new[] { "id", "displayName", "mailNickname", "mail", "onPremisesSamAccountName", "onPremisesSecurityIdentifier" };
+                            new[] { "id", "displayName", "mailNickname", "mail", "onPremisesSamAccountName", "onPremisesSecurityIdentifier", "onPremisesDomainName" };
                     }).GetAwaiter().GetResult();
 
                 var groupPages = 0;
@@ -266,6 +267,7 @@ namespace Dorc.Core
                             PrincipalId = group.Id,
                             OnPremisesSid = group.OnPremisesSecurityIdentifier,
                             SamAccountName = group.OnPremisesSamAccountName,
+                            OnPremisesDomainName = group.OnPremisesDomainName,
                             IsGroup = true,
                             Email = group.Mail
                         });
@@ -305,6 +307,8 @@ namespace Dorc.Core
 
             return output;
         }
+
+        public DirectoryPrincipalApiModel GetUserDataById(string id) => FindById(id);
 
         public DirectoryPrincipalApiModel FindById(string pid)
         {
@@ -904,7 +908,7 @@ namespace Dorc.Core
             return matches[0].Id;
         }
 
-        private static bool MatchesOnPremisesDomain(string? onPremisesDomainName, string domainPrefix)
+        public static bool MatchesOnPremisesDomain(string? onPremisesDomainName, string domainPrefix)
         {
             if (string.IsNullOrWhiteSpace(onPremisesDomainName)) return false;
             return onPremisesDomainName.Equals(domainPrefix, StringComparison.OrdinalIgnoreCase)

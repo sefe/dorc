@@ -1,8 +1,10 @@
+using System.Text.Json.Serialization;
+
 namespace Dorc.ApiModel
 {
     /// <summary>
     /// A principal returned by a directory lookup: a user, a group, or a service principal
-    /// (machine client). Replaces DirectoryPrincipalApiModel, which named only one of the three.
+    /// (machine client). Replaces UserElementApiModel, which named only one of the three.
     /// </summary>
     public class DirectoryPrincipalApiModel
     {
@@ -29,6 +31,13 @@ namespace Dorc.ApiModel
         /// Directory produced before the migration.
         /// </summary>
         public string SamAccountName { get; set; }
+
+        /// <summary>
+        /// On-premises DNS domain name for directory-synced principals (e.g. "corp.example.com"),
+        /// used internally to ensure accounts belong to the requested Windows domain.
+        /// </summary>
+        [JsonIgnore]
+        public string OnPremisesDomainName { get; set; }
 
         public string Username { get; set; }
         public bool IsGroup { get; set; }

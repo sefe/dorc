@@ -25,12 +25,17 @@ export interface DirectoryPrincipalApiModel {
      * @type {string}
      * @memberof DirectoryPrincipalApiModel
      */
+    PrincipalId?: string | null;
+    /**
+     * @type {string}
+     * @memberof DirectoryPrincipalApiModel
+     */
     OnPremisesSid?: string | null;
     /**
      * @type {string}
      * @memberof DirectoryPrincipalApiModel
      */
-    PrincipalId?: string | null;
+    SamAccountName?: string | null;
     /**
      * @type {string}
      * @memberof DirectoryPrincipalApiModel
@@ -46,9 +51,4 @@ export interface DirectoryPrincipalApiModel {
      * @memberof DirectoryPrincipalApiModel
      */
     Email?: string | null;
-    /**
-     * @type {string}
-     * @memberof DirectoryPrincipalApiModel
-     */
-    SamAccountName?: string | null;
 }

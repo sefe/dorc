@@ -16,10 +16,10 @@ import type { AjaxResponse } from 'rxjs/ajax';
 import { BaseAPI, throwIfNullOrUndefined, encodeURI } from '../runtime';
 import type { OperationOpts, HttpHeaders, HttpQuery } from '../runtime';
 import type {
+    DirectoryPrincipalApiModel,
     EnvironmentOwnerApiModel,
     UserAccountType,
     UserApiModel,
-    DirectoryPrincipalApiModel,
 } from '../models';
 
 export interface RefDataEnvironmentsUsersGetRequest {

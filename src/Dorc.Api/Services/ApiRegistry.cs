@@ -29,6 +29,7 @@ namespace Dorc.Api.Services
             // SPEC-S-001 §2.5). On Windows hosts the on-prem AD searcher is retained as a
             // fallback consulted only when Graph throws; it lives in Dorc.Core.Windows so
             // the primary compile graph stays free of System.DirectoryServices (SC-1).
+            For<IEntraUserResolver>().Use(ctx => CreateEntraUserResolver(ctx)).Singleton();
             For<IPrincipalDirectory>().Use(ctx => CreatePrincipalDirectory(ctx)).Singleton();
             For<IUserGroupReader>().Use<CachedUserGroupReader>().Singleton();
 
@@ -45,6 +46,13 @@ namespace Dorc.Api.Services
             For<IManageUsers>().Use<ManageUsers>();
             For<IEnvironmentMapper>().Use<EnvironmentMapper>();
             For<IAccountExistenceChecker>().Use<AccountExistenceChecker>().Scoped();
+        }
+
+        public static IEntraUserResolver CreateEntraUserResolver(IServiceContext ctx)
+        {
+            var config = ctx.GetInstance<IConfigurationSettings>();
+            var loggerFactory = ctx.GetInstance<ILoggerFactory>();
+            return new PrincipalDirectory(config, loggerFactory.CreateLogger<PrincipalDirectory>());
         }
 
         internal static IPrincipalDirectory CreatePrincipalDirectory(IServiceContext ctx)

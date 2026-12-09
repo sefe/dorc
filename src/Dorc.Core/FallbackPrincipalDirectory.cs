@@ -80,12 +80,6 @@ namespace Dorc.Core
                 // Graph health and replay guard-rejected input against the LDAP path.
                 throw;
             }
-            catch (Exception primaryEx) when (IsCallerCancellation(primaryEx))
-            {
-                // Caller cancellation is the caller giving up, not the primary failing — retrying
-                // the same work against AD would outlive the request that asked for it.
-                throw;
-            }
             catch (Exception primaryEx) when (IsPermissionFailure(primaryEx))
             {
                 // Permission/authorization failures (e.g. UnauthorizedAccessException or
@@ -109,23 +103,6 @@ namespace Dorc.Core
 
                 return call(_fallback);
             }
-        }
-
-        internal static bool IsCallerCancellation(Exception ex)
-        {
-            if (ex is not OperationCanceledException oce)
-            {
-                return false;
-            }
-
-            // HttpClient timeouts surface as TaskCanceledException wrapping TimeoutException
-            // (or with an unsignaled token). Treat those as availability failures so fallback runs.
-            if (oce is TaskCanceledException tce && (tce.InnerException is TimeoutException || !tce.CancellationToken.IsCancellationRequested))
-            {
-                return false;
-            }
-
-            return true;
         }
 
         internal static bool IsPermissionFailure(Exception ex)
