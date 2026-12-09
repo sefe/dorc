@@ -1,4 +1,5 @@
 using Dorc.Api.Exceptions;
+using Dorc.Api.Interfaces;
 using Dorc.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Net;
 using System.Text;
@@ -195,6 +197,88 @@ namespace Dorc.Api.Tests
             Assert.IsTrue(context.ExceptionHandled);
             var result = Assert.IsInstanceOfType<BadRequestObjectResult>(context.Result);
             Assert.AreEqual(StatusCodes.Status400BadRequest, result.StatusCode);
+        }
+
+        [TestMethod]
+        public void Registration_WhenDisabled_SelectsWorkerUnavailableClient()
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["WindowsWorker:Enabled"] = "false"
+                })
+                .Build();
+            var services = new ServiceCollection();
+            services.AddSingleton<IConfiguration>(config);
+
+            services.AddWindowsWorkerClient(config);
+
+            using var provider = services.BuildServiceProvider();
+            var client = provider.GetRequiredService<IWindowsWorkerClient>();
+            Assert.IsInstanceOfType<WorkerUnavailableClient>(client);
+        }
+
+        [TestMethod]
+        [DataRow(null)]
+        [DataRow("")]
+        [DataRow("   ")]
+        public void Registration_WhenEnabledWithBlankSharedKey_Throws(string? sharedKey)
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["WindowsWorker:Enabled"] = "true",
+                    ["WindowsWorker:SharedKey"] = sharedKey,
+                    ["WindowsWorker:Url"] = "http://127.0.0.1:5005"
+                })
+                .Build();
+            var services = new ServiceCollection();
+
+            Assert.ThrowsExactly<InvalidOperationException>(() => services.AddWindowsWorkerClient(config));
+        }
+
+        [TestMethod]
+        [DataRow(null)]
+        [DataRow("")]
+        [DataRow("http://10.0.0.5:5005")]
+        [DataRow("https://worker.example.com:5005")]
+        [DataRow("http://[::1]:5005")]
+        [DataRow("ftp://127.0.0.1:5005")]
+        public void Registration_WhenEnabledWithInvalidOrNonLoopbackUrl_Throws(string? url)
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["WindowsWorker:Enabled"] = "true",
+                    ["WindowsWorker:SharedKey"] = "valid-worker-key",
+                    ["WindowsWorker:Url"] = url
+                })
+                .Build();
+            var services = new ServiceCollection();
+
+            Assert.ThrowsExactly<InvalidOperationException>(() => services.AddWindowsWorkerClient(config));
+        }
+
+        [TestMethod]
+        public void Registration_WhenEnabledWithValidLoopbackConfig_SelectsHttpWindowsWorkerClient()
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["WindowsWorker:Enabled"] = "true",
+                    ["WindowsWorker:SharedKey"] = "valid-worker-key",
+                    ["WindowsWorker:Url"] = "http://127.0.0.1:5005/ignored/path"
+                })
+                .Build();
+            var services = new ServiceCollection();
+            services.AddSingleton<IConfiguration>(config);
+            services.AddLogging();
+
+            services.AddWindowsWorkerClient(config);
+
+            using var provider = services.BuildServiceProvider();
+            var client = provider.GetRequiredService<IWindowsWorkerClient>();
+            Assert.IsInstanceOfType<HttpWindowsWorkerClient>(client);
         }
 
         private static WorkerUnavailableExceptionFilter NewFilter()
