@@ -759,7 +759,7 @@ namespace Dorc.Monitor.RequestProcessors
             var (bound, fallback) = identityAdoption.Counts;
 
             logger.LogInformation(
-                "Execution identity adoption for request: {Bound} resolution(s) used an environment's"
+                "Execution identity adoption for request execution: {Bound} resolution(s) used an environment's"
                 + " own identity, {Fallback} fell back to the shared tier default. Every fallback"
                 + " shares one account across its whole tier.",
                 bound,

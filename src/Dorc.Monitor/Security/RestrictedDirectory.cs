@@ -230,18 +230,17 @@ namespace Dorc.Monitor.Security
             }
         }
 
-        private static void RemoveOrQuarantineAbandonedDirectory(
+        internal static void RemoveOrQuarantineAbandonedDirectory(
             DirectoryInfo childInfo,
             Action<string, bool, Exception>? onFailure)
         {
             var quarantined = false;
             try
             {
-                // Strip non-privileged Runner accounts first so even if recursive deletion is
-                // partially blocked by an open handle, the abandoned plan is immediately
-                // quarantined to Monitor/SYSTEM/Administrators only.
-                childInfo.SetAccessControl(BuildSecurity([]));
-                quarantined = true;
+                // Strip non-privileged Runner accounts from the directory and all non-reparse
+                // contents first so even if recursive deletion is partially blocked by an open
+                // handle, leftover files with explicit/protected ACLs are also quarantined.
+                quarantined = TryRevokeNonPrivilegedAccessRecursively(childInfo);
                 childInfo.Delete(recursive: true);
             }
             catch (Exception ex) when (ex is DirectoryNotFoundException)
@@ -250,8 +249,118 @@ namespace Dorc.Monitor.Security
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                // Re-verify that every remaining entry under childInfo has its DACL restricted
+                // before reporting successful quarantine.
+                if (quarantined && childInfo.Exists)
+                {
+                    quarantined = TryRevokeNonPrivilegedAccessRecursively(childInfo);
+                }
+
                 onFailure?.Invoke(childInfo.FullName, quarantined, ex);
             }
+        }
+
+        private static bool TryRevokeNonPrivilegedAccessRecursively(DirectoryInfo rootDir)
+        {
+            if (!rootDir.Exists)
+            {
+                return true;
+            }
+
+            if ((rootDir.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            var allRestricted = true;
+            var dirSecurity = BuildSecurity([]);
+            var fileSecurity = BuildRestrictedFileSecurity();
+
+            try
+            {
+                rootDir.SetAccessControl(dirSecurity);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                allRestricted = false;
+            }
+
+            var stack = new Stack<DirectoryInfo>();
+            stack.Push(rootDir);
+
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                IEnumerable<FileSystemInfo> entries;
+                try
+                {
+                    entries = current.EnumerateFileSystemInfos();
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    continue;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    allRestricted = false;
+                    continue;
+                }
+
+                foreach (var entry in entries)
+                {
+                    try
+                    {
+                        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                        {
+                            allRestricted = false;
+                            continue;
+                        }
+
+                        if (entry is DirectoryInfo subDir)
+                        {
+                            subDir.SetAccessControl(dirSecurity);
+                            stack.Push(subDir);
+                        }
+                        else if (entry is FileInfo file)
+                        {
+                            file.SetAccessControl(fileSecurity);
+                        }
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        // Entry disappeared concurrently.
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        allRestricted = false;
+                    }
+                }
+            }
+
+            return allRestricted;
+        }
+
+        private static FileSecurity BuildRestrictedFileSecurity()
+        {
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+            foreach (var identity in PrivilegedIdentities())
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    identity,
+                    FileSystemRights.FullControl,
+                    AccessControlType.Allow));
+            }
+
+            // Restrict OWNER RIGHTS (S-1-3-4) to ReadPermissions so a non-privileged Runner
+            // that owns a leftover file cannot rewrite its own ACL back open.
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier("S-1-3-4"),
+                FileSystemRights.ReadPermissions,
+                AccessControlType.Allow));
+
+            return security;
         }
 
         private static void RejectReparsePointsInHierarchy(string path)

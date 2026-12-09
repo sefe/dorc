@@ -45,13 +45,18 @@ namespace Dorc.Monitor.Security
 
             if (!Directory.Exists(normalizedRoot))
             {
-                return true;
+                return false;
             }
 
             var lockPath = Path.GetFullPath(Path.Join(normalizedRoot, InstanceLockFileName));
             var expectedPrefix = normalizedRoot + Path.DirectorySeparatorChar;
             var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!lockPath.StartsWith(expectedPrefix, pathComparison))
+            {
+                return false;
+            }
+
+            if (Dorc.Core.Security.PathConfinement.HasExistingReparsePoint(lockPath))
             {
                 return false;
             }
@@ -142,8 +147,18 @@ namespace Dorc.Monitor.Security
                 return resultDir;
             }
 
+            if (!Directory.Exists(planStorageRoot))
+            {
+                RestrictedDirectory.Ensure(planStorageRoot, []);
+            }
+
+            if (!TryAcquireExclusiveRootOwnership(planStorageRoot))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot stage Terraform plan under '{planStorageRoot}' because another Monitor process currently owns this staging root or the lock path cannot be verified.");
+            }
+
             Restrict(planStorageRoot, resultDir, readerIdentity, logger);
-            TryAcquireExclusiveRootOwnership(planStorageRoot);
             ActiveDispatchDirectories.TryAdd(NormalizeDirectoryPath(resultDir), 0);
             return resultDir;
         }
@@ -161,10 +176,15 @@ namespace Dorc.Monitor.Security
             var planStorageRoot = ResolvePlanStorageRoot(dorcProgramDataRoot, instanceScope);
             try
             {
+                if (!Directory.Exists(NormalizeDirectoryPath(planStorageRoot)))
+                {
+                    return;
+                }
+
                 if (!TryAcquireExclusiveRootOwnership(planStorageRoot))
                 {
                     logger.LogWarning(
-                        "Skipping startup reconciliation for Terraform plan storage root '{PlanStorageRoot}' because another Monitor process currently owns it.",
+                        "Skipping startup reconciliation for Terraform plan storage root '{PlanStorageRoot}' because another Monitor process currently owns it or the lock path could not be verified.",
                         planStorageRoot);
                     return;
                 }
@@ -264,6 +284,29 @@ namespace Dorc.Monitor.Security
                     {
                         RestrictedDirectory.ReconcileSharedRootTraverseAccess(expectedRoot);
                     }
+                }
+                else if (OperatingSystem.IsWindows())
+                {
+                    RestrictedDirectory.RemoveOrQuarantineAbandonedDirectory(
+                        dirInfo,
+                        onFailure: (abandonedPath, quarantined, ex) =>
+                        {
+                            if (quarantined)
+                            {
+                                logger.LogWarning(
+                                    ex,
+                                    "Quarantined leftover Terraform plan staging directory '{PlanStorageDir}' after dispatch but could not delete it.",
+                                    abandonedPath);
+                            }
+                            else
+                            {
+                                logger.LogWarning(
+                                    ex,
+                                    "Cleanup of leftover Terraform plan staging directory '{PlanStorageDir}' after dispatch is incomplete: could not revoke Runner access to all remaining artifacts.",
+                                    abandonedPath);
+                            }
+                        });
+                    RestrictedDirectory.ReconcileSharedRootTraverseAccess(expectedRoot);
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

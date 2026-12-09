@@ -288,11 +288,8 @@ builder.Services.AddHostedService<MonitorService>();
 builder.Services.AddTransient<IClaimsPrincipalReader, DirectToolClaimsPrincipalReader>();
 
 IHost host = builder.Build();
-var planStorageInstanceScope = string.IsNullOrWhiteSpace(monitorConfiguration.ServiceName)
-    ? (monitorConfiguration.IsProduction ? "prod" : "nonprod")
-    : monitorConfiguration.ServiceName;
 Dorc.Monitor.Security.TerraformPlanStorage.ReconcileOnStartup(
     DorcProgramData.Root,
     host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TerraformPlanStorage"),
-    planStorageInstanceScope);
+    monitorConfiguration.PlanStorageInstanceScope);
 host.Run();

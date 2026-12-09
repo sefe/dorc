@@ -1524,7 +1524,7 @@ namespace Dorc.Core.Tests
             _configValues = Substitute.For<IConfigValuesPersistentSource>();
             _configValues.GetConfigValue("DORC_NonProdDeployUsername").Returns("svc-shared");
             _configValues.GetConfigValue("DORC_NonProdDeployPassword").Returns("shared-secret");
-            _configValues.GetConfigValue("DORC_Deploy_trading-tier_Username").Returns("svc-trading");
+            _configValues.GetExactKeyConfigValue("DORC_Deploy_trading-tier_Username").Returns("svc-trading");
             _configValues.GetSecureConfigValue("DORC_Deploy_trading-tier_Password").Returns("trading-secret");
 
             _source = new ConfigValueDeploymentCredentialSource(
@@ -1577,13 +1577,24 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void WhitespaceOnlyNamedIdentityUsernameOrPasswordRefusesFailClosed()
         {
-            _configValues.GetConfigValue("DORC_Deploy_blank-pass_Username").Returns("svc-blank");
+            _configValues.GetExactKeyConfigValue("DORC_Deploy_blank-pass_Username").Returns("svc-blank");
             _configValues.GetSecureConfigValue("DORC_Deploy_blank-pass_Password").Returns("   ");
-            _configValues.GetConfigValue("DORC_Deploy_blank-user_Username").Returns("   ");
+            _configValues.GetExactKeyConfigValue("DORC_Deploy_blank-user_Username").Returns("   ");
             _configValues.GetSecureConfigValue("DORC_Deploy_blank-user_Password").Returns("secret");
 
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, "blank-pass"));
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, "blank-user"));
+            Assert.AreEqual((0, 0), _source.ResolutionCounts);
+        }
+
+        [TestMethod]
+        public void CryptographicExceptionDuringNamedLookupRefusesWithoutThrowing()
+        {
+            _configValues.GetExactKeyConfigValue("DORC_Deploy_corrupt-pass_Username").Returns("svc-corrupt");
+            _configValues.GetSecureConfigValue("DORC_Deploy_corrupt-pass_Password")
+                .Returns(_ => throw new System.Security.Cryptography.CryptographicException("bad key"));
+
+            Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, "corrupt-pass"));
             Assert.AreEqual((0, 0), _source.ResolutionCounts);
         }
 
@@ -1600,7 +1611,7 @@ namespace Dorc.Core.Tests
 
             Assert.IsNull(_source.Resolve(DeploymentTier.NonProduction, invalidReference));
 
-            _configValues.DidNotReceive().GetConfigValue($"DORC_Deploy_{invalidReference}_Username");
+            _configValues.DidNotReceive().GetExactKeyConfigValue($"DORC_Deploy_{invalidReference}_Username");
             _configValues.DidNotReceive().GetSecureConfigValue($"DORC_Deploy_{invalidReference}_Password");
             Assert.AreEqual((0, 0), _source.ResolutionCounts);
         }

@@ -305,7 +305,20 @@ namespace Dorc.Api.Controllers
             var domainName = _configurationSettingsEngine.GetConfigurationDomainNameIntra();
 
             if (credential == null)
+            {
+                if (!string.IsNullOrWhiteSpace(executionIdentityReference))
+                {
+                    var safeIdentity = LogText.SingleLine(executionIdentityReference);
+                    var safeSource = LogText.SingleLine(_credentialSource.Description);
+                    return new ApiBoolResult
+                    {
+                        Message = $"Password reset refused: execution identity '{safeIdentity}' could not be resolved from {safeSource}. Bound environments do not fall back to the shared tier account.",
+                        Result = false
+                    };
+                }
+
                 return new ApiBoolResult { Message = "Unable to retrieve DOrc Login details", Result = false };
+            }
 
             return ExecuteImpersonated(
                 credential,

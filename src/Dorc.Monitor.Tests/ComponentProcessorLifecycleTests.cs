@@ -186,7 +186,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void TerraformPlanStorage_CleanupResultDirectory_RemovesEmptyChildAndLeavesNonEmptyChild()
+        public void TerraformPlanStorage_CleanupResultDirectory_RemovesEmptyAndLeftoverNonEmptyChild()
         {
             var tempRoot = Path.Combine(Path.GetTempPath(), "dorc-tf-cleanup-" + Guid.NewGuid().ToString("N"));
             try
@@ -203,7 +203,7 @@ namespace Dorc.Monitor.Tests
                 Dorc.Monitor.Security.TerraformPlanStorage.CleanupResultDirectory(nonEmptyResultDir, tempRoot, logger);
 
                 Assert.IsFalse(Directory.Exists(emptyResultDir));
-                Assert.IsTrue(Directory.Exists(nonEmptyResultDir));
+                Assert.IsFalse(Directory.Exists(nonEmptyResultDir));
             }
             finally
             {

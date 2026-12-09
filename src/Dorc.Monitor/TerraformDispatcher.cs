@@ -73,11 +73,7 @@ namespace Dorc.Monitor
             _environmentsPersistentSource = environmentsPersistentSource;
             this._scriptScopeConfigValues = scriptScopeConfigValues;
             this._credentialSource = credentialSource;
-            this._planStorageInstanceScope = monitorConfiguration is null
-                ? null
-                : (string.IsNullOrWhiteSpace(monitorConfiguration.ServiceName)
-                    ? (monitorConfiguration.IsProduction ? "prod" : "nonprod")
-                    : monitorConfiguration.ServiceName);
+            this._planStorageInstanceScope = monitorConfiguration?.PlanStorageInstanceScope;
             this._sourceConfigurator = new TerraformSourceConfigurator(logger, _configurationSettingsEngine, gitHubHostValidator, sourceHostAllowList);
             this._cloudResourceRegistrar = new TerraformCloudResourceRegistrar(
                 logger,
