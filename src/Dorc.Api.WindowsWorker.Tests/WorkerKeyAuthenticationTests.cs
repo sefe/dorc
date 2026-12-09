@@ -64,6 +64,26 @@ namespace Dorc.Api.WindowsWorker.Tests
         }
 
         [TestMethod]
+        public async Task Handler_SameLengthWrongKey_FailsThenChallengeWritesDocumentedBody()
+        {
+            var sameLengthWrongKey = TestSharedKey[..^1] + "E";
+            Assert.AreEqual(Encoding.UTF8.GetByteCount(TestSharedKey), Encoding.UTF8.GetByteCount(sameLengthWrongKey));
+
+            var handler = await NewHandler(configuredKey: TestSharedKey, withHeader: sameLengthWrongKey);
+
+            var auth = await handler.AuthenticateAsync();
+            Assert.IsFalse(auth.Succeeded);
+            Assert.IsNotNull(auth.Failure);
+            StringAssert.Contains(auth.Failure!.Message, "worker_key_invalid");
+
+            await handler.ChallengeAsync(new AuthenticationProperties());
+
+            var (status, body) = ReadResponse(handler);
+            Assert.AreEqual(StatusCodes.Status401Unauthorized, status);
+            Assert.AreEqual("{\"error\":\"worker_key_invalid\"}", body);
+        }
+
+        [TestMethod]
         public async Task Handler_DifferentLengthKey_Fails()
         {
             // FixedTimeEquals requires equal length — the constant-time check is
