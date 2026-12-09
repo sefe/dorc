@@ -171,6 +171,25 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
+        public void PrimaryThrowsAuthenticationFailedException_RawOrWrapped_NoFallback()
+        {
+            var authEx = new Azure.Identity.AuthenticationFailedException("invalid client secret");
+            var wrapped = new System.Configuration.Provider.ProviderException("Graph auth failed", authEx);
+
+            var primaryRaw = new StubSearcher { Throws = authEx };
+            var fallbackRaw = new StubSearcher { SearchResult = new List<UserElementApiModel> { new() { Username = "bob" } } };
+            Assert.ThrowsExactly<Azure.Identity.AuthenticationFailedException>(
+                () => Build(primaryRaw, fallbackRaw).Search("bob"));
+            Assert.AreEqual(0, fallbackRaw.Calls);
+
+            var primaryWrapped = new StubSearcher { Throws = wrapped };
+            var fallbackWrapped = new StubSearcher { GroupSid = "S-1-5-21-1-2-3-513" };
+            Assert.ThrowsExactly<System.Configuration.Provider.ProviderException>(
+                () => Build(primaryWrapped, fallbackWrapped).GetGroupSidIfUserIsMemberRecursive("alice", "admins", "DOMAIN"));
+            Assert.AreEqual(0, fallbackWrapped.Calls);
+        }
+
+        [TestMethod]
         public void EntraGuidInput_PrimaryThrows_SkipsAdFallback()
         {
             var primary = new StubSearcher { Throws = new InvalidOperationException("graph down") };
