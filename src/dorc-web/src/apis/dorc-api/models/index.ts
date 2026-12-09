@@ -141,3 +141,4 @@ export * from './UserApiModel';
 export * from './UserDbPermissionApiModel';
 export * from './UserPermDto';
 export * from './UserSearchResult';
+export * from './ValidationProblemDetails';
