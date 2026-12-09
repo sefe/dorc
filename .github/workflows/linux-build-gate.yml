@@ -16,11 +16,10 @@ name: Linux Build Gate
 #      merely succeeds is not a gate.
 #   4. Linux test run — the Graph parity suite has no other Linux CI home.
 #
-# System.Management IS checked (layer 1), but reported as a warning rather than an
-# error: the WMI code moves behind the Windows worker at S-005 and still carries
-# CA1416 until then. SC-1b is met when that warning stops appearing and the CA1416
-# backlog list below is empty. Dorc.Api is meanwhile gated against NEW Windows-only
-# sites via that backlog.
+# System.Management is checked (layer 1) as an ERROR since S-005 moved the WMI code
+# behind the Windows worker — SC-1b is reached: the primary compile graph carries no
+# System.Management ref and the CA1416 backlog below is empty, so any reappearance
+# of either is a regression.
 
 on:
   push:
@@ -140,7 +139,8 @@ jobs:
                 $status = 1
               }
               elseif ($id -eq 'System.Management') {
-                Write-Host "::warning::Direct PackageReference 'System.Management' evaluated on $proj — expected until S-005; blocks SC-1b."
+                Write-Host "::error::Direct PackageReference 'System.Management' evaluated on $proj. SC-1b regression."
+                $status = 1
               }
             }
           }
@@ -148,8 +148,6 @@ jobs:
           # 2. C# syntax scan for CA1416 suppression routes (pragmas, SupportedOSPlatform("windows*"), SuppressMessage)
           #    Compared against an explicit baseline of specific existing suppressions; an empty baseline rejects every match.
           $suppressionBaseline = @(
-            'src/Dorc.Core/DaemonStatusProbe.cs|SupportedOSPlatform|DaemonStatusProbe'
-            'src/Dorc.Api/Services/ClaimsTransformer.cs|SupportedOSPlatform|ClaimsTransformer'
             'src/Dorc.Api/Controllers/AccountController.cs|SupportedOSPlatform|AccountController'
             'src/Dorc.Api/Controllers/BundledRequestsController.cs|SupportedOSPlatform|BundledRequestsController'
             'src/Dorc.Api/Controllers/MakeLikeProdController.cs|SupportedOSPlatform|MakeLikeProdController'
@@ -354,17 +352,14 @@ jobs:
           exit $status
 
       # CA1416 promoted to an error: this is what actually catches Windows-only APIs
-      # being used again. Dorc.Core carries one accepted site (DaemonStatusProbe,
-      # guarded via OperatingSystem.IsWindows() in CoreRegistry.cs, removed at S-005).
+      # being used again. Since S-005, Dorc.Core carries no accepted sites.
       - name: Build Dorc.Core (Release, CA1416 = error)
         run: dotnet build src/Dorc.Core/Dorc.Core.csproj -c Release --no-restore --nologo -warnaserror:CA1416
 
       - name: Build Dorc.PersistentData (Release, CA1416 = error)
         run: dotnet build src/Dorc.PersistentData/Dorc.PersistentData.csproj -c Release --no-restore --nologo -warnaserror:CA1416
 
-      # Dorc.Api still holds the pre-S-005 WMI/Registry/ClaimsTransformer backlog, so CA1416
-      # is baselined per (project, source file, call-site API member) with exact occurrence counts.
-      # Adding any new unguarded Windows-only call site — even inside an existing backlog file — fails the gate.
+      # The S-005 backlog is empty: any CA1416 in Dorc.Api is now a failure.
       - name: Build Dorc.Api (Release, CA1416 gated per call-site baseline)
         shell: pwsh
         run: |
@@ -372,28 +367,9 @@ jobs:
           dotnet build src/Dorc.Api/Dorc.Api.csproj -c Release --no-restore --nologo 2>&1 | Tee-Object -FilePath api-build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # Exact per-(project|source|member) call-site counts awaiting S-005/S-007.
-          # S-004 moved RefDataServersController's registry probe to the worker, removing its 4 entries.
+          # Empty since S-005 moved WmiUtil to the worker (and S-007 removed ClaimsTransformer).
           # When empty, any CA1416 warning fails the gate.
-          $baselineCounts = @{
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Program.cs|ClaimsTransformer' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|AuthenticationLevel.Default' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions.Authentication' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions.EnablePrivileges' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions.Impersonation' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ImpersonationLevel.Impersonate' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementBaseObject.this[string]' = 3
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObject' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObject.InvokeMethod(string, ManagementBaseObject, InvokeMethodOptions)' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObjectSearcher' = 2
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObjectSearcher.Get()' = 2
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementPath' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementScope' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementScope.Connect()' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementScope.IsConnected' = 2
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ObjectQuery' = 2
-          }
+          $baselineCounts = @{}
 
           $repoRoot = (Get-Location).Path
           $seenSites = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)

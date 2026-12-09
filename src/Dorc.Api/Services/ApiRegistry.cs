@@ -32,6 +32,9 @@ namespace Dorc.Api.Services
             For<IEntraUserResolver>().Use(ctx => CreateEntraUserResolver(ctx)).Singleton();
             For<IPrincipalDirectory>().Use(ctx => CreatePrincipalDirectory(ctx)).Singleton();
             For<IUserGroupReader>().Use<CachedUserGroupReader>().Singleton();
+
+            // S-005: the Windows-only half of the daemon-status path delegates to the worker.
+            For<IDaemonOperations>().Use<WorkerDaemonOperations>().Scoped();
             For<IPrincipalSearch>().Use<PrincipalSearch>().Scoped();
 
             For<IFileSystemHelper>().Use<FileSystemHelper>();

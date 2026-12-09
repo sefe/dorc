@@ -1,4 +1,4 @@
-﻿using Dorc.Api.Services;
+﻿using Dorc.Api.Interfaces;
 using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
 using Dorc.PersistentData;
@@ -15,15 +15,18 @@ namespace Dorc.Api.Controllers
     public class RefDataAppServersController : ControllerBase
     {
         private readonly IServersPersistentSource _serversPersistentSource;
+        private readonly IWindowsWorkerClient _windowsWorkerClient;
         private readonly ISecurityPrivilegesChecker? _securityPrivilegesChecker;
         private readonly IRolePrivilegesChecker? _rolePrivilegesChecker;
 
         public RefDataAppServersController(
             IServersPersistentSource serversPersistentSource,
+            IWindowsWorkerClient windowsWorkerClient,
             ISecurityPrivilegesChecker? securityPrivilegesChecker = null,
             IRolePrivilegesChecker? rolePrivilegesChecker = null)
         {
             _serversPersistentSource = serversPersistentSource;
+            _windowsWorkerClient = windowsWorkerClient;
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _rolePrivilegesChecker = rolePrivilegesChecker;
         }
@@ -52,9 +55,11 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(string))]
         [SwaggerResponse(StatusCodes.Status403Forbidden, Type = typeof(string))]
         [SwaggerResponse(StatusCodes.Status404NotFound, Type = typeof(string))]
+        [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, Type = typeof(string))]
         [HttpPut]
-        public IActionResult PutServerReboot(string? server = null)
+        public async Task<IActionResult> PutServerReboot(string? server = null)
         {
+            // S-005: the WMI reboot moved to the Windows worker (WmiUtil now lives there).
             if (!string.IsNullOrWhiteSpace(server))
             {
                 if (_securityPrivilegesChecker != null || _rolePrivilegesChecker != null)
@@ -80,8 +85,7 @@ namespace Dorc.Api.Controllers
                     }
                 }
 
-                var wmi = new WmiUtil(server);
-                wmi.Reboot();
+                await _windowsWorkerClient.RebootServerAsync(server);
             }
 
             return StatusCode(StatusCodes.Status200OK, server);

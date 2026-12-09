@@ -10,20 +10,11 @@ namespace Dorc.Core.Lamar
     {
         public CoreRegistry()
         {
-            // DaemonStatusProbe is Windows-only (Service Control Manager) and moves behind the
-            // Windows worker at S-005. Guarded rather than suppressed: OperatingSystem.IsWindows()
-            // is a platform guard CA1416 understands, so this satisfies the analyzer honestly
-            // instead of silencing it. On non-Windows hosts, register a platform-safe fallback so
-            // DaemonStatusController stays resolvable, preserves DB-only reads, and returns 503
-            // for operations requiring the Windows probe.
-            if (OperatingSystem.IsWindows())
-            {
-                For<IDaemonStatusProbe>().Use<DaemonStatusProbe>();
-            }
-            else
-            {
-                For<IDaemonStatusProbe>().Use<UnsupportedPlatformDaemonStatusProbe>();
-            }
+            // Platform-neutral since S-005: DaemonStatusProbe's ServiceController/LogonUser
+            // half moved behind IDaemonOperations (implemented in Dorc.Api by the Windows-
+            // worker client), so the registration no longer needs the IsWindows() guard the
+            // gate used to track here.
+            For<IDaemonStatusProbe>().Use<DaemonStatusProbe>();
 
             For<IDeploymentRequestSubmitter>().Use<DeploymentRequestSubmitter>();
 
