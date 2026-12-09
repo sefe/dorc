@@ -19,7 +19,6 @@ import type {
     AccessControlType,
     AccessSecureApiModel,
     DirectoryPrincipalApiModel,
-    ValidationProblemDetails,
 } from '../models';
 
 export interface AccessControlGetRequest {
