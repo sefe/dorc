@@ -62,17 +62,22 @@ namespace Dorc.Core
 
         internal static string BuildConnectionString(string targetDbServer)
         {
-            if (string.IsNullOrWhiteSpace(targetDbServer)
-                || targetDbServer.Any(ch => ch == ';' || char.IsWhiteSpace(ch) || char.IsControl(ch) || ch == '\'' || ch == '"')
-                || !Regex.IsMatch(targetDbServer, ServerNamePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-                || !HasValidBracketedIpLiteralIfPresent(targetDbServer))
+            if (string.IsNullOrWhiteSpace(targetDbServer))
+            {
+                throw new ArgumentException("Target database server name is invalid.", nameof(targetDbServer));
+            }
+
+            string trimmedTargetDbServer = targetDbServer.Trim();
+            if (trimmedTargetDbServer.Any(ch => ch == ';' || char.IsWhiteSpace(ch) || char.IsControl(ch) || ch == '\'' || ch == '"')
+                || !Regex.IsMatch(trimmedTargetDbServer, ServerNamePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+                || !HasValidBracketedIpLiteralIfPresent(trimmedTargetDbServer))
             {
                 throw new ArgumentException("Target database server name is invalid.", nameof(targetDbServer));
             }
 
             return new SqlConnectionStringBuilder
             {
-                DataSource = targetDbServer,
+                DataSource = trimmedTargetDbServer,
                 InitialCatalog = "master",
                 IntegratedSecurity = true,
                 TrustServerCertificate = true

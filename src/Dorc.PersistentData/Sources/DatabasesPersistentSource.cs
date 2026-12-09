@@ -181,14 +181,14 @@ namespace Dorc.PersistentData.Sources
         public static bool CanParseSqlServerEndpoint(string? serverName) =>
             TryParseSqlServerEndpoint(serverName, out _);
 
-        private static void ValidateSqlServerEndpointForWrite(DatabaseApiModel db)
+        private static void ValidateSqlServerEndpointForWrite(DatabaseApiModel db, DatabaseType? existingDatabaseType = null)
         {
             if (db == null)
             {
                 throw new ArgumentNullException(nameof(db));
             }
 
-            var effectiveType = db.DatabaseType ?? DatabaseType.SqlServer;
+            var effectiveType = db.DatabaseType ?? existingDatabaseType ?? DatabaseType.SqlServer;
             if (effectiveType == DatabaseType.SqlServer
                 && !string.IsNullOrWhiteSpace(db.ServerName)
                 && !CanParseSqlServerEndpoint(db.ServerName))
@@ -852,7 +852,10 @@ namespace Dorc.PersistentData.Sources
 
         public DatabaseApiModel? UpdateDatabase(int id, DatabaseApiModel database, IPrincipal user)
         {
-            ValidateSqlServerEndpointForWrite(database);
+            if (database == null)
+            {
+                throw new ArgumentNullException(nameof(database));
+            }
 
             using (var context = _contextFactory.GetContext())
             {
@@ -868,6 +871,8 @@ namespace Dorc.PersistentData.Sources
 
                 if (existingDatabase == null)
                     return null;
+
+                ValidateSqlServerEndpointForWrite(database, existingDatabase.DatabaseType);
 
                 // Check if another database already exists with the same name and server (excluding current database)
                 var duplicateExists = context.Databases.Any(d =>

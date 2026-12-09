@@ -64,9 +64,11 @@ namespace Dorc.Core.Security
             }
 
             var principalLabel = $"{tier} deployment principal";
-            var principalIdentifier = _vaultReader is Dorc.Core.Secrets.OnePasswordSecretsReader || cancellationToken.CanBeCanceled
-                ? _vaultReader.GetPrincipalIdentifierByItemId(principalItemId.Trim(), principalLabel, cancellationToken)
-                : _vaultReader.GetPrincipalIdentifierByItemId(principalItemId.Trim(), principalLabel);
+            var principalIdentifier = _vaultReader is Dorc.Core.Secrets.OnePasswordSecretsReader
+                ? _vaultReader.GetPrincipalIdentifierByItemId(tier, principalItemId.Trim(), principalLabel, cancellationToken)
+                : cancellationToken.CanBeCanceled
+                    ? _vaultReader.GetPrincipalIdentifierByItemId(principalItemId.Trim(), principalLabel, cancellationToken)
+                    : _vaultReader.GetPrincipalIdentifierByItemId(principalItemId.Trim(), principalLabel);
 
             if (IsAbsentPrincipalIdentifier(principalIdentifier))
             {
@@ -85,9 +87,11 @@ namespace Dorc.Core.Security
             try
             {
                 var verificationLabel = $"{tier} deployment verification";
-                verificationValue = _vaultReader is Dorc.Core.Secrets.OnePasswordSecretsReader || cancellationToken.CanBeCanceled
-                    ? _vaultReader.GetSecureSecret(verificationItemId.Trim(), verificationLabel, cancellationToken)
-                    : _vaultReader.GetSecureSecret(verificationItemId.Trim(), verificationLabel);
+                verificationValue = _vaultReader is Dorc.Core.Secrets.OnePasswordSecretsReader
+                    ? _vaultReader.GetSecureSecret(tier, verificationItemId.Trim(), verificationLabel, cancellationToken)
+                    : cancellationToken.CanBeCanceled
+                        ? _vaultReader.GetSecureSecret(verificationItemId.Trim(), verificationLabel, cancellationToken)
+                        : _vaultReader.GetSecureSecret(verificationItemId.Trim(), verificationLabel);
 
                 bool verificationAbsent = IsAbsentVerificationValue(verificationValue);
 
