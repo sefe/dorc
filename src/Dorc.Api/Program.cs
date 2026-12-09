@@ -204,7 +204,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
 {
     if (registerOwnReader)
     {
-        builder.Services.AddTransient<IClaimsPrincipalReader, OAuthClaimsPrincipalReader>();
+        builder.Services.AddTransient<IClaimsPrincipalReader, ClaimsPrincipalReaderFactory>();
     }
 
     string? authority = configurationSettings.GetOAuthAuthority();
@@ -251,17 +251,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
                     // Entra ID v2 tokens emit app roles in the "roles" claim whereas IdentityServer
                     // emits "role". Mirror "roles" into "role" so User.IsInRole(...) works with
                     // MapInboundClaims = false for both issuers.
-                    if (context.Principal?.Identity is System.Security.Claims.ClaimsIdentity identity)
-                    {
-                        var entraRoles = identity.FindAll("roles").Select(c => c.Value).ToList();
-                        foreach (var r in entraRoles)
-                        {
-                            if (!identity.HasClaim("role", r))
-                            {
-                                identity.AddClaim(new System.Security.Claims.Claim("role", r));
-                            }
-                        }
-                    }
+                    OAuthTokenAuthorization.NormalizeEntraRoles(context.Principal);
                     return Task.CompletedTask;
                 }
             };
@@ -301,10 +291,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
             // In OAuth-only mode (Negotiate/WinAuth removed in S-007) every request is bearer.
             // Accept both IdentityServer ("scope") and Entra ID v2 ("scp") scope claims.
             policy.RequireAssertion(context =>
-                context.User.FindAll("scope")
-                    .Concat(context.User.FindAll("scp"))
-                    .Any(c =>
-                        c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope)));
+                OAuthTokenAuthorization.HasRequiredScope(context.User, dorcApiGlobalScope));
         });
     });
 }
@@ -363,52 +350,7 @@ static void AddSwaggerGen(IServiceCollection services, IConfigurationSettings co
 // which IWindowsWorkerClient implementation is registered. On Linux installs (or any
 // install where the worker isn't deployed) the null impl throws WorkerUnavailableException
 // from every method, and WorkerUnavailableExceptionFilter renders the documented 503 body.
-var workerEnabled = builder.Configuration.GetValue<bool>("WindowsWorker:Enabled");
-if (workerEnabled)
-{
-    var sharedKey = builder.Configuration["WindowsWorker:SharedKey"];
-    if (string.IsNullOrWhiteSpace(sharedKey))
-    {
-        throw new InvalidOperationException(
-            "WindowsWorker:Enabled=true but WindowsWorker:SharedKey is missing or blank.");
-    }
-
-    var url = builder.Configuration["WindowsWorker:Url"];
-    if (string.IsNullOrWhiteSpace(url))
-    {
-        throw new InvalidOperationException("WindowsWorker:Enabled=true but WindowsWorker:Url is missing");
-    }
-
-    if (!Uri.TryCreate(url, UriKind.Absolute, out var workerUri)
-        || (workerUri.Scheme != Uri.UriSchemeHttp && workerUri.Scheme != Uri.UriSchemeHttps)
-        || !workerUri.IsLoopback
-        || workerUri.HostNameType == UriHostNameType.IPv6)
-    {
-        throw new InvalidOperationException(
-            $"WindowsWorker:Url must be an IPv4 loopback http(s) address (got '{url}').");
-    }
-
-    var workerBaseAddress = new Uri(workerUri.GetLeftPart(UriPartial.Authority) + "/");
-
-    builder.Services.AddTransient<WorkerKeyDelegatingHandler>();
-    builder.Services
-        .AddHttpClient<IWindowsWorkerClient, HttpWindowsWorkerClient>(client =>
-        {
-            client.BaseAddress = workerBaseAddress;
-            client.Timeout = TimeSpan.FromSeconds(30);
-        })
-        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-        {
-            AllowAutoRedirect = false,
-            UseProxy = false
-        })
-        .RedactLoggedHeaders(new[] { WorkerKeyDelegatingHandler.HeaderName })
-        .AddHttpMessageHandler<WorkerKeyDelegatingHandler>();
-}
-else
-{
-    builder.Services.AddSingleton<IWindowsWorkerClient, WorkerUnavailableClient>();
-}
+builder.Services.AddWindowsWorkerClient(builder.Configuration);
 
 builder.Services
     .AddControllers(opts =>
