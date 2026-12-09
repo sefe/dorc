@@ -150,8 +150,17 @@ namespace Dorc.Monitor
                 var configuredScriptRoot = _configValuesPersistentSource.GetConfigValue(
                     PropertyValueScopeOptionsFixed.ScriptRoot,
                     string.Empty);
-                if (!_sourceConfigurator.VerifySharedFolderConfinement(component, project, properties, configuredScriptRoot))
+                if (!_sourceConfigurator.VerifySharedFolderConfinement(
+                        component,
+                        project,
+                        properties,
+                        configuredScriptRoot,
+                        out var refusalMessage))
                 {
+                    if (!string.IsNullOrWhiteSpace(refusalMessage))
+                    {
+                        resultLogBuilder?.AppendLine(refusalMessage);
+                    }
                     isScriptExecutionSuccessful = false;
                     return isScriptExecutionSuccessful;
                 }

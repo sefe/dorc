@@ -56,6 +56,18 @@ namespace Dorc.Core.Configuration
             GetPrincipalIdentifierByItemId(itemId, entryLabel);
 
         /// <summary>
+        /// Gets a non-secret principal identifier (username) for a specific deployment tier,
+        /// allowing hosts that serve both tiers (such as the API) to use independently scoped
+        /// vault credentials per tier.
+        /// </summary>
+        string GetPrincipalIdentifierByItemId(
+            Security.DeploymentTier tier,
+            string itemId,
+            string entryLabel,
+            System.Threading.CancellationToken cancellationToken = default) =>
+            GetPrincipalIdentifierByItemId(itemId, entryLabel, cancellationToken);
+
+        /// <summary>
         /// Gets a secret intended for password authentication as a read-only
         /// <see cref="SecureString"/> that the caller owns and must dispose.
         /// </summary>
@@ -79,5 +91,17 @@ namespace Dorc.Core.Configuration
             string entryLabel,
             System.Threading.CancellationToken cancellationToken) =>
             GetSecureSecret(itemId, entryLabel);
+
+        /// <summary>
+        /// Gets a secret intended for password authentication for a specific deployment tier,
+        /// allowing hosts that serve both tiers (such as the API) to use independently scoped
+        /// vault credentials per tier.
+        /// </summary>
+        SecureString GetSecureSecret(
+            Security.DeploymentTier tier,
+            string itemId,
+            string entryLabel,
+            System.Threading.CancellationToken cancellationToken = default) =>
+            GetSecureSecret(itemId, entryLabel, cancellationToken);
     }
 } 

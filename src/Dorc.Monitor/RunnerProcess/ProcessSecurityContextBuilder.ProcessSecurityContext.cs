@@ -27,6 +27,7 @@ namespace Dorc.Monitor.RunnerProcess
             public IntPtr LocallyLoggedOnUserToken =>
                 this.locallyLoggedOnUserToken.DangerousGetHandle();
             public string PrincipalSid { get; }
+            internal SafeAccessTokenHandle LogonToken => this.logonToken;
             public Interop.Windows.Kernel32.Interop.Kernel32.SECURITY_ATTRIBUTES ProcessAttributes;
             public Interop.Windows.Kernel32.Interop.Kernel32.SECURITY_ATTRIBUTES ThreadAttributes;
 

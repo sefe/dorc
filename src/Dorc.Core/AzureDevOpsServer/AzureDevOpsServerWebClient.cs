@@ -389,7 +389,10 @@ namespace Dorc.Core.AzureDevOpsServer
 
                 var targetPath = localPath.EndsWith($"\\{sanitizedFileName}", StringComparison.OrdinalIgnoreCase)
                     ? localPath
-                    : Path.Combine(localPath, sanitizedFileName);
+                    : Path.Join(localPath, sanitizedFileName);
+
+                if (Security.PathConfinement.HasExistingReparsePoint(targetPath))
+                    return null;
 
                 var dirInfo = new DirectoryInfo(Path.GetDirectoryName(targetPath) ?? string.Empty);
                 if (!dirInfo.Exists)

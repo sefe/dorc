@@ -694,7 +694,7 @@ namespace Dorc.Core.Tests
                     GitHubRunId = "555",
                     GitHubToken = "ghp_secret_token",
                     GitHubApiBaseUrl = "https://api.github.com",
-                    AllowedArtefactHosts = new List<string> { "github.com" }
+                    AllowedArtefactHosts = new List<string> { "github.com", "actions.githubusercontent.com" }
                 };
 
                 await provider.ProvisionCodeAsync(scriptGroup, workingDir, CancellationToken.None);
@@ -704,6 +704,20 @@ namespace Dorc.Core.Tests
                 Assert.AreEqual("ghp_secret_token", seenRequests[0].Authorization?.Parameter);
                 Assert.AreEqual("ghp_secret_token", seenRequests[1].Authorization?.Parameter);
                 Assert.IsNull(seenRequests[2].Authorization, "Redirect to blob/CDN must not receive GitHub Bearer token.");
+
+                // Redirect to CDN must be refused when the CDN host is not in AllowedArtefactHosts.
+                var unlistedGroup = new ScriptGroup
+                {
+                    GitHubOwner = "myorg",
+                    GitHubRepo = "myrepo",
+                    GitHubRunId = "555",
+                    GitHubToken = "ghp_secret_token",
+                    GitHubApiBaseUrl = "https://api.github.com",
+                    AllowedArtefactHosts = new List<string> { "github.com" }
+                };
+                var redirectRefusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                    provider.ProvisionCodeAsync(unlistedGroup, workingDir, CancellationToken.None));
+                StringAssert.Contains(redirectRefusal.Message, "pipelines.actions.githubusercontent.com");
             }
             finally
             {
@@ -755,7 +769,7 @@ namespace Dorc.Core.Tests
                     "https://dev.azure.com/myorg/proj/_apis/build/builds/1/artifacts?artifactName=drop&$format=zip",
                     workingDir,
                     "entra-bearer-secret",
-                    new List<string> { "dev.azure.com" },
+                    new List<string> { "dev.azure.com", "vsblobprod.blob.core.windows.net" },
                     CancellationToken.None);
 
                 Assert.IsTrue(downloaded);
@@ -763,6 +777,29 @@ namespace Dorc.Core.Tests
                 Assert.AreEqual(2, seenRequests.Count);
                 Assert.AreEqual("entra-bearer-secret", seenRequests[0].Authorization?.Parameter);
                 Assert.IsNull(seenRequests[1].Authorization, "Redirect to Azure Blob storage must not receive Entra Bearer token.");
+
+                // Redirect to blob storage must be refused when the redirect host is not allow-listed.
+                var redirectRefusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                    provider.DownloadFromUrlAsync(
+                        "https://dev.azure.com/myorg/proj/_apis/build/builds/1/artifacts?artifactName=drop&$format=zip",
+                        workingDir,
+                        "entra-bearer-secret",
+                        new List<string> { "dev.azure.com" },
+                        CancellationToken.None));
+                StringAssert.Contains(redirectRefusal.Message, "vsblobprod.blob.core.windows.net");
+
+                // ProvisionCodeAsync must reject Azure API metadata calls when dev.azure.com is not allow-listed.
+                var unpermittedGroup = new ScriptGroup
+                {
+                    AzureOrganization = "myorg",
+                    AzureProjects = "proj",
+                    AzureBuildId = "1",
+                    AzureBearerToken = "entra-bearer-secret",
+                    AllowedArtefactHosts = new List<string> { "other.corp.internal" }
+                };
+                var metadataRefusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                    provider.ProvisionCodeAsync(unpermittedGroup, workingDir, CancellationToken.None));
+                StringAssert.Contains(metadataRefusal.Message, "dev.azure.com");
             }
             finally
             {
