@@ -785,7 +785,7 @@ namespace Dorc.Monitor.RequestProcessors
 
         private void SetUpDeploymentLogDirAsProperty(IReadOnlyList<ConfigValueApiModel> allConfigValues)
         {
-            var configValue = allConfigValues.FirstOrDefault(
+            var configValue = allConfigValues.SingleOrDefault(
                 c => string.Equals(c.Key?.TrimEnd(' '), "DeploymentLogDir", StringComparison.OrdinalIgnoreCase));
             if ((configValue != null && _scriptScopeConfigValues.IsWithheld(configValue))
                 || _scriptScopeConfigValues.IsWithheld(PropertyValueScopeOptionsFixed.DeploymentLogDir))
@@ -804,7 +804,7 @@ namespace Dorc.Monitor.RequestProcessors
 
         private string ResolveAndSetUpScriptRootAsProperty(IReadOnlyList<ConfigValueApiModel> allConfigValues)
         {
-            var configValue = allConfigValues.FirstOrDefault(
+            var configValue = allConfigValues.SingleOrDefault(
                 c => string.Equals(c.Key?.TrimEnd(' '), "ScriptRoot", StringComparison.OrdinalIgnoreCase));
             if ((configValue != null && _scriptScopeConfigValues.IsWithheld(configValue))
                 || _scriptScopeConfigValues.IsWithheld(PropertyValueScopeOptionsFixed.ScriptRoot))

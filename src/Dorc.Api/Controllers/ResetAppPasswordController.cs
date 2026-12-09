@@ -171,7 +171,7 @@ namespace Dorc.Api.Controllers
                 .ToList();
 
             var environmentNamesByDbId = new Dictionary<int, HashSet<string>>();
-            var isProdByEnvironmentName = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var allInstanceEnvironmentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var instanceDb in instanceDatabases)
             {
@@ -181,7 +181,25 @@ namespace Dorc.Api.Controllers
                 }
 
                 var mappedEnvironmentNames = GetMappedEnvironmentNames(instanceDb, environmentNamesByDbId);
-                if (mappedEnvironmentNames.Any(mappedEnv => IsProductionEnvironment(mappedEnv, isProdByEnvironmentName)))
+                foreach (var mappedEnv in mappedEnvironmentNames)
+                {
+                    allInstanceEnvironmentNames.Add(mappedEnv);
+                }
+            }
+
+            var isProdByEnvironmentName = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            if (allInstanceEnvironmentNames.Count > 0)
+            {
+                var batchFlags = _environmentsPersistentSource.GetEnvironmentsIsProd(allInstanceEnvironmentNames);
+                if (batchFlags != null)
+                {
+                    foreach (var kvp in batchFlags)
+                    {
+                        isProdByEnvironmentName[kvp.Key] = kvp.Value;
+                    }
+                }
+
+                if (allInstanceEnvironmentNames.Any(mappedEnv => IsProductionEnvironment(mappedEnv, isProdByEnvironmentName)))
                 {
                     return false;
                 }

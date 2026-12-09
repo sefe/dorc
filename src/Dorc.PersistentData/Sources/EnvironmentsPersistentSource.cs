@@ -880,6 +880,46 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             }
         }
 
+        public IReadOnlyDictionary<string, bool> GetEnvironmentsIsProd(IEnumerable<string> envNames)
+        {
+            var distinctNames = (envNames ?? Enumerable.Empty<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            if (distinctNames.Count == 0)
+            {
+                return result;
+            }
+
+            foreach (var name in distinctNames)
+            {
+                result[name] = false;
+            }
+
+            var lowerNames = distinctNames.Select(n => n.ToLowerInvariant()).ToList();
+
+            using (var context = contextFactory.GetContext())
+            {
+                var rows = context.Environments
+                    .AsNoTracking()
+                    .Where(e => e.Name != null && lowerNames.Contains(e.Name.ToLower()))
+                    .Select(e => new { e.Name, e.IsProd })
+                    .ToList();
+
+                foreach (var row in rows)
+                {
+                    if (!string.IsNullOrWhiteSpace(row.Name))
+                    {
+                        result[row.Name] = row.IsProd;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         public bool EnvironmentIsSecure(string envName)
         {
             using (var context = contextFactory.GetContext())
