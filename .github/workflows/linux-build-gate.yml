@@ -146,13 +146,9 @@ jobs:
           }
 
           # 2. C# syntax scan for CA1416 suppression routes (pragmas, SupportedOSPlatform("windows*"), SuppressMessage)
-          #    Compared against an explicit baseline of specific existing suppressions; an empty baseline rejects every match.
-          $suppressionBaseline = @(
-            'src/Dorc.Api/Controllers/AccountController.cs|SupportedOSPlatform|AccountController'
-            'src/Dorc.Api/Controllers/BundledRequestsController.cs|SupportedOSPlatform|BundledRequestsController'
-            'src/Dorc.Api/Controllers/MakeLikeProdController.cs|SupportedOSPlatform|MakeLikeProdController'
-            'src/Dorc.Api/Controllers/ResetAppPasswordController.cs|SupportedOSPlatform|ResetAppPasswordController'
-          )
+          #    Empty since S-006: ResetAppPasswordController's impersonation moved to the worker, and
+          #    AccountController / BundledRequestsController / MakeLikeProdController attributes were stripped.
+          $suppressionBaseline = @()
           $baselineSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
           foreach ($entry in $suppressionBaseline) { [void]$baselineSet.Add($entry) }
 

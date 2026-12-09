@@ -8,8 +8,21 @@
     <AssemblyName>Dorc.Api.WindowsWorker</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Azure.Core" Version="1.59.0" />
+    <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.7" />
+    <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="9.0.10" />
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.19.0" />
+    <PackageReference Include="System.Configuration.ConfigurationManager" Version="9.0.10" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.19.0" />
     <PackageReference Include="System.Management" Version="9.0.10" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.10" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="9.0.10" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Dorc.Core\Interfaces\ISqlUserPasswordReset.cs" Link="Services\ISqlUserPasswordReset.cs" />
+    <Compile Include="..\Dorc.Core\SqlUserPasswordReset.cs" Link="Services\SqlUserPasswordReset.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Dorc.ApiModel\Dorc.ApiModel.csproj" />

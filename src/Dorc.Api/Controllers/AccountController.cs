@@ -3,14 +3,13 @@ using Dorc.Core.Account.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Swashbuckle.AspNetCore.Annotations;
-using System.Runtime.Versioning;
+using System.Net;
 
 namespace Dorc.Api.Controllers
 {
     [Authorize]
     [ApiController]
     [Route("[controller]")]
-    [SupportedOSPlatform("windows")]
     public class AccountController : Controller
     {
         internal const string UserLanIdIsRequiredExplanation = "User LanId is required.";
