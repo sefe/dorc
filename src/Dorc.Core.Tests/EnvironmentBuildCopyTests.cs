@@ -313,7 +313,8 @@ namespace Dorc.Core.Tests
                 configSettings,
                 daemonAudit,
                 serversAudit,
-                claimsReader);
+                claimsReader,
+                Substitute.For<Dorc.Core.Security.IDeploymentCredentialSource>());
 
             var user = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("TestAuth"));
 
