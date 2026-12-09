@@ -9,7 +9,7 @@ namespace Dorc.Api.WindowsWorker.Controllers
     // Probing and state changes run under LogonUser impersonation of the environment's
     // deploy account, which the primary resolves and sends per-request; the loopback bind
     // plus X-Worker-Key are the transport boundary (HLPS D-1/D-3).
-    [Authorize(WorkerKeyAuthorizationPolicies.FromPrimary)]
+    [Authorize(Policy = WorkerKeyAuthorizationPolicies.FromPrimary)]
     [ApiController]
     [Route("daemons")]
     public class DaemonsController : ControllerBase
