@@ -18,10 +18,6 @@ namespace Dorc.Monitor
         {
             var credential = credentialSource is DeploymentCredentialSource || cancellationToken.CanBeCanceled
                 ? credentialSource.Resolve(tier, identityReference, cancellationToken)
-                    ?? (!cancellationToken.IsCancellationRequested
-                        && credentialSource is not DeploymentCredentialSource
-                            ? credentialSource.Resolve(tier, identityReference)
-                            : null)
                 : credentialSource.Resolve(tier, identityReference);
             if (credential == null)
             {

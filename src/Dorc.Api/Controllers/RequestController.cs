@@ -344,7 +344,8 @@ namespace Dorc.Api.Controllers
                         {
                             Id = r.DeploymentResultId!.Value,
                             RequestId = requestId,
-                            ComponentName = r.ComponentName
+                            ComponentName = r.ComponentName,
+                            Log = r.Log
                         }).ToList();
 
                         _deploymentLogService.EnrichDeploymentResultsWithLogs(tempResults, 3);
@@ -355,7 +356,7 @@ namespace Dorc.Api.Controllers
                                 .FirstOrDefault(r => r.DeploymentResultId == tempResult.Id);
                             if (attemptResult != null)
                             {
-                                attemptResult.Log = MergeOpenSearchAndPersistedLog(tempResult.Log, attemptResult.Log);
+                                attemptResult.Log = MergeOpenSearchAndPersistedLog(tempResult.Log, attemptResult.Log, previewOnly: true);
                             }
                         }
                     }
@@ -393,13 +394,9 @@ namespace Dorc.Api.Controllers
                 }
 
                 var openSearchLog = _deploymentLogService.GetLogsForSingleResult(requestId, deploymentResultId);
-                var archivedLog = _requestsPersistentSource
-                    .GetAttemptsForRequest(requestId)
-                    .SelectMany(a => a.ComponentResults)
-                    .LastOrDefault(r => r.DeploymentResultId == deploymentResultId)
-                    ?.Log;
+                var archivedLog = _requestsPersistentSource.GetLatestAttemptResultLog(requestId, deploymentResultId);
 
-                var mergedLog = MergeOpenSearchAndPersistedLog(openSearchLog, archivedLog);
+                var mergedLog = MergeOpenSearchAndPersistedLog(openSearchLog, archivedLog, previewOnly: false);
                 if (string.IsNullOrEmpty(mergedLog))
                 {
                     return Ok("No logs found in OpenSearch for this result.");
@@ -414,7 +411,7 @@ namespace Dorc.Api.Controllers
             }
         }
 
-        private static string? MergeOpenSearchAndPersistedLog(string? openSearchLog, string? persistedLog)
+        private static string? MergeOpenSearchAndPersistedLog(string? openSearchLog, string? persistedLog, bool previewOnly)
         {
             const string openSearchUnavailableSentinel = "No logs in the OpenSearch or it is unavailable.";
             bool hasPersisted = !string.IsNullOrWhiteSpace(persistedLog);
@@ -426,12 +423,35 @@ namespace Dorc.Api.Controllers
                 return persistedLog;
             }
 
-            if (hasOpenSearch && hasPersisted && !openSearchLog!.Contains(persistedLog!.Trim(), StringComparison.Ordinal))
+            if (hasOpenSearch && hasPersisted)
             {
-                return openSearchLog + System.Environment.NewLine + persistedLog;
+                var suffix = previewOnly ? GetLastNonEmptyLine(persistedLog) : persistedLog;
+                if (!string.IsNullOrWhiteSpace(suffix) && !openSearchLog!.Contains(suffix.Trim(), StringComparison.Ordinal))
+                {
+                    return openSearchLog + System.Environment.NewLine + suffix;
+                }
             }
 
             return openSearchLog;
+        }
+
+        private static string? GetLastNonEmptyLine(string? log)
+        {
+            if (string.IsNullOrWhiteSpace(log))
+            {
+                return null;
+            }
+
+            var lines = log.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                if (!string.IsNullOrWhiteSpace(lines[i]))
+                {
+                    return lines[i];
+                }
+            }
+
+            return null;
         }
 
 

@@ -688,7 +688,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             {
                 using (var context = contextFactory.GetContext())
                 {
-                    EnvironmentApiModel ApplyUpdate()
+                    (EnvironmentApiModel Result, bool Changed) ApplyUpdate()
                     {
                         var environment = context.Environments.SingleOrDefault(e => e.Id == environmentId);
                         if (environment == null)
@@ -699,7 +699,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                         var oldReference = environment.ExecutionIdentityReference;
                         if (string.Equals(oldReference, normalizedReference, StringComparison.Ordinal))
                         {
-                            return MapToEnvironmentApiModel(environment);
+                            return (MapToEnvironmentApiModel(environment), false);
                         }
 
                         var username = _claimsPrincipalReader.GetUserFullDomainName(user);
@@ -719,29 +719,37 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                         environment.ExecutionIdentityReference = normalizedReference;
                         context.SaveChanges();
 
-                        logger.LogInformation(
-                            "Execution identity reference for environment '{EnvironmentName}' (Id: {EnvironmentId}) updated to '{IdentityReference}'.",
-                            LogText.SingleLine(environment.Name),
-                            environment.Id,
-                            LogText.SingleLine(normalizedReference ?? "<tier-default>"));
-
-                        return MapToEnvironmentApiModel(environment);
+                        return (MapToEnvironmentApiModel(environment), true);
                     }
 
+                    (EnvironmentApiModel Result, bool Changed) outcome;
                     if (context is DeploymentContext dbContext && dbContext.Database.IsRelational())
                     {
                         var strategy = dbContext.Database.CreateExecutionStrategy();
-                        return strategy.Execute(() =>
+                        outcome = strategy.Execute(() =>
                         {
                             dbContext.ChangeTracker.Clear();
                             using var transaction = dbContext.Database.BeginTransaction(System.Data.IsolationLevel.Serializable);
-                            var result = ApplyUpdate();
+                            var updated = ApplyUpdate();
                             transaction.Commit();
-                            return result;
+                            return updated;
                         });
                     }
+                    else
+                    {
+                        outcome = ApplyUpdate();
+                    }
 
-                    return ApplyUpdate();
+                    if (outcome.Changed)
+                    {
+                        logger.LogInformation(
+                            "Execution identity reference for environment '{EnvironmentName}' (Id: {EnvironmentId}) updated to '{IdentityReference}'.",
+                            LogText.SingleLine(outcome.Result.EnvironmentName),
+                            outcome.Result.EnvironmentId,
+                            LogText.SingleLine(normalizedReference ?? "<tier-default>"));
+                    }
+
+                    return outcome.Result;
                 }
             }
         }
@@ -878,6 +886,46 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                 var env = EnvironmentUnifier.GetEnvironment(context, envName);
                 return env != null && env.IsProd;
             }
+        }
+
+        public IReadOnlyDictionary<string, bool> GetEnvironmentsIsProd(IEnumerable<string> envNames)
+        {
+            var distinctNames = (envNames ?? Enumerable.Empty<string>())
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            if (distinctNames.Count == 0)
+            {
+                return result;
+            }
+
+            foreach (var name in distinctNames)
+            {
+                result[name] = false;
+            }
+
+            var lowerNames = distinctNames.Select(n => n.ToLowerInvariant()).ToList();
+
+            using (var context = contextFactory.GetContext())
+            {
+                var rows = context.Environments
+                    .AsNoTracking()
+                    .Where(e => e.Name != null && lowerNames.Contains(e.Name.ToLower()))
+                    .Select(e => new { e.Name, e.IsProd })
+                    .ToList();
+
+                foreach (var row in rows)
+                {
+                    if (!string.IsNullOrWhiteSpace(row.Name))
+                    {
+                        result[row.Name] = row.IsProd;
+                    }
+                }
+            }
+
+            return result;
         }
 
         public bool EnvironmentIsSecure(string envName)

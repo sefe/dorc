@@ -96,10 +96,12 @@ namespace Dorc.Monitor.RunnerProcess
 
                 // Named from the token Windows issued, not from the configured credential: the
                 // token is what the Runner will run as, and the configured record is the one
-                // thing this class must not write anywhere.
+                // thing this class must not write anywhere. SID-to-account translation is
+                // best-effort so a lookup failure cannot abort deployment after a valid logon.
                 using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
                 {
-                    this.logger.LogInformation("Logon succeeded for account '{Account}'.", identity.Name);
+                    var accountLabel = TryGetIdentityName(identity) ?? identity.User?.Value ?? "<unknown>";
+                    this.logger.LogInformation("Logon succeeded for account '{Account}'.", accountLabel);
                 }
 
                 var acquiredToken = token;
@@ -114,6 +116,18 @@ namespace Dorc.Monitor.RunnerProcess
             finally
             {
                 token?.Dispose();
+            }
+        }
+
+        private static string? TryGetIdentityName(WindowsIdentity identity)
+        {
+            try
+            {
+                return identity.Name;
+            }
+            catch (Exception ex) when (ex is IdentityNotMappedException or SystemException)
+            {
+                return null;
             }
         }
 
