@@ -122,18 +122,19 @@ namespace Dorc.Api.Tests.Controllers
             _bundledRequestsPersistentSource.DidNotReceive().DeleteRequestFromBundle(Arg.Any<int>());
         }
 
+        private sealed class CapturingLogger : ILogger<BundledRequestsController>
+        {
+            public List<string> Messages { get; } = new();
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+                => Messages.Add(formatter(state, exception));
+        }
+
         [TestMethod]
         public void GetRequestsForBundle_WhenSourceThrows_SanitizesBundleNameInErrorLog()
         {
-            var captured = new List<string>();
-            var logger = Substitute.For<ILogger<BundledRequestsController>>();
-            logger.When(l => l.Log(
-                    Arg.Any<LogLevel>(),
-                    Arg.Any<EventId>(),
-                    Arg.Any<object>(),
-                    Arg.Any<Exception?>(),
-                    Arg.Any<Func<object, Exception?, string>>()))
-                .Do(ci => captured.Add(ci.ArgAt<object>(2)?.ToString() ?? string.Empty));
+            var logger = new CapturingLogger();
 
             var controller = new BundledRequestsController(logger, _bundledRequestsPersistentSource, _securityPrivilegesChecker)
             {
@@ -147,8 +148,8 @@ namespace Dorc.Api.Tests.Controllers
             var result = controller.GetRequestsForBundle("evil\r\nforged");
 
             Assert.IsInstanceOfType(result, typeof(BadRequestObjectResult));
-            Assert.IsTrue(captured.Any(m => m.Contains("evil__forged") && !m.Contains('\r') && !m.Contains('\n')),
-                $"Expected sanitized log message without CR/LF, got: {string.Join(" | ", captured)}");
+            Assert.IsTrue(logger.Messages.Any(m => m.Contains("evil__forged") && !m.Contains('\r') && !m.Contains('\n')),
+                $"Expected sanitized log message without CR/LF, got: {string.Join(" | ", logger.Messages)}");
         }
     }
 }
