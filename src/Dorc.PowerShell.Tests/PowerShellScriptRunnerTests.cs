@@ -22,7 +22,7 @@ public class PowerShellScriptRunnerTests
 
         Directory.CreateDirectory(evidenceDirectory);
         File.WriteAllText(
-            Path.Combine(evidenceDirectory, "0.json"),
+            Path.Join(evidenceDirectory, "0.json"),
             JsonSerializer.Serialize(new PowerShellEvidence
             {
                 RequestId = requestId,
@@ -51,11 +51,11 @@ public class PowerShellScriptRunnerTests
         var mockFileLogger = Substitute.For<ILogger>();
         mockLogger.FileLogger.Returns(mockFileLogger);
 
-        var workDir = Path.Combine(Path.GetTempPath(), $"ps_runner_test_{Guid.NewGuid():N}");
-        var scriptFile = Path.Combine(workDir, "test_progress.ps1");
+        var workDir = Path.Join(Path.GetTempPath(), $"ps_runner_test_{Guid.NewGuid():N}");
+        var scriptFile = Path.Join(workDir, "test_progress.ps1");
         try
         {
-            var contract = PrepareEvidenceContract(Path.Combine(workDir, "evidence"), scriptFile);
+            var contract = PrepareEvidenceContract(Path.Join(workDir, "evidence"), scriptFile);
             var runner = new PowerShellScriptRunner(mockLogger, contract);
 
             // Script that emits progress records — this caused InvalidCastException before the fix
@@ -93,11 +93,11 @@ Write-Output 'Done'
         var mockFileLogger = Substitute.For<ILogger>();
         mockLogger.FileLogger.Returns(mockFileLogger);
 
-        var workDir = Path.Combine(Path.GetTempPath(), $"ps_runner_test_{Guid.NewGuid():N}");
-        var scriptFile = Path.Combine(workDir, "test_allstreams.ps1");
+        var workDir = Path.Join(Path.GetTempPath(), $"ps_runner_test_{Guid.NewGuid():N}");
+        var scriptFile = Path.Join(workDir, "test_allstreams.ps1");
         try
         {
-            var contract = PrepareEvidenceContract(Path.Combine(workDir, "evidence"), scriptFile);
+            var contract = PrepareEvidenceContract(Path.Join(workDir, "evidence"), scriptFile);
             var runner = new PowerShellScriptRunner(mockLogger, contract);
 
             File.WriteAllText(scriptFile, @"
@@ -137,7 +137,7 @@ Write-Output 'OutputMessage'
     {
         var mockLogger = Substitute.For<IRunnerLogger>();
         var runner = new PowerShellScriptRunner(mockLogger);
-        var collection = new PSDataCollection<ProgressRecord>();
+        using var collection = new PSDataCollection<ProgressRecord>();
 
         runner.Powershell_Progress_DataAdded(null, CreateDataAddedEventArgs(0));
         runner.Powershell_Progress_DataAdded("not-a-collection", CreateDataAddedEventArgs(0));
