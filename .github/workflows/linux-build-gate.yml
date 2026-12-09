@@ -290,7 +290,7 @@ jobs:
             'src/Dorc.PersistentData' = @(
               'Microsoft.SqlServer.SqlManagementObjects->System.Management'
             )
-            'src/Dorc.Api' = $coreEdges
+            'src/Dorc.Api' = @($coreEdges + 'Microsoft.AspNetCore.Authentication.Negotiate->System.DirectoryServices.Protocols')
           }
 
           $status = 0
