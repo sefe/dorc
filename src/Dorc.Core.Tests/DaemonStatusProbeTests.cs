@@ -79,7 +79,7 @@ namespace Dorc.Core.Tests
             _configValues.GetConfigValue("DORC_NonProdDeployUsername").Returns((string?)null);
             _configValues.GetConfigValue("DORC_NonProdDeployPassword").Returns((string?)null);
 
-            var result = _probe.GetDaemonStatuses(7);
+            var result = _probe.GetDaemonStatuses(7, new ClaimsPrincipal());
 
             Assert.AreEqual(1, result.Count);
             Assert.IsNull(result[0].Status);
@@ -105,7 +105,7 @@ namespace Dorc.Core.Tests
                     };
                 });
 
-            var result = _probe.GetDaemonStatuses(7);
+            var result = _probe.GetDaemonStatuses(7, new ClaimsPrincipal());
 
             Assert.AreEqual(1, result.Count);
             Assert.AreEqual("Running", result[0].Status);
@@ -124,7 +124,7 @@ namespace Dorc.Core.Tests
             _operations.ProbeStatuses(Arg.Any<WorkerDaemonCredentialApiModel?>(), Arg.Any<List<DaemonStatus>>())
                 .Returns(new List<DaemonStatus>());
 
-            _probe.GetDaemonStatuses(7);
+            _probe.GetDaemonStatuses(7, new ClaimsPrincipal());
 
             _operations.Received(1).ProbeStatuses(
                 Arg.Is<WorkerDaemonCredentialApiModel?>(c => c!.Username == "svc_prod"),
