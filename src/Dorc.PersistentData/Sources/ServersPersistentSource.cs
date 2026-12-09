@@ -312,6 +312,9 @@ namespace Dorc.PersistentData.Sources
                     Tags = svr.TagLinks.Select(t => t.Tag).ToArray(),
                     OsName = svr.OsName,
                     ServerId = svr.Id,
+                    LastChecked = svr.LastChecked,
+                    IsReachable = svr.IsReachable,
+                    UnreachableSince = svr.UnreachableSince
                 };
 
                 var totalEdit = (from environmentDetail in svr.Environments
