@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Text.Json.Serialization;
 
 namespace Dorc.ApiModel
 {
@@ -18,5 +19,12 @@ namespace Dorc.ApiModel
         /// Active Directory produced before the Graph migration.
         /// </summary>
         public string SamAccountName { get; set; }
+
+        /// <summary>
+        /// On-premises DNS domain name for directory-synced principals (e.g. "corp.example.com"),
+        /// used internally to ensure accounts belong to the requested Windows domain.
+        /// </summary>
+        [JsonIgnore]
+        public string OnPremisesDomainName { get; set; }
     }
 }
