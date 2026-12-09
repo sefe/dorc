@@ -8,7 +8,7 @@ namespace Dorc.Api.WindowsWorker.Controllers
     // Windows-only remote-server operations: registry-based OS detection (S-004 — moved
     // from Dorc.Api/Controllers/RefDataServersController) and WMI reboot (S-005 — moved
     // from Dorc.Api/Controllers/RefDataAppServersController via WmiUtil).
-    [Authorize(WorkerKeyAuthorizationPolicies.FromPrimary)]
+    [Authorize(Policy = WorkerKeyAuthorizationPolicies.FromPrimary)]
     [ApiController]
     [Route("remote-server")]
     public class RemoteServerController : ControllerBase
