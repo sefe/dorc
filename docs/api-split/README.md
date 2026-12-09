@@ -55,7 +55,7 @@ docker run --rm -p 8080:8080 \
   -e OpenSearchSettings__ConnectionUri='YOUR_OPENSEARCH_URI' \
   -e OpenSearchSettings__Username='YOUR_OPENSEARCH_USER' \
   -e OpenSearchSettings__Password='YOUR_OPENSEARCH_PASSWORD' \
-  -e OpenSearchSettings__IndexName='YOUR_OPENSEARCH_INDEX' \
+  -e OpenSearchSettings__DeploymentResultIndex='YOUR_OPENSEARCH_INDEX' \
   -e WindowsWorker__Enabled=false \
   dorc-api
 ```
