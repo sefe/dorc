@@ -882,6 +882,21 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
+        public string? GetLatestAttemptResultLog(int requestId, int deploymentResultId)
+        {
+            using (var context = _contextFactory.GetContext())
+            {
+                return context.DeploymentResultAttempts
+                    .AsNoTracking()
+                    .Where(r => r.DeploymentResultId == deploymentResultId
+                        && r.DeploymentRequestAttempt.DeploymentRequest.Id == requestId)
+                    .OrderByDescending(r => r.DeploymentRequestAttempt.AttemptNumber)
+                    .ThenByDescending(r => r.Id)
+                    .Select(r => r.Log)
+                    .FirstOrDefault();
+            }
+        }
+
         public IEnumerable<DeploymentRequestAttemptApiModel> GetAttemptsForRequest(int requestId)
         {
             using (var context = _contextFactory.GetContext())

@@ -56,7 +56,7 @@ namespace Dorc.Monitor.Tests
         [TestCleanup]
         public void Cleanup()
         {
-            if (_scratch is not null && Directory.Exists(_scratch))
+            if (_scratch is not null)
             {
                 TerraformPlanLifetimeTests.RemoveScratchTreeSafely(_scratch);
             }
@@ -860,8 +860,11 @@ namespace Dorc.Monitor.Tests
             var legacyV2Root = Path.Join(programDataDorc, RestrictedDirectory.LegacyTerraformPlansV2DirectoryName);
             var expiredOrphan = Path.Join(legacyV2Root, "stale-service-hash");
             Directory.CreateDirectory(expiredOrphan);
-            File.WriteAllText(Path.Join(expiredOrphan, "plan.bin"), "stale");
-            Directory.SetLastWriteTimeUtc(expiredOrphan, DateTime.UtcNow - TimeSpan.FromDays(10));
+            var staleTime = DateTime.UtcNow - TimeSpan.FromDays(10);
+            var planFile = Path.Join(expiredOrphan, "plan.bin");
+            File.WriteAllText(planFile, "stale");
+            File.SetLastWriteTimeUtc(planFile, staleTime);
+            Directory.SetLastWriteTimeUtc(expiredOrphan, staleTime);
 
             RestrictedDirectory.EnsureProgramDataRoot(programDataDorc);
 
