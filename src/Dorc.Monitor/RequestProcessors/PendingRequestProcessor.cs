@@ -4,6 +4,7 @@ using Dorc.Core;
 using Dorc.Core.Configuration;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Security;
 using Dorc.Core.VariableResolution;
 using Dorc.Monitor.Notifications;
 using Dorc.PersistentData.Security;
@@ -791,6 +792,11 @@ namespace Dorc.Monitor.RequestProcessors
                 dropFolder = dropFolder.StartsWith("file", StringComparison.OrdinalIgnoreCase)
                     ? new Uri(SourceHost.NormalizeExtendedUnc(dropFolder)).LocalPath
                     : SourceHost.NormalizeExtendedUnc(dropFolder);
+                if (PathConfinement.HasExistingReparsePoint(dropFolder))
+                {
+                    throw new InvalidOperationException(
+                        $"Refusing to publish DropFolder '{dropFolder}' to runner: path contains a reparse point or traversal segment.");
+                }
             }
             _variableResolver.SetPropertyValue(PropertyValueScopeOptionsFixed.DropFolder, dropFolder);
             return dropFolder;
