@@ -15,16 +15,17 @@ namespace Dorc.Core.Tests
         {
             public CancellationToken LastToken { get; private set; }
 
-            protected override Task<HttpResponseMessage> SendAsync(
+            protected override async Task<HttpResponseMessage> SendAsync(
                 HttpRequestMessage request,
                 CancellationToken cancellationToken)
             {
                 LastToken = cancellationToken;
                 cancellationToken.ThrowIfCancellationRequested();
-                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                await Task.CompletedTask;
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
                 {
                     Content = new StringContent("{\"workflows\":[]}")
-                });
+                };
             }
         }
 

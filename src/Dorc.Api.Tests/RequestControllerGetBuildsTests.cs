@@ -55,10 +55,16 @@ namespace Dorc.Api.Tests
 
             var result = await _controller.GetBuilds(1, "Dev", "DefA", cts.Token);
 
-            var ok = result as OkObjectResult;
-            Assert.IsNotNull(ok);
-            var dtos = ok.Value as List<DeployArtefactDto>;
-            Assert.IsNotNull(dtos);
+            if (result is not OkObjectResult ok)
+            {
+                Assert.Fail($"Expected OkObjectResult but got {result?.GetType().Name ?? "null"}");
+                return;
+            }
+            if (ok.Value is not List<DeployArtefactDto> dtos)
+            {
+                Assert.Fail($"Expected List<DeployArtefactDto> but got {ok.Value?.GetType().Name ?? "null"}");
+                return;
+            }
             Assert.AreEqual(1, dtos.Count);
             Assert.AreEqual("Build 100", dtos[0].Name);
             await _artefactResolver.Received(1).GetBuildsAsync(1, "Dev", "DefA", cts.Token);
@@ -88,8 +94,11 @@ namespace Dorc.Api.Tests
 
             var result = await _controller.GetBuilds(1, "Dev", "DefA", cts.Token);
 
-            var statusResult = result as ObjectResult;
-            Assert.IsNotNull(statusResult);
+            if (result is not ObjectResult statusResult)
+            {
+                Assert.Fail($"Expected ObjectResult but got {result?.GetType().Name ?? "null"}");
+                return;
+            }
             Assert.AreEqual(StatusCodes.Status500InternalServerError, statusResult.StatusCode);
         }
     }
