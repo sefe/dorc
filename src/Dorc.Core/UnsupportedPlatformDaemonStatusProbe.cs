@@ -88,6 +88,7 @@ namespace Dorc.Core
         private List<DaemonStatus> BuildDaemonList(EnvironmentApiModel environment, List<ServerApiModel> servers)
         {
             var results = new List<DaemonStatus>();
+            IReadOnlyList<DaemonApiModel>? globalDaemons = null;
 
             foreach (var serverApiModel in servers)
             {
@@ -96,7 +97,8 @@ namespace Dorc.Core
                     var daemons = _daemonsPersistentSource.GetDaemonsForServer(serverApiModel.ServerId);
                     if (!daemons.Any())
                     {
-                        daemons = _daemonsPersistentSource.GetDaemons();
+                        globalDaemons ??= _daemonsPersistentSource.GetDaemons().ToList();
+                        daemons = globalDaemons;
                     }
 
                     foreach (var daemonApiModel in daemons)
@@ -111,7 +113,15 @@ namespace Dorc.Core
                         });
                     }
                 }
-                catch (Exception ex)
+                catch (InvalidOperationException ex)
+                {
+                    _logger.LogInformation(ex, "Error building daemon list for server {ServerName}", serverApiModel.Name);
+                }
+                catch (System.Data.Common.DbException ex)
+                {
+                    _logger.LogInformation(ex, "Error building daemon list for server {ServerName}", serverApiModel.Name);
+                }
+                catch (TimeoutException ex)
                 {
                     _logger.LogInformation(ex, "Error building daemon list for server {ServerName}", serverApiModel.Name);
                 }
