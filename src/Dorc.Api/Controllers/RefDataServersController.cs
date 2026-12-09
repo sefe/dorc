@@ -171,6 +171,13 @@ namespace Dorc.Api.Controllers
 
             // Capture before-state for the audit row
             var beforeServer = _serversPersistentSource.GetServer(id, User);
+            if (beforeServer != null &&
+                !string.Equals(beforeServer.Name?.Trim(), server.Name?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                !User.IsInRole("Admin") && !User.IsInRole("PowerUser"))
+            {
+                return StatusCode((int)HttpStatusCode.Forbidden,
+                    "Only Admin or PowerUser can rename servers.");
+            }
             var beforeJson = beforeServer != null
                 ? JsonSerializer.Serialize(beforeServer, new JsonSerializerOptions { WriteIndented = true })
                 : null;
