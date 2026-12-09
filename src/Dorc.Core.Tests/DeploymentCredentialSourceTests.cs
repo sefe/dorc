@@ -1880,7 +1880,7 @@ namespace Dorc.Core.Tests
             string? domain,
             string expectedQualifiedAccountName)
         {
-            _configValues.GetConfigValue("DORC_Deploy_payments-env_Username").Returns(configuredUserName);
+            _configValues.GetExactKeyConfigValue("DORC_Deploy_payments-env_Username").Returns(configuredUserName);
             _configValues.GetSecureConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
 
             var credential = _source.Resolve(DeploymentTier.Production, "payments-env");
