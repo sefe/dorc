@@ -162,6 +162,13 @@ namespace Dorc.TerraformRunner.CodeSources
         internal UsernamePasswordCredentials CreateCredentials(
             ScriptGroup scriptGroup, string url, bool isGitHub, bool isAzureDevOps)
         {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var requestedUri)
+                || !string.Equals(requestedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to authenticate to '{url}': HTTPS is required.");
+            }
+
             var requested = OriginOf(url);
             var expected = OriginOf(scriptGroup.TerraformGitRepoUrl);
 
@@ -172,6 +179,23 @@ namespace Dorc.TerraformRunner.CodeSources
                     $"Refusing to authenticate to '{url}': it is not the configured Terraform repository"
                     + " origin (scheme, host and port). Credentials are supplied only to the repository"
                     + " the deployment names.");
+            }
+
+            if (scriptGroup.AllowedTerraformSourceHosts == null || scriptGroup.AllowedTerraformSourceHosts.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to authenticate to '{url}': no Terraform source host allow-list is configured.");
+            }
+
+            var requestedHost = SourceHost.Of(url);
+            var isAllowedHost = !string.IsNullOrEmpty(requestedHost)
+                && scriptGroup.AllowedTerraformSourceHosts.Any(entry =>
+                    !string.IsNullOrWhiteSpace(entry)
+                    && string.Equals(requestedHost, entry.Trim().TrimStart('.'), StringComparison.OrdinalIgnoreCase));
+            if (!isAllowedHost)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to authenticate to '{url}': host '{requestedHost ?? "<none>"}' is not in the configured Terraform source host allow-list.");
             }
 
             // For GitHub and Azure DevOps Git, PAT is used as username with empty password

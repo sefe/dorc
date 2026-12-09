@@ -255,6 +255,95 @@ namespace Dorc.Monitor.Tests.Terraform
                 "Nested legacy directory must have non-privileged reader ACE revoked.");
         }
 
+        [TestMethod]
+        [SupportedOSPlatform("windows")]
+        public void EnsureProgramDataRoot_LegacyV2RetainedDirectory_PreservesTimestampAndExpiresOnLaterSweep()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Inconclusive("Windows NTFS ACL test.");
+            }
+
+            var fakeProgramData = Path.Join(_scratchBase, "progdata-legacy-preserve-ts");
+            var legacyRoot = Path.Join(fakeProgramData, "terraform-plans-v2");
+            var retainedDir = Path.Join(legacyRoot, "service-no-lock");
+            Directory.CreateDirectory(retainedDir);
+
+            var artefact = Path.Join(retainedDir, "plan.tfplan");
+            File.WriteAllText(artefact, "retained");
+            var fiveDaysAgo = DateTime.UtcNow - TimeSpan.FromDays(5);
+            File.SetLastWriteTimeUtc(artefact, fiveDaysAgo);
+            Directory.SetLastWriteTimeUtc(retainedDir, fiveDaysAgo);
+
+            // First sweep: retained (< 7 days), and temporary lock must not refresh retainedDir's LastWriteTimeUtc.
+            RestrictedDirectory.EnsureProgramDataRoot(fakeProgramData);
+
+            Assert.IsTrue(Directory.Exists(retainedDir), "5-day-old legacy directory must be retained.");
+            Assert.IsTrue(
+                Math.Abs((Directory.GetLastWriteTimeUtc(retainedDir) - fiveDaysAgo).TotalSeconds) < 5,
+                "Temporary legacy lock lifecycle must preserve directory LastWriteTimeUtc.");
+
+            // Age the artefact past retention and re-sweep: must expire and be removed cleanly.
+            var tenDaysAgo = DateTime.UtcNow - TimeSpan.FromDays(10);
+            File.SetLastWriteTimeUtc(artefact, tenDaysAgo);
+            RestrictedDirectory.EnsureProgramDataRoot(fakeProgramData);
+
+            Assert.IsFalse(Directory.Exists(retainedDir), "Legacy directory whose artefacts aged past 7 days must expire.");
+        }
+
+        [TestMethod]
+        [SupportedOSPlatform("windows")]
+        public void AdmitRunner_GrantsScopedNonInheritingTraverseOnSharedRoot_AndRevokesWhenAllDispatchesFinish()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Inconclusive("Windows NTFS ACL test.");
+            }
+
+            var planRoot = Path.Join(_scratchBase, "terraform-plans-traverse");
+            var runnerSid = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+            var runnerAccount = runnerSid.Translate(typeof(NTAccount)).Value;
+
+            var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            using var store1 = TerraformPlanStore.Reserve(logger, planRoot, 101);
+            using var store2 = TerraformPlanStore.Reserve(logger, planRoot, 102);
+
+            store1.AdmitRunner(runnerAccount);
+            store2.AdmitRunner(runnerAccount);
+
+            var rootRulesDuringRun = new DirectoryInfo(planRoot)
+                .GetAccessControl()
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .Where(r => runnerSid.Equals(r.IdentityReference))
+                .ToList();
+
+            Assert.HasCount(1, rootRulesDuringRun, "Shared root must grant a single scoped Traverse ACE for the active runner.");
+            Assert.AreEqual(AccessControlType.Allow, rootRulesDuringRun[0].AccessControlType);
+            Assert.AreEqual(InheritanceFlags.None, rootRulesDuringRun[0].InheritanceFlags, "Root Traverse ACE must not inherit to sibling dispatch directories.");
+            Assert.AreEqual(FileSystemRights.Traverse, rootRulesDuringRun[0].FileSystemRights & ~FileSystemRights.Synchronize, "Root ACE must grant Traverse only (no ListDirectory or Modify).");
+
+            // Revoking the first dispatch while the second is still active must preserve Traverse on the root.
+            store1.RevokeRunner();
+            var rootRulesAfterFirstRevoke = new DirectoryInfo(planRoot)
+                .GetAccessControl()
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .Where(r => runnerSid.Equals(r.IdentityReference))
+                .ToList();
+            Assert.HasCount(1, rootRulesAfterFirstRevoke, "Shared root must retain Traverse ACE while a concurrent dispatch for the same runner is active.");
+
+            // Revoking the final dispatch must remove the runner's Traverse ACE from the shared root.
+            store2.RevokeRunner();
+            var rootRulesAfterAllRevoked = new DirectoryInfo(planRoot)
+                .GetAccessControl()
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier))
+                .Cast<FileSystemAccessRule>()
+                .Where(r => runnerSid.Equals(r.IdentityReference))
+                .ToList();
+            Assert.IsEmpty(rootRulesAfterAllRevoked, "Shared root Traverse ACE must be revoked once all dispatches for that runner finish.");
+        }
+
         [SupportedOSPlatform("windows")]
         private static List<FileSystemAccessRule> GetFileRules(string filePath) =>
             new FileInfo(filePath)

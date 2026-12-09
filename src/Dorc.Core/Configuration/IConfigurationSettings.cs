@@ -18,6 +18,8 @@ namespace Dorc.Core.Configuration
         string? GetOnePasswordBaseUrl();
         string? GetOnePasswordApiKey();
         string? GetOnePasswordVaultId();
+        string? GetOnePasswordApiKey(Security.DeploymentTier tier) => GetOnePasswordApiKey();
+        string? GetOnePasswordVaultId(Security.DeploymentTier tier) => GetOnePasswordVaultId();
         string? GetOnePasswordItemId();
         string? GetIdentityServerClientId();
         string? GetOnePasswordIdentityServerApiSecretItemId();

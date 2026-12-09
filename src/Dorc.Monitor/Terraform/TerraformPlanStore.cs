@@ -54,6 +54,9 @@ namespace Dorc.Monitor.Terraform
         private static readonly ConcurrentDictionary<string, byte> ActiveDirectories = new(
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
+        private static readonly object ActiveRootTraverseLock = new();
+        private static readonly Dictionary<(string CanonicalRoot, string SidValue), int> ActiveRootTraverseCounts = new();
+
         private readonly ILogger _logger;
         private readonly string _root;
         private readonly string _canonicalRoot;
@@ -68,6 +71,7 @@ namespace Dorc.Monitor.Terraform
         private string? _stagingDirectory;
         private string? _canonicalStagingDirectory;
         private FileIdentity _stagingDirectoryIdentity;
+        private SecurityIdentifier? _admittedRootTraverseSid;
         private int _disposed;
 
         private TerraformPlanStore(
@@ -552,6 +556,11 @@ namespace Dorc.Monitor.Terraform
                 ReleaseStagingPinHandle();
             }
 
+            if (OperatingSystem.IsWindows())
+            {
+                ReleaseRootTraverseWindows();
+            }
+
             ReleaseDirectoryPinHandle();
             ReleaseRootPinHandle();
 
@@ -709,6 +718,7 @@ namespace Dorc.Monitor.Terraform
                         programDataIdentity,
                         effectiveOwners,
                         preservedPeerIdentities,
+                        preserveNonInheritingTraverse: true,
                         out rootIdentity,
                         out var pinnedRootUnderProgramData);
                     rootPinHandle = pinnedRootUnderProgramData;
@@ -716,11 +726,15 @@ namespace Dorc.Monitor.Terraform
                 }
             }
 
-            // Root admits ONLY Monitor + SYSTEM + Administrators. Admitting any deployment
-            // identity to the root would let it enumerate other deployments' directories.
-            var canonicalRoot = RestrictedDirectory.EnsureAndPin(
+            // Root admits Monitor + SYSTEM + Administrators with FullControl, plus scoped
+            // non-inheriting Traverse-only ACEs (no ListDirectory, no inheritance) for active
+            // Runner identities that lack SeChangeNotifyPrivilege.
+            var canonicalRoot = RestrictedDirectory.EnsureWithOwnersAndPrivilegedPeersAndPin(
                 root,
                 expectedParentIdentity: null,
+                RestrictedDirectory.PrivilegedIdentities().ToArray(),
+                additionalPrivilegedIdentities: null,
+                preserveNonInheritingTraverse: true,
                 out rootIdentity,
                 out var pinnedRoot);
             rootPinHandle = pinnedRoot;
@@ -822,6 +836,118 @@ namespace Dorc.Monitor.Terraform
                     expectedChildCanonical);
                 ReparseFreeHandles.ApplyProtectedDacl(fileHandle, fileSecurity, entry.FullName);
             }
+
+            // Grant scoped non-inheriting Traverse-only access (no ListDirectory, no inheritance)
+            // on the shared terraform-plans root so deployment accounts without
+            // SeChangeNotifyPrivilege can traverse into their own per-dispatch directory.
+            if (resolution.SecurityIdentifier is not null)
+            {
+                AcquireRootTraverseWindows(resolution.SecurityIdentifier);
+            }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private void AcquireRootTraverseWindows(SecurityIdentifier runnerSid)
+        {
+            SecurityIdentifier? previousSid = null;
+            bool shouldGrant = false;
+            bool shouldRevokePrevious = false;
+
+            lock (ActiveRootTraverseLock)
+            {
+                if (_admittedRootTraverseSid is not null)
+                {
+                    if (_admittedRootTraverseSid.Equals(runnerSid))
+                    {
+                        return;
+                    }
+
+                    previousSid = _admittedRootTraverseSid;
+                    var prevKey = (_canonicalRoot.ToUpperInvariant(), previousSid.Value);
+                    if (ActiveRootTraverseCounts.TryGetValue(prevKey, out var prevCount))
+                    {
+                        if (prevCount <= 1)
+                        {
+                            ActiveRootTraverseCounts.Remove(prevKey);
+                            shouldRevokePrevious = true;
+                        }
+                        else
+                        {
+                            ActiveRootTraverseCounts[prevKey] = prevCount - 1;
+                        }
+                    }
+                }
+
+                _admittedRootTraverseSid = runnerSid;
+                var key = (_canonicalRoot.ToUpperInvariant(), runnerSid.Value);
+                ActiveRootTraverseCounts.TryGetValue(key, out var currentCount);
+                ActiveRootTraverseCounts[key] = currentCount + 1;
+                shouldGrant = true;
+            }
+
+            if (shouldRevokePrevious && previousSid is not null)
+            {
+                try
+                {
+                    RestrictedDirectory.RevokeNonInheritingTraverseOnRoot(_root, _rootIdentity, previousSid);
+                }
+                catch (Exception ex) when (IsExpectedFileSystemFailure(ex))
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Failed to revoke previous runner traverse grant on Terraform plan root '{Root}'.",
+                        _root);
+                }
+            }
+
+            if (shouldGrant)
+            {
+                RestrictedDirectory.EnsureNonInheritingTraverseOnRoot(_root, _rootIdentity, runnerSid);
+            }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private void ReleaseRootTraverseWindows()
+        {
+            SecurityIdentifier? sidToRevoke = null;
+            lock (ActiveRootTraverseLock)
+            {
+                var admitted = _admittedRootTraverseSid;
+                if (admitted is null)
+                {
+                    return;
+                }
+
+                _admittedRootTraverseSid = null;
+                var key = (_canonicalRoot.ToUpperInvariant(), admitted.Value);
+                if (ActiveRootTraverseCounts.TryGetValue(key, out var count))
+                {
+                    if (count <= 1)
+                    {
+                        ActiveRootTraverseCounts.Remove(key);
+                        sidToRevoke = admitted;
+                    }
+                    else
+                    {
+                        ActiveRootTraverseCounts[key] = count - 1;
+                    }
+                }
+            }
+
+            if (sidToRevoke is not null)
+            {
+                try
+                {
+                    RestrictedDirectory.RevokeNonInheritingTraverseOnRoot(_root, _rootIdentity, sidToRevoke);
+                }
+                catch (Exception ex) when (IsExpectedFileSystemFailure(ex))
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Failed to revoke runner traverse grant on Terraform plan root '{Root}'.",
+                        _root);
+                }
+            }
         }
 
         [SupportedOSPlatform("windows")]
@@ -847,6 +973,8 @@ namespace Dorc.Monitor.Terraform
                 monitorOnlyDirectorySecurity,
                 monitorOnlyFileSecurity,
                 failures);
+
+            ReleaseRootTraverseWindows();
             if (failures.Count == 1)
             {
                 if (failures[0] is IOException)
