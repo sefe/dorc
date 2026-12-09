@@ -46,7 +46,7 @@ namespace Dorc.Api.Tests.Controllers
         {
             _probe.GetDaemonStatuses(5).Throws(new PlatformNotSupportedException("Windows only"));
 
-            Assert.IsInstanceOfType<ObjectResult>(_controller.Get(5), out var result);
+            var result = Assert.IsInstanceOfType<ObjectResult>(_controller.Get(5));
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
 
@@ -56,7 +56,7 @@ namespace Dorc.Api.Tests.Controllers
             _probe.GetDaemonStatuses("DEV", Arg.Any<ClaimsPrincipal>())
                 .Throws(new PlatformNotSupportedException("Windows only"));
 
-            Assert.IsInstanceOfType<ObjectResult>(_controller.Get("DEV"), out var result);
+            var result = Assert.IsInstanceOfType<ObjectResult>(_controller.Get("DEV"));
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
 
@@ -69,7 +69,7 @@ namespace Dorc.Api.Tests.Controllers
             _probe.DiscoverAndMapDaemons("DEV", Arg.Any<ClaimsPrincipal>())
                 .Throws(new PlatformNotSupportedException("Windows only"));
 
-            Assert.IsInstanceOfType<ObjectResult>(_controller.DiscoverDaemons("DEV"), out var result);
+            var result = Assert.IsInstanceOfType<ObjectResult>(_controller.DiscoverDaemons("DEV"));
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
 
@@ -82,7 +82,7 @@ namespace Dorc.Api.Tests.Controllers
             _probe.ChangeDaemonState(Arg.Any<DaemonStatus>(), Arg.Any<ClaimsPrincipal>())
                 .Throws(new PlatformNotSupportedException("Windows only"));
 
-            Assert.IsInstanceOfType<ObjectResult>(_controller.PutDaemonState(new DaemonStatusApiModel { EnvName = "DEV" }), out var result);
+            var result = Assert.IsInstanceOfType<ObjectResult>(_controller.PutDaemonState(new DaemonStatusApiModel { EnvName = "DEV" }));
             Assert.AreEqual(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
         }
     }
