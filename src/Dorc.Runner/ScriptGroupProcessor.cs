@@ -40,7 +40,9 @@ namespace Dorc.Runner
                     scriptGroupProperties.ScriptsLocation,
                     scriptProps.ScriptPath,
                     scriptProps.Properties,
-                    scriptGroupProperties.CommonProperties);
+                    scriptGroupProperties.CommonProperties,
+                    scriptGroupProperties.ContentVerification,
+                    scriptProps.ExpectedContentHash);
                 if (result != 0)
                 {
                     return result;
