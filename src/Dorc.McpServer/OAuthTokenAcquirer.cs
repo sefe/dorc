@@ -82,6 +82,12 @@ public sealed class OAuthTokenAcquirer : IOAuthTokenAcquirer, IDisposable
         }
 
         var authorityBase = new Uri(authorityProp.GetString()!.TrimEnd('/') + "/", UriKind.Absolute);
+        if (!string.Equals(authorityBase.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"DOrc /ApiConfig 'OAuthAuthority' must use HTTPS (got '{authorityBase.Scheme}').");
+        }
+
         var discoveryUri = new Uri(authorityBase, ".well-known/openid-configuration");
 
         using var discoveryResponse = await _httpClient.GetAsync(discoveryUri, cancellationToken).ConfigureAwait(false);
@@ -96,8 +102,13 @@ public sealed class OAuthTokenAcquirer : IOAuthTokenAcquirer, IDisposable
         }
 
         var candidateEndpoint = new Uri(tokenEndpointProp.GetString()!, UriKind.Absolute);
-        if (!string.Equals(candidateEndpoint.Scheme, authorityBase.Scheme, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(candidateEndpoint.Host, authorityBase.Host, StringComparison.OrdinalIgnoreCase) ||
+        if (!string.Equals(candidateEndpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"OpenID Connect discovery 'token_endpoint' must use HTTPS (got '{candidateEndpoint.Scheme}').");
+        }
+
+        if (!string.Equals(candidateEndpoint.Host, authorityBase.Host, StringComparison.OrdinalIgnoreCase) ||
             candidateEndpoint.Port != authorityBase.Port)
         {
             throw new InvalidOperationException(

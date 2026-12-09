@@ -27,15 +27,17 @@ internal static class Program
             .AddCommandLine(args)
             .Build();
 
+        var effectiveArgs = args.Concat([$"--environment={environmentName}"]).ToArray();
+
         var mcpOptions = DorcMcpHostConfiguration.ResolveMcpOptions(probeConfig);
         if (DorcMcpHostConfiguration.IsHttpTransport(mcpOptions.Transport))
         {
-            await using var webApp = DorcMcpHostConfiguration.CreateWebApplication(args);
+            await using var webApp = DorcMcpHostConfiguration.CreateWebApplication(effectiveArgs);
             await webApp.RunAsync().ConfigureAwait(false);
             return;
         }
 
-        using var host = DorcMcpHostConfiguration.CreateHostBuilder(args).Build();
+        using var host = DorcMcpHostConfiguration.CreateHostBuilder(effectiveArgs).Build();
         await host.RunAsync().ConfigureAwait(false);
     }
 }
