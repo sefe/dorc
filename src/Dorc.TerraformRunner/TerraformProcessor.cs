@@ -1013,13 +1013,14 @@ namespace Dorc.TerraformRunner
                 $"at commit {scriptGroup.TerraformResolvedGitSha ?? "(unknown)"}.");
         }
 
-        private static bool ReadPlanHasSensitiveInputs(string terraformWorkingDir)
+        internal static bool ReadPlanHasSensitiveInputs(string terraformWorkingDir)
         {
             var provenancePath = Path.Join(terraformWorkingDir, TerraformSourceArchive.ProvenanceEntryName);
             try
             {
                 using var provenance = JsonDocument.Parse(File.ReadAllText(provenancePath));
-                return !(provenance.RootElement.TryGetProperty("HasSensitiveInputs", out var prop)
+                return !(provenance.RootElement.ValueKind == JsonValueKind.Object
+                    && provenance.RootElement.TryGetProperty("HasSensitiveInputs", out var prop)
                     && prop.ValueKind == JsonValueKind.False);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

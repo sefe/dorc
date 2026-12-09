@@ -581,6 +581,20 @@ namespace Dorc.TerraformRunner.Tests
             Assert.IsTrue(operation.IsCancellationRequested);
         }
 
+        [DataTestMethod]
+        [DataRow("null", true)]
+        [DataRow("[]", true)]
+        [DataRow("{\"HasSensitiveInputs\":true}", true)]
+        [DataRow("{\"HasSensitiveInputs\":false}", false)]
+        public void ReadPlanHasSensitiveInputs_HandlesNonObjectAndBooleanProvenanceJson(string json, bool expected)
+        {
+            var dir = Path.Join(_root, "prov-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Join(dir, TerraformSourceArchive.ProvenanceEntryName), json);
+
+            Assert.AreEqual(expected, TerraformProcessor.ReadPlanHasSensitiveInputs(dir));
+        }
+
         private sealed class FakePipe(ScriptGroup scriptGroup) : IScriptGroupPipeClient
         {
             public ScriptGroup GetScriptGroupProperties(string pipeName) => scriptGroup;
