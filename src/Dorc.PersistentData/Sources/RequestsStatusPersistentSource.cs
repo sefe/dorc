@@ -201,11 +201,8 @@ namespace Dorc.PersistentData.Sources
 
             var filterLambdas =
                 new List<Expression<Func<DeploymentRequestApiModel, bool>>>();
-            foreach (var pagedDataFilter in filters)
+            foreach (var pagedDataFilter in filters.Where(f => f != null))
             {
-                if (pagedDataFilter == null)
-                    continue;
-
                 // For env specific monitor: equality predicate on Environment, SARGable
                 // against IX_DeploymentRequest_Environment. The sole consumer
                 // (env-monitor.ts) always pushes a fully-qualified environment name,
