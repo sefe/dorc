@@ -77,7 +77,7 @@ namespace Dorc.Api.Security
                 return GetClientId(claimsPrincipal);
             }
 
-            var userId = GetUserId(claimsPrincipal);
+            var userId = claimsPrincipal?.FindFirst(PidClaimType)?.Value;
             if (!string.IsNullOrEmpty(userId))
             {
                 return userId;
@@ -116,7 +116,7 @@ namespace Dorc.Api.Security
                 return GetClientId(user);
             }
 
-            if (_config?.GetIsUseAdAsSearcher() == true && _config.GetIsUseAdSidsForAccessControl())
+            if (_config?.GetIsUseAdAsSearcher() == true)
             {
                 var login = GetUserLogin(user);
                 if (!string.IsNullOrWhiteSpace(login))
