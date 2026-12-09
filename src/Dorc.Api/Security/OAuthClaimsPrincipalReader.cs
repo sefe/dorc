@@ -1,4 +1,5 @@
 ﻿using Dorc.Api.Interfaces;
+using Dorc.Core.Configuration;
 using Dorc.PersistentData;
 using System.Security.Claims;
 using System.Security.Principal;
@@ -13,10 +14,12 @@ namespace Dorc.Api.Security
         private const string M2MClaimType = "m2m";
         private const string ClientIdClaimType = "client_id";
         private readonly IUserGroupReader _userGroupReader;
+        private readonly IConfigurationSettings? _config;
 
-        public OAuthClaimsPrincipalReader(IUserGroupReader userGroupReader)
+        public OAuthClaimsPrincipalReader(IUserGroupReader userGroupReader, IConfigurationSettings? config = null)
         {
             _userGroupReader = userGroupReader;
+            _config = config;
         }
 
         private ClaimsPrincipal GetClaimsPrincipal(IPrincipal user)
@@ -141,7 +144,10 @@ namespace Dorc.Api.Security
                 return new List<string> { GetClientId(cUser) };
             }
 
-            var pids = new List<string>(_userGroupReader.GetIdentifiersForUser(GetUserId(cUser)));
+            var lookupKey = _config?.GetIsUseAdAsSearcher() == true
+                ? (GetUserLogin(cUser) is { Length: > 0 } login ? login : GetUserId(cUser))
+                : GetUserId(cUser);
+            var pids = new List<string>(_userGroupReader.GetIdentifiersForUser(lookupKey));
 
             // add samAccountName as one of pids for backward compatibility with AD
             var samAccountName = cUser?.FindFirst(SamAccountNameClaimType)?.Value;
