@@ -597,7 +597,7 @@ namespace Dorc.Monitor.Security
             // Harden the legacy v2 root (and revoke lingering Runner reader grants on children)
             // before sweeping any crash-orphaned directories.
             var hardenedSecurity = BuildSecurity([], inheritToChildren: true, preservedPeerIdentities);
-            using (var legacyPin = ReparseFreeHandles.OpenPinnedDirectoryHandle(
+            using (var legacyPin = ReparseFreeHandles.OpenWriteExcludingDirectoryHandle(
                 legacyPath,
                 ReparseFreeHandles.FileListDirectory
                 | ReparseFreeHandles.FileReadAttributes
@@ -611,6 +611,7 @@ namespace Dorc.Monitor.Security
                     return;
                 }
 
+                var canonicalLegacyRoot = ReparseFreeHandles.GetCanonicalPath(legacyPin, legacyPath);
                 ReparseFreeHandles.ApplyProtectedDacl(legacyPin, hardenedSecurity, legacyPath);
                 var hardenedFileSecurity = BuildProtectedFileSecurity(preservedPeerIdentities);
                 var cutoff = DateTime.UtcNow - Terraform.TerraformPlanStore.OrphanedPlanRetention;
@@ -622,10 +623,33 @@ namespace Dorc.Monitor.Security
                         continue;
                     }
 
-                    ConfineLegacySubtree(child, hardenedSecurity, hardenedFileSecurity);
+                    var initialChildWriteUtc = child.LastWriteTimeUtc;
 
-                    var newestWriteUtc = GetNewestNonReparseWriteTimeUtc(child);
-                    if (newestWriteUtc <= cutoff || !child.EnumerateFileSystemInfos().Any())
+                    // Rolling upgrade safety: a co-hosted older Monitor holds an exclusive
+                    // `.monitor-instance.lock` inside its legacy service root. Acquire that lock
+                    // before confining or deleting the subtree, and skip live instances whose lock
+                    // is already held so active plans/applies are not broken mid-flight.
+                    if (!TryAcquireLegacyInstanceLock(child.FullName, out var legacyInstanceLock))
+                    {
+                        continue;
+                    }
+
+                    bool shouldDeleteChild = false;
+                    try
+                    {
+                        ConfineLegacySubtree(child, canonicalLegacyRoot, hardenedSecurity, hardenedFileSecurity);
+
+                        var newestWriteUtc = GetNewestNonReparseWriteTimeUtc(child, initialChildWriteUtc);
+                        var hasNonLockEntries = child.EnumerateFileSystemInfos().Any(
+                            e => !string.Equals(e.Name, LegacyMonitorInstanceLockFileName, StringComparison.OrdinalIgnoreCase));
+                        shouldDeleteChild = newestWriteUtc <= cutoff || !hasNonLockEntries;
+                    }
+                    finally
+                    {
+                        legacyInstanceLock.Dispose();
+                    }
+
+                    if (shouldDeleteChild)
                     {
                         try
                         {
@@ -652,6 +676,46 @@ namespace Dorc.Monitor.Security
             }
         }
 
+        private const string LegacyMonitorInstanceLockFileName = ".monitor-instance.lock";
+
+        private static bool TryAcquireLegacyInstanceLock(
+            string legacyInstanceRoot,
+            out FileStream lockStream)
+        {
+            lockStream = null!;
+            var lockPath = Path.Join(legacyInstanceRoot, LegacyMonitorInstanceLockFileName);
+            if (Dorc.Core.Security.PathConfinement.HasExistingReparsePoint(lockPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                if (File.Exists(lockPath))
+                {
+                    lockStream = new FileStream(
+                        lockPath,
+                        FileMode.Open,
+                        FileAccess.ReadWrite,
+                        FileShare.None);
+                    return true;
+                }
+
+                lockStream = new FileStream(
+                    lockPath,
+                    FileMode.CreateNew,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    bufferSize: 1,
+                    FileOptions.DeleteOnClose);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
         private static FileSecurity BuildProtectedFileSecurity(
             IReadOnlyList<SecurityIdentifier> preservedPeerIdentities)
         {
@@ -670,11 +734,21 @@ namespace Dorc.Monitor.Security
                     AccessControlType.Allow));
             }
 
+            // Restrict OWNER RIGHTS (S-1-3-4) to ReadPermissions so a legacy Runner that owns
+            // an orphaned plan file cannot rewrite its DACL to re-grant itself read access.
+            fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(OwnerRightsSidValue),
+                FileSystemRights.ReadPermissions,
+                InheritanceFlags.None,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+
             return fileSecurity;
         }
 
         private static void ConfineLegacySubtree(
             DirectoryInfo directory,
+            string expectedCanonicalParent,
             DirectorySecurity hardenedDirectorySecurity,
             FileSecurity hardenedFileSecurity)
         {
@@ -683,66 +757,89 @@ namespace Dorc.Monitor.Security
                 return;
             }
 
+            SafeFileHandle dirHandle;
             string canonicalDir;
             try
             {
-                using var dirHandle = ReparseFreeHandles.OpenVerifiedDirectoryHandle(
+                dirHandle = ReparseFreeHandles.OpenWriteExcludingDirectoryHandle(
                     directory.FullName,
                     ReparseFreeHandles.FileListDirectory
                     | ReparseFreeHandles.FileReadAttributes
                     | ReparseFreeHandles.ReadControl
                     | ReparseFreeHandles.WriteDac);
-                canonicalDir = ReparseFreeHandles.GetCanonicalPath(dirHandle, directory.FullName);
-                ReparseFreeHandles.ApplyProtectedDacl(dirHandle, hardenedDirectorySecurity, directory.FullName);
             }
             catch
             {
                 return;
             }
 
-            IEnumerable<FileSystemInfo> entries;
-            try
+            using (dirHandle)
             {
-                entries = directory.EnumerateFileSystemInfos();
-            }
-            catch
-            {
-                return;
-            }
-
-            foreach (var entry in entries)
-            {
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                try
                 {
-                    continue;
-                }
-
-                if (entry is DirectoryInfo subDir)
-                {
-                    ConfineLegacySubtree(subDir, hardenedDirectorySecurity, hardenedFileSecurity);
-                }
-                else if (entry is FileInfo file)
-                {
-                    try
+                    canonicalDir = ReparseFreeHandles.GetCanonicalPath(dirHandle, directory.FullName);
+                    var expectedCanonicalDir = Path.Join(expectedCanonicalParent, directory.Name);
+                    if (!string.Equals(canonicalDir, expectedCanonicalDir, StringComparison.OrdinalIgnoreCase))
                     {
-                        var expectedCanonicalFile = Path.Join(canonicalDir, file.Name);
-                        using var fileHandle = ReparseFreeHandles.OpenVerifiedRegularFileForDacl(
-                            file.FullName,
-                            expectedCanonicalFile);
-                        ReparseFreeHandles.VerifySingleLinkRegularFile(fileHandle, file.FullName);
-                        ReparseFreeHandles.ApplyProtectedDacl(fileHandle, hardenedFileSecurity, file.FullName);
+                        return;
                     }
-                    catch
+
+                    ReparseFreeHandles.ApplyProtectedDacl(dirHandle, hardenedDirectorySecurity, directory.FullName);
+                }
+                catch
+                {
+                    return;
+                }
+
+                IEnumerable<FileSystemInfo> entries;
+                try
+                {
+                    entries = directory.EnumerateFileSystemInfos();
+                }
+                catch
+                {
+                    return;
+                }
+
+                foreach (var entry in entries)
+                {
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
                     {
-                        // Best-effort confinement on legacy regular files; skip multi-link or vanished files.
+                        continue;
+                    }
+
+                    if (entry is DirectoryInfo subDir)
+                    {
+                        ConfineLegacySubtree(subDir, canonicalDir, hardenedDirectorySecurity, hardenedFileSecurity);
+                    }
+                    else if (entry is FileInfo file)
+                    {
+                        if (string.Equals(file.Name, LegacyMonitorInstanceLockFileName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            var expectedCanonicalFile = Path.Join(canonicalDir, file.Name);
+                            using var fileHandle = ReparseFreeHandles.OpenVerifiedRegularFileForDacl(
+                                file.FullName,
+                                expectedCanonicalFile);
+                            ReparseFreeHandles.VerifySingleLinkRegularFile(fileHandle, file.FullName);
+                            ReparseFreeHandles.ApplyProtectedDacl(fileHandle, hardenedFileSecurity, file.FullName);
+                        }
+                        catch
+                        {
+                            // Best-effort confinement on legacy regular files; skip multi-link or vanished files.
+                        }
                     }
                 }
             }
         }
 
-        private static DateTime GetNewestNonReparseWriteTimeUtc(DirectoryInfo directory)
+        private static DateTime GetNewestNonReparseWriteTimeUtc(DirectoryInfo directory, DateTime? directoryWriteUtcOverride = null)
         {
-            var newest = directory.LastWriteTimeUtc;
+            var newest = directoryWriteUtcOverride ?? directory.LastWriteTimeUtc;
             IEnumerable<FileSystemInfo> entries;
             try
             {
@@ -755,7 +852,8 @@ namespace Dorc.Monitor.Security
 
             foreach (var entry in entries)
             {
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0
+                    || string.Equals(entry.Name, LegacyMonitorInstanceLockFileName, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

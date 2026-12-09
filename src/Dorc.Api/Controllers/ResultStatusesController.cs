@@ -39,10 +39,6 @@ namespace Dorc.Api.Controllers
             var rawDeploymentResults = _requestsPersistentSource.GetDeploymentResultsForRequest(requestId);
             var deploymentResultModels = rawDeploymentResults as List<DeploymentResultApiModel> ?? rawDeploymentResults.ToList();
             var persistedLogsByResultId = deploymentResultModels.ToDictionary(r => r.Id, r => r.Log);
-            foreach (var result in deploymentResultModels)
-            {
-                result.Log = null;
-            }
 
             _deploymentLogService.EnrichDeploymentResultsWithLogs(deploymentResultModels, 3); // take only first 3 log lines per result
 
@@ -50,7 +46,7 @@ namespace Dorc.Api.Controllers
             {
                 if (persistedLogsByResultId.TryGetValue(result.Id, out var persistedLog))
                 {
-                    result.Log = MergeOpenSearchAndPersistedLog(result.Log, persistedLog);
+                    result.Log = MergeOpenSearchAndPersistedLog(result.Log, persistedLog, previewOnly: true);
                 }
             }
 
@@ -81,10 +77,10 @@ namespace Dorc.Api.Controllers
             }
 
             var log = _deploymentLogService.GetLogsForSingleResult(requestId, resultId);
-            return Ok(MergeOpenSearchAndPersistedLog(log, deploymentResult.Log));
+            return Ok(MergeOpenSearchAndPersistedLog(log, deploymentResult.Log, previewOnly: false));
         }
 
-        private static string? MergeOpenSearchAndPersistedLog(string? openSearchLog, string? persistedLog)
+        private static string? MergeOpenSearchAndPersistedLog(string? openSearchLog, string? persistedLog, bool previewOnly)
         {
             const string openSearchUnavailableSentinel = "No logs in the OpenSearch or it is unavailable.";
             bool hasPersisted = !string.IsNullOrWhiteSpace(persistedLog);
@@ -96,12 +92,35 @@ namespace Dorc.Api.Controllers
                 return persistedLog;
             }
 
-            if (hasOpenSearch && hasPersisted && !openSearchLog!.Contains(persistedLog!.Trim(), StringComparison.Ordinal))
+            if (hasOpenSearch && hasPersisted)
             {
-                return openSearchLog + System.Environment.NewLine + persistedLog;
+                var suffix = previewOnly ? GetLastNonEmptyLine(persistedLog) : persistedLog;
+                if (!string.IsNullOrWhiteSpace(suffix) && !openSearchLog!.Contains(suffix.Trim(), StringComparison.Ordinal))
+                {
+                    return openSearchLog + System.Environment.NewLine + suffix;
+                }
             }
 
             return openSearchLog;
+        }
+
+        private static string? GetLastNonEmptyLine(string? log)
+        {
+            if (string.IsNullOrWhiteSpace(log))
+            {
+                return null;
+            }
+
+            var lines = log.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                if (!string.IsNullOrWhiteSpace(lines[i]))
+                {
+                    return lines[i];
+                }
+            }
+
+            return null;
         }
     }
 }

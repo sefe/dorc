@@ -37,6 +37,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         IEnumerable<EnvironmentData> AccessibleEnvironmentsAccessLevel(IDeploymentContext context,
             string projectName, IPrincipal user, AccessLevel accessLevel);
         bool EnvironmentIsProd(string envName);
+        IReadOnlyDictionary<string, bool> GetEnvironmentsIsProd(IEnumerable<string> envNames);
         bool EnvironmentIsSecure(string envName);
         IEnumerable<EnvironmentApiModel> GetPossibleEnvironmentChildren(int id, IPrincipal user);
         void SetParentForEnvironment(int? parentEnvId, int childEnvId, IPrincipal user);

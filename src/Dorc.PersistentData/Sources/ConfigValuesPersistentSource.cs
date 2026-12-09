@@ -50,6 +50,25 @@ namespace Dorc.PersistentData.Sources
             return defaultValue;
         }
 
+        public string? GetExactKeyConfigValue(string key)
+        {
+            using var context = _contextFactory.GetContext();
+            var matchingValues = context.ConfigValues.Where(x => x.Key == key).Take(2).ToList();
+            if (matchingValues.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    $"Multiple configuration values match key '{key}'.");
+            }
+
+            var configValue = matchingValues.Count == 1 ? matchingValues[0] : null;
+            if (configValue == null || !string.Equals(configValue.Key, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return configValue.Secure ? _propertyEncrypt.DecryptValue(configValue.Value) : configValue.Value;
+        }
+
         public string? GetNonSecureConfigValue(string key)
         {
             using var context = _contextFactory.GetContext();

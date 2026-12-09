@@ -314,6 +314,12 @@ namespace Tests.Acceptance.DaemonStatusAndExecutionLogs
                     ["component"] = "server"
                 });
 
+                caller.ExecuteRaw("ServerDaemons", Method.Post, new Dictionary<string, string>
+                {
+                    ["serverId"] = targetServer.ServerId.ToString(),
+                    ["daemonId"] = netTcpDaemon.Id.ToString()
+                });
+
                 var stopResp = caller.ExecuteRaw("DaemonStatus", Method.Put, body: new DaemonStatusApiModel
                 {
                     EnvName = LiveChildEnvName,

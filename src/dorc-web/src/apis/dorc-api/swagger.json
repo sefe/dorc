@@ -7110,7 +7110,8 @@
                 "$ref": "#/components/schemas/EnvironmentExecutionIdentityApiModel"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
