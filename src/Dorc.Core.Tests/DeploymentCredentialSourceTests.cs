@@ -1169,6 +1169,28 @@ namespace Dorc.Core.Tests
             Assert.AreEqual("nonprod-user-id", settings.GetDeploymentCredentialItemId(DeploymentTier.NonProduction, false));
             Assert.AreEqual("nonprod-pass-id", settings.GetDeploymentCredentialItemId(DeploymentTier.NonProduction, true));
         }
+
+        [TestMethod]
+        public void ResolvesTierScopedOnePasswordVaultAndTokenWithFallbackToDefault()
+        {
+            var settings = new ConfigurationSettings(
+                new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["AppSettings:OnePassword:ApiKey"] = "default-token",
+                        ["AppSettings:OnePassword:VaultId"] = "default-vault",
+                        ["AppSettings:OnePassword:Prod:ApiKey"] = "prod-token",
+                        ["AppSettings:OnePassword:Prod:VaultId"] = "prod-vault",
+                        ["AppSettings:OnePassword:NonProd:ApiKey"] = "",
+                        ["AppSettings:OnePassword:NonProd:VaultId"] = "nonprod-vault"
+                    })
+                    .Build());
+
+            Assert.AreEqual("prod-token", settings.GetOnePasswordApiKey(DeploymentTier.Production));
+            Assert.AreEqual("prod-vault", settings.GetOnePasswordVaultId(DeploymentTier.Production));
+            Assert.AreEqual("default-token", settings.GetOnePasswordApiKey(DeploymentTier.NonProduction));
+            Assert.AreEqual("nonprod-vault", settings.GetOnePasswordVaultId(DeploymentTier.NonProduction));
+        }
     }
 
     [TestClass]
@@ -1399,6 +1421,7 @@ namespace Dorc.Core.Tests
         [DataRow(@"sql01.corp.local\INST01")]
         [DataRow("sql01.corp.local,1433")]
         [DataRow("tcp:sql01.corp.local,1433")]
+        [DataRow("  tcp:sql01.corp.local,1433  ")]
         [DataRow(@"np:\\sql01.corp.local\pipe\sql\query")]
         [DataRow(@"np:\\sql01.corp.local\pipe\MSSQL$INST01\sql\query")]
         [DataRow(@"(local)")]
@@ -1412,7 +1435,7 @@ namespace Dorc.Core.Tests
             string connectionString = SqlUserPasswordReset.BuildConnectionString(serverName);
 
             var parsed = new SqlConnectionStringBuilder(connectionString);
-            Assert.AreEqual(serverName, parsed.DataSource);
+            Assert.AreEqual(serverName.Trim(), parsed.DataSource);
             Assert.AreEqual("master", parsed.InitialCatalog);
             Assert.IsTrue(parsed.IntegratedSecurity);
             Assert.IsTrue(parsed.TrustServerCertificate);
@@ -1857,7 +1880,7 @@ namespace Dorc.Core.Tests
             string? domain,
             string expectedQualifiedAccountName)
         {
-            _configValues.GetConfigValue("DORC_Deploy_payments-env_Username").Returns(configuredUserName);
+            _configValues.GetExactKeyConfigValue("DORC_Deploy_payments-env_Username").Returns(configuredUserName);
             _configValues.GetSecureConfigValue("DORC_Deploy_payments-env_Password").Returns("payments-secret");
 
             var credential = _source.Resolve(DeploymentTier.Production, "payments-env");

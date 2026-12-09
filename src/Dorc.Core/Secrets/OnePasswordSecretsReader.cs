@@ -23,6 +23,10 @@ namespace Dorc.Core.Secrets
         private readonly IConfigurationSettings _config;
         private readonly OnePasswordClient? _onePasswordClient;
         private readonly string? _vaultId;
+        private readonly OnePasswordClient? _prodClient;
+        private readonly string? _prodVaultId;
+        private readonly OnePasswordClient? _nonProdClient;
+        private readonly string? _nonProdVaultId;
 
         public OnePasswordSecretsReader(IConfigurationSettings config, ILogger<OnePasswordSecretsReader> logger)
         {
@@ -31,25 +35,10 @@ namespace Dorc.Core.Secrets
             _vaultId = config.GetOnePasswordVaultId();
             var baseUrl = config.GetOnePasswordBaseUrl();
             var apiKey = config.GetOnePasswordApiKey();
-            if (!string.IsNullOrEmpty(baseUrl) && !string.IsNullOrEmpty(apiKey))
-            {
-                try
-                {
-                    _onePasswordClient = new OnePasswordClient(baseUrl, apiKey);
-                }
-                catch (ArgumentException ex)
-                {
-                    LogClientInitializationFailure(ex);
-                }
-                catch (FormatException ex)
-                {
-                    LogClientInitializationFailure(ex);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    LogClientInitializationFailure(ex);
-                }
-            }
+            _onePasswordClient = TryCreateClient(baseUrl, apiKey);
+
+            (_prodClient, _prodVaultId) = ResolveTierConnection(baseUrl, apiKey, DeploymentTier.Production);
+            (_nonProdClient, _nonProdVaultId) = ResolveTierConnection(baseUrl, apiKey, DeploymentTier.NonProduction);
         }
 
         internal OnePasswordSecretsReader(
@@ -61,7 +50,68 @@ namespace Dorc.Core.Secrets
             _config = config;
             _vaultId = config.GetOnePasswordVaultId();
             _onePasswordClient = onePasswordClient;
+            _prodClient = onePasswordClient;
+            var prodVaultId = config.GetOnePasswordVaultId(DeploymentTier.Production);
+            _prodVaultId = !string.IsNullOrWhiteSpace(prodVaultId) ? prodVaultId : _vaultId;
+            _nonProdClient = onePasswordClient;
+            var nonProdVaultId = config.GetOnePasswordVaultId(DeploymentTier.NonProduction);
+            _nonProdVaultId = !string.IsNullOrWhiteSpace(nonProdVaultId) ? nonProdVaultId : _vaultId;
         }
+
+        private (OnePasswordClient? Client, string? VaultId) ResolveTierConnection(
+            string? baseUrl,
+            string? defaultApiKey,
+            DeploymentTier tier)
+        {
+            var tierVaultId = _config.GetOnePasswordVaultId(tier);
+            if (string.IsNullOrWhiteSpace(tierVaultId))
+            {
+                tierVaultId = _vaultId;
+            }
+
+            var tierApiKey = _config.GetOnePasswordApiKey(tier);
+            if (string.IsNullOrWhiteSpace(tierApiKey))
+            {
+                tierApiKey = defaultApiKey;
+            }
+
+            var client = string.Equals(tierApiKey, defaultApiKey, StringComparison.Ordinal)
+                ? _onePasswordClient
+                : TryCreateClient(baseUrl, tierApiKey);
+            return (client, tierVaultId);
+        }
+
+        private OnePasswordClient? TryCreateClient(string? baseUrl, string? apiKey)
+        {
+            if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(apiKey))
+            {
+                return null;
+            }
+
+            try
+            {
+                return new OnePasswordClient(baseUrl, apiKey);
+            }
+            catch (ArgumentException ex)
+            {
+                LogClientInitializationFailure(ex);
+            }
+            catch (FormatException ex)
+            {
+                LogClientInitializationFailure(ex);
+            }
+            catch (InvalidOperationException ex)
+            {
+                LogClientInitializationFailure(ex);
+            }
+
+            return null;
+        }
+
+        private (OnePasswordClient? Client, string? VaultId) GetTierConnection(DeploymentTier tier) =>
+            tier == DeploymentTier.Production
+                ? (_prodClient, _prodVaultId)
+                : (_nonProdClient, _nonProdVaultId);
 
         public string GetIdentityServerApiSecret()
         {
@@ -81,19 +131,37 @@ namespace Dorc.Core.Secrets
         public SecureString GetSecureSecret(
             string itemId,
             string entryLabel,
+            CancellationToken cancellationToken) =>
+            GetSecureSecret(_onePasswordClient, _vaultId, itemId, entryLabel, cancellationToken);
+
+        public SecureString GetSecureSecret(
+            DeploymentTier tier,
+            string itemId,
+            string entryLabel,
+            CancellationToken cancellationToken = default)
+        {
+            var (client, vaultId) = GetTierConnection(tier);
+            return GetSecureSecret(client, vaultId, itemId, entryLabel, cancellationToken);
+        }
+
+        private SecureString GetSecureSecret(
+            OnePasswordClient? client,
+            string? vaultId,
+            string itemId,
+            string entryLabel,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_onePasswordClient == null || string.IsNullOrWhiteSpace(_vaultId) || string.IsNullOrWhiteSpace(itemId))
+            if (client == null || string.IsNullOrWhiteSpace(vaultId) || string.IsNullOrWhiteSpace(itemId))
             {
                 return DeploymentCredential.ToSecureString(string.Empty);
             }
 
             try
             {
-                return _onePasswordClient
-                    .GetSecureSecretAsync(_vaultId, itemId.Trim(), cancellationToken)
+                return client
+                    .GetSecureSecretAsync(vaultId, itemId.Trim(), cancellationToken)
                     .GetAwaiter()
                     .GetResult();
             }
@@ -145,6 +213,8 @@ namespace Dorc.Core.Secrets
             string entryLabel,
             CancellationToken cancellationToken) =>
             GetPrincipalIdentifierByItemId(
+                _onePasswordClient,
+                _vaultId,
                 itemId,
                 entryLabel,
                 allowLegacyCredentialFallback: true,
@@ -154,11 +224,42 @@ namespace Dorc.Core.Secrets
             string itemId,
             string entryLabel,
             bool allowLegacyCredentialFallback,
+            CancellationToken cancellationToken = default) =>
+            GetPrincipalIdentifierByItemId(
+                _onePasswordClient,
+                _vaultId,
+                itemId,
+                entryLabel,
+                allowLegacyCredentialFallback,
+                cancellationToken);
+
+        public string GetPrincipalIdentifierByItemId(
+            DeploymentTier tier,
+            string itemId,
+            string entryLabel,
             CancellationToken cancellationToken = default)
+        {
+            var (client, vaultId) = GetTierConnection(tier);
+            return GetPrincipalIdentifierByItemId(
+                client,
+                vaultId,
+                itemId,
+                entryLabel,
+                allowLegacyCredentialFallback: true,
+                cancellationToken: cancellationToken);
+        }
+
+        private string GetPrincipalIdentifierByItemId(
+            OnePasswordClient? client,
+            string? vaultId,
+            string itemId,
+            string entryLabel,
+            bool allowLegacyCredentialFallback,
+            CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_onePasswordClient == null || string.IsNullOrWhiteSpace(_vaultId) || string.IsNullOrWhiteSpace(itemId))
+            if (client == null || string.IsNullOrWhiteSpace(vaultId) || string.IsNullOrWhiteSpace(itemId))
             {
                 return string.Empty;
             }
@@ -166,8 +267,8 @@ namespace Dorc.Core.Secrets
             try
             {
                 string trimmedPrimary = itemId.Trim();
-                string? resolvedPrimaryId = _onePasswordClient
-                    .ResolveItemIdAsync(_vaultId, trimmedPrimary, cancellationToken)
+                string? resolvedPrimaryId = client
+                    .ResolveItemIdAsync(vaultId, trimmedPrimary, cancellationToken)
                     .GetAwaiter()
                     .GetResult();
                 if (string.IsNullOrWhiteSpace(resolvedPrimaryId))
@@ -181,9 +282,9 @@ namespace Dorc.Core.Secrets
                         resolvedPrimaryId,
                         cancellationToken);
 
-                return _onePasswordClient
+                return client
                     .GetPrincipalIdentifierAsync(
-                        _vaultId,
+                        vaultId,
                         resolvedPrimaryId,
                         allowFallbackField: allowFallbackField,
                         cancellationToken: cancellationToken)
