@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 
 namespace Dorc.Monitor.Security
 {
@@ -41,9 +43,23 @@ namespace Dorc.Monitor.Security
                 return security.CreateDirectory(path);
             }
 
+            VerifyTrustedOwner(path);
             var existing = new DirectoryInfo(path);
             existing.SetAccessControl(security);
             return existing;
+        }
+
+        internal static void VerifyTrustedOwner(string path)
+        {
+            var owner = new DirectoryInfo(path)
+                .GetAccessControl(AccessControlSections.Owner)
+                .GetOwner(typeof(SecurityIdentifier));
+
+            if (owner is null || !PrivilegedIdentities().Contains(owner))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to use directory '{path}' because its owner '{owner}' is not a trusted privileged account.");
+            }
         }
 
         private static readonly object SharedRootAclLock = new();
@@ -68,6 +84,7 @@ namespace Dorc.Monitor.Security
 
                 if (Directory.Exists(path))
                 {
+                    VerifyTrustedOwner(path);
                     var existingRules = new DirectoryInfo(path)
                         .GetAccessControl()
                         .GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
@@ -110,15 +127,21 @@ namespace Dorc.Monitor.Security
 
                 if (!Directory.Exists(path))
                 {
-                    // Ensure parent directories exist with their normal inherited ACL before
-                    // creating the scoped root, so the instance's private security descriptor
-                    // is applied only to the instance root and never locks out co-hosted
-                    // Monitor accounts from creating sibling roots under the shared parent.
+                    // Provision the staging parent with a trusted protected DACL if it does not
+                    // already exist, or verify its owner if it does, so unprivileged accounts
+                    // cannot pre-create instance roots with untrusted ownership.
                     var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
                     var parentPath = Path.GetDirectoryName(fullPath);
-                    if (!string.IsNullOrEmpty(parentPath) && !Directory.Exists(parentPath))
+                    if (!string.IsNullOrEmpty(parentPath))
                     {
-                        Directory.CreateDirectory(parentPath);
+                        if (!Directory.Exists(parentPath))
+                        {
+                            BuildSecurity([]).CreateDirectory(parentPath);
+                        }
+                        else
+                        {
+                            VerifyTrustedOwner(parentPath);
+                        }
                     }
 
                     return security.CreateDirectory(path);
@@ -175,6 +198,7 @@ namespace Dorc.Monitor.Security
                 }
 
                 RejectReparsePointsInHierarchy(path);
+                VerifyTrustedOwner(path);
 
                 var privileged = PrivilegedIdentities().ToHashSet();
                 var activeIdentities = new HashSet<IdentityReference>();
@@ -323,7 +347,10 @@ namespace Dorc.Monitor.Security
                         }
                         else if (entry is FileInfo file)
                         {
-                            file.SetAccessControl(fileSecurity);
+                            if (!TryQuarantineConfinedFile(rootDir.FullName, file.FullName, fileSecurity))
+                            {
+                                allRestricted = false;
+                            }
                         }
                     }
                     catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -427,6 +454,187 @@ namespace Dorc.Monitor.Security
             yield return WindowsIdentity.GetCurrent().User!;
             yield return new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
             yield return new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        }
+
+        private const uint READ_CONTROL = 0x00020000;
+        private const uint WRITE_DAC = 0x00040000;
+        private const uint FILE_READ_ATTRIBUTES = 0x00000080;
+        private const uint FILE_SHARE_READ = 0x00000001;
+        private const uint FILE_SHARE_WRITE = 0x00000002;
+        private const uint FILE_SHARE_DELETE = 0x00000004;
+        private const uint OPEN_EXISTING = 3;
+        private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+        private const uint SE_FILE_OBJECT = 1;
+        private const uint DACL_SECURITY_INFORMATION = 0x00000004;
+        private const uint PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
+        private const uint FILE_NAME_NORMALIZED = 0x0;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FILETIME
+        {
+            public uint dwLowDateTime;
+            public uint dwHighDateTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BY_HANDLE_FILE_INFORMATION
+        {
+            public uint dwFileAttributes;
+            public FILETIME ftCreationTime;
+            public FILETIME ftLastAccessTime;
+            public FILETIME ftLastWriteTime;
+            public uint dwVolumeSerialNumber;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint nNumberOfLinks;
+            public uint nFileIndexHigh;
+            public uint nFileIndexLow;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(
+            SafeFileHandle hFile,
+            out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandleW(
+            SafeFileHandle hFile,
+            char[] lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetSecurityDescriptorDacl(
+            IntPtr pSecurityDescriptor,
+            out bool lpbDaclPresent,
+            out IntPtr pDacl,
+            out bool lpbDaclDefaulted);
+
+        [DllImport("advapi32.dll", SetLastError = false)]
+        private static extern uint SetSecurityInfo(
+            SafeFileHandle handle,
+            uint ObjectType,
+            uint SecurityInfo,
+            IntPtr psidOwner,
+            IntPtr psidGroup,
+            IntPtr pDacl,
+            IntPtr pSacl);
+
+        /// <summary>
+        /// Rewrites the DACL on <paramref name="filePath"/> exclusively through a verified
+        /// <see cref="SafeFileHandle"/> opened with <c>FILE_FLAG_OPEN_REPARSE_POINT</c>,
+        /// skipping the change if the file is a reparse point, has multiple hard links
+        /// (<c>nNumberOfLinks &gt; 1</c>), or its resolved final path is not confined beneath
+        /// <paramref name="rootFullPath"/>.
+        /// </summary>
+        internal static bool TryQuarantineConfinedFile(
+            string rootFullPath,
+            string filePath,
+            FileSecurity fileSecurity)
+        {
+            using var handle = CreateFileW(
+                filePath,
+                READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                IntPtr.Zero);
+
+            if (handle.IsInvalid)
+            {
+                return false;
+            }
+
+            if (!GetFileInformationByHandle(handle, out var info))
+            {
+                return false;
+            }
+
+            if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || info.nNumberOfLinks != 1)
+            {
+                return false;
+            }
+
+            var finalPath = TryGetFinalNormalizedPath(handle);
+            if (string.IsNullOrEmpty(finalPath))
+            {
+                return false;
+            }
+
+            var normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootFullPath));
+            var rootPrefix = normalizedRoot + Path.DirectorySeparatorChar;
+            if (!finalPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var sdBytes = fileSecurity.GetSecurityDescriptorBinaryForm();
+            var pinned = GCHandle.Alloc(sdBytes, GCHandleType.Pinned);
+            try
+            {
+                var sdPtr = pinned.AddrOfPinnedObject();
+                if (!GetSecurityDescriptorDacl(sdPtr, out var daclPresent, out var daclPtr, out _)
+                    || !daclPresent)
+                {
+                    return false;
+                }
+
+                uint result = SetSecurityInfo(
+                    handle,
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    daclPtr,
+                    IntPtr.Zero);
+
+                return result == 0;
+            }
+            finally
+            {
+                pinned.Free();
+            }
+        }
+
+        private static string? TryGetFinalNormalizedPath(SafeFileHandle handle)
+        {
+            uint required = GetFinalPathNameByHandleW(handle, [], 0, FILE_NAME_NORMALIZED);
+            if (required == 0)
+            {
+                return null;
+            }
+
+            var buffer = new char[required];
+            uint written = GetFinalPathNameByHandleW(handle, buffer, required, FILE_NAME_NORMALIZED);
+            if (written == 0 || written >= required)
+            {
+                return null;
+            }
+
+            var raw = new string(buffer, 0, (int)written);
+            if (raw.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            {
+                return @"\\" + raw[@"\\?\UNC\".Length..];
+            }
+
+            if (raw.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                return raw[@"\\?\".Length..];
+            }
+
+            return raw;
         }
     }
 }

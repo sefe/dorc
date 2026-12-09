@@ -35,50 +35,71 @@ namespace Dorc.Monitor.Security
         private static readonly ConcurrentDictionary<string, FileStream> HeldRootLocks =
             new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-        private static bool TryAcquireExclusiveRootOwnership(string planStorageRoot)
+        private static readonly object RootOwnershipLock = new();
+
+        [SupportedOSPlatform("windows")]
+        private static bool EnsureExclusiveRootOwnership(string planStorageRoot, bool createIfMissing)
         {
-            var normalizedRoot = NormalizeDirectoryPath(planStorageRoot);
-            if (HeldRootLocks.ContainsKey(normalizedRoot))
+            lock (RootOwnershipLock)
             {
-                return true;
-            }
-
-            if (!Directory.Exists(normalizedRoot))
-            {
-                return false;
-            }
-
-            var lockPath = Path.GetFullPath(Path.Join(normalizedRoot, InstanceLockFileName));
-            var expectedPrefix = normalizedRoot + Path.DirectorySeparatorChar;
-            var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (!lockPath.StartsWith(expectedPrefix, pathComparison))
-            {
-                return false;
-            }
-
-            if (Dorc.Core.Security.PathConfinement.HasExistingReparsePoint(lockPath))
-            {
-                return false;
-            }
-
-            try
-            {
-                var stream = new FileStream(
-                    lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None);
-
-                if (!HeldRootLocks.TryAdd(normalizedRoot, stream))
+                var normalizedRoot = NormalizeDirectoryPath(planStorageRoot);
+                if (HeldRootLocks.ContainsKey(normalizedRoot))
                 {
-                    stream.Dispose();
+                    if (!Directory.Exists(normalizedRoot))
+                    {
+                        return false;
+                    }
+
+                    RestrictedDirectory.VerifyTrustedOwner(normalizedRoot);
+                    return true;
                 }
 
-                return true;
-            }
-            catch (IOException)
-            {
-                return false;
+                if (!Directory.Exists(normalizedRoot))
+                {
+                    if (!createIfMissing)
+                    {
+                        return false;
+                    }
+
+                    RestrictedDirectory.EnsureSharedRootWithTraverse(normalizedRoot, additionalTraverseIdentity: null);
+                }
+                else
+                {
+                    RestrictedDirectory.VerifyTrustedOwner(normalizedRoot);
+                }
+
+                var lockPath = Path.GetFullPath(Path.Join(normalizedRoot, InstanceLockFileName));
+                var expectedPrefix = normalizedRoot + Path.DirectorySeparatorChar;
+                var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!lockPath.StartsWith(expectedPrefix, pathComparison))
+                {
+                    return false;
+                }
+
+                if (Dorc.Core.Security.PathConfinement.HasExistingReparsePoint(lockPath))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    var stream = new FileStream(
+                        lockPath,
+                        FileMode.OpenOrCreate,
+                        FileAccess.ReadWrite,
+                        FileShare.None);
+
+                    if (!HeldRootLocks.TryAdd(normalizedRoot, stream))
+                    {
+                        stream.Dispose();
+                    }
+
+                    return true;
+                }
+                catch (IOException)
+                {
+                    return false;
+                }
             }
         }
 
@@ -147,12 +168,7 @@ namespace Dorc.Monitor.Security
                 return resultDir;
             }
 
-            if (!Directory.Exists(planStorageRoot))
-            {
-                RestrictedDirectory.Ensure(planStorageRoot, []);
-            }
-
-            if (!TryAcquireExclusiveRootOwnership(planStorageRoot))
+            if (!EnsureExclusiveRootOwnership(planStorageRoot, createIfMissing: true))
             {
                 throw new InvalidOperationException(
                     $"Cannot stage Terraform plan under '{planStorageRoot}' because another Monitor process currently owns this staging root or the lock path cannot be verified.");
@@ -181,7 +197,7 @@ namespace Dorc.Monitor.Security
                     return;
                 }
 
-                if (!TryAcquireExclusiveRootOwnership(planStorageRoot))
+                if (!EnsureExclusiveRootOwnership(planStorageRoot, createIfMissing: false))
                 {
                     logger.LogWarning(
                         "Skipping startup reconciliation for Terraform plan storage root '{PlanStorageRoot}' because another Monitor process currently owns it or the lock path could not be verified.",
