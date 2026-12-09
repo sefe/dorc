@@ -204,7 +204,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
 {
     if (registerOwnReader)
     {
-        builder.Services.AddTransient<IClaimsPrincipalReader, OAuthClaimsPrincipalReader>();
+        builder.Services.AddTransient<IClaimsPrincipalReader, ClaimsPrincipalReaderFactory>();
     }
 
     string? authority = configurationSettings.GetOAuthAuthority();
@@ -251,17 +251,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
                     // Entra ID v2 tokens emit app roles in the "roles" claim whereas IdentityServer
                     // emits "role". Mirror "roles" into "role" so User.IsInRole(...) works with
                     // MapInboundClaims = false for both issuers.
-                    if (context.Principal?.Identity is System.Security.Claims.ClaimsIdentity identity)
-                    {
-                        var entraRoles = identity.FindAll("roles").Select(c => c.Value).ToList();
-                        foreach (var r in entraRoles)
-                        {
-                            if (!identity.HasClaim("role", r))
-                            {
-                                identity.AddClaim(new System.Security.Claims.Claim("role", r));
-                            }
-                        }
-                    }
+                    OAuthTokenAuthorization.NormalizeEntraRoles(context.Principal);
                     return Task.CompletedTask;
                 }
             };
@@ -301,10 +291,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
             // In OAuth-only mode (Negotiate/WinAuth removed in S-007) every request is bearer.
             // Accept both IdentityServer ("scope") and Entra ID v2 ("scp") scope claims.
             policy.RequireAssertion(context =>
-                context.User.FindAll("scope")
-                    .Concat(context.User.FindAll("scp"))
-                    .Any(c =>
-                        c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope)));
+                OAuthTokenAuthorization.HasRequiredScope(context.User, dorcApiGlobalScope));
         });
     });
 }

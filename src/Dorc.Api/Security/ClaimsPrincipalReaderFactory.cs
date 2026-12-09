@@ -6,10 +6,9 @@ using System.Security.Principal;
 
 namespace Dorc.Api.Security
 {
-    // Post-S-007, only the OAuth reader is supported (WinAuth/Negotiate removed per
-    // HLPS Scope E), so IClaimsPrincipalReader is wired directly to OAuthClaimsPrincipalReader.
-    // This type is retained in S-007 solely to avoid churn in downstream branches and is
-    // removed in S-011.
+    // Post-S-007, only OAuth bearer tokens are supported (WinAuth/Negotiate removed per
+    // HLPS Scope E), while this factory remains registered so IsUseAdSidsForAccessControl
+    // continues to resolve AD SIDs during migration from combined mode.
     public class ClaimsPrincipalReaderFactory : IClaimsPrincipalReader
     {
         private readonly IConfigurationSettings _config;
