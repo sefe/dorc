@@ -802,7 +802,7 @@ namespace Dorc.Monitor.Security
                     // `.monitor-instance.lock` inside its legacy service root. Acquire that lock
                     // before confining or deleting the subtree, and skip live instances whose lock
                     // is already held so active plans/applies are not broken mid-flight.
-                    if (!TryAcquireLegacyInstanceLock(child.FullName, out var legacyInstanceLock, out var createdTemporaryLock))
+                    if (!TryAcquireLegacyInstanceLock(child, out var legacyInstanceLock, out var createdTemporaryLock))
                     {
                         continue;
                     }
@@ -845,10 +845,12 @@ namespace Dorc.Monitor.Security
                         {
                             if (!createdTemporaryLock)
                             {
-                                var lockPath = Path.Join(child.FullName, LegacyMonitorInstanceLockFileName);
-                                if (File.Exists(lockPath))
+                                foreach (var lockFile in child.EnumerateFiles(LegacyMonitorInstanceLockFileName))
                                 {
-                                    File.Delete(lockPath);
+                                    if ((lockFile.Attributes & FileAttributes.ReparsePoint) == 0)
+                                    {
+                                        lockFile.Delete();
+                                    }
                                 }
                             }
 
@@ -884,9 +886,10 @@ namespace Dorc.Monitor.Security
 
             try
             {
-                if (!Directory.EnumerateFileSystemEntries(legacyPath).Any())
+                var legacyDir = new DirectoryInfo(legacyPath);
+                if (!legacyDir.EnumerateFileSystemInfos().Any())
                 {
-                    Directory.Delete(legacyPath, recursive: false);
+                    legacyDir.Delete(recursive: false);
                 }
             }
             catch
@@ -920,7 +923,7 @@ namespace Dorc.Monitor.Security
                     {
                         if (entry is DirectoryInfo dir)
                         {
-                            Directory.Delete(dir.FullName, recursive: false);
+                            dir.Delete(recursive: false);
                         }
                         else
                         {
@@ -946,13 +949,13 @@ namespace Dorc.Monitor.Security
         private const string LegacyMonitorInstanceLockFileName = ".monitor-instance.lock";
 
         private static bool TryAcquireLegacyInstanceLock(
-            string legacyInstanceRoot,
-            out FileStream lockStream,
+            DirectoryInfo legacyInstanceDir,
+            out IDisposable lockHandle,
             out bool createdTemporaryLock)
         {
-            lockStream = null!;
+            lockHandle = null!;
             createdTemporaryLock = false;
-            var lockPath = Path.Join(legacyInstanceRoot, LegacyMonitorInstanceLockFileName);
+            var lockPath = Path.Join(legacyInstanceDir.FullName, LegacyMonitorInstanceLockFileName);
             if (Dorc.Core.Security.PathConfinement.HasExistingReparsePoint(lockPath))
             {
                 return false;
@@ -960,22 +963,23 @@ namespace Dorc.Monitor.Security
 
             try
             {
-                if (File.Exists(lockPath))
+                var existingLock = legacyInstanceDir
+                    .EnumerateFiles(LegacyMonitorInstanceLockFileName)
+                    .FirstOrDefault();
+                if (existingLock is not null)
                 {
-                    lockStream = new FileStream(
-                        lockPath,
+                    lockHandle = existingLock.Open(
                         FileMode.Open,
                         FileAccess.ReadWrite,
                         FileShare.None);
                     return true;
                 }
 
-                lockStream = new FileStream(
+                lockHandle = File.OpenHandle(
                     lockPath,
                     FileMode.CreateNew,
                     FileAccess.ReadWrite,
                     FileShare.None,
-                    bufferSize: 1,
                     FileOptions.DeleteOnClose);
                 createdTemporaryLock = true;
                 return true;
