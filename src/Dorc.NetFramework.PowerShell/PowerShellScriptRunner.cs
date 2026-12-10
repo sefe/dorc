@@ -1,15 +1,14 @@
+using Dorc.ApiModel;
+using Dorc.ApiModel.MonitorRunnerApi;
+using Dorc.Runner.Logger;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Management.Automation;
-using System.Management.Automation.Host;
 using System.Management.Automation.Runspaces;
-using Dorc.ApiModel.MonitorRunnerApi;
-using Dorc.Runner.Logger;
-using Newtonsoft.Json;
-using Microsoft.Extensions.Logging;
-using Dorc.ApiModel;
 
 namespace Dorc.NetFramework.PowerShell
 {
@@ -47,7 +46,10 @@ namespace Dorc.NetFramework.PowerShell
                 {
 
                     var host = new CustomHost();
-                    using (var runspace = RunspaceFactory.CreateRunspace(host, InitialSessionState.CreateDefault()))
+                    var initialSessionState = InitialSessionState.CreateDefault();
+                    initialSessionState.Variables.Add(new SessionStateVariableEntry(
+                        "MaximumVariableCount", 32768, "Maximum number of variables allowed in a scope"));
+                    using (var runspace = RunspaceFactory.CreateRunspace(host, initialSessionState))
                     {
                         runspace.InitialSessionState.AuthorizationManager = new AuthorizationManager("Microsoft.PowerShell");
                         runspace.Open();
