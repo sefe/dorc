@@ -60,14 +60,14 @@ const controlIn = (el: HTMLElement) =>
 describe('variable value cells enter edit mode', () => {
   it('the Variables page repaints the cell into edit mode', async () => {
     const el = document.createElement('page-variables') as HTMLElement & {
-      propertyValues: unknown[];
+      variableValues: unknown[];
       updateComplete: Promise<unknown>;
     };
     document.body.appendChild(el);
     await el.updateComplete;
     await settle();
 
-    el.propertyValues = [
+    el.variableValues = [
       { Id: 1, Value: 'v1', PropertyValueFilter: 'ENV', Secure: false }
     ];
     await el.updateComplete;

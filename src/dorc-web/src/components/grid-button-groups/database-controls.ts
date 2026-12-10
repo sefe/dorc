@@ -15,6 +15,7 @@ import { ErrorNotification } from '../notifications/error-notification';
 import { retrieveErrorMessage } from '../../helpers/errorMessage-retriever.js';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 
 @customElement('database-controls')
 export class DatabaseControls extends LitElement {
@@ -113,6 +114,7 @@ export class DatabaseControls extends LitElement {
         .subscribe({
           next: (result: ApiBoolResult) => {
             if (result.Result === true) {
+              defaultVariableResolutionClientCache.clear();
               // The snapshot, not a fresh read: the cell can be recycled
               // during the network round trip, and the delete itself
               // refreshes the grid.

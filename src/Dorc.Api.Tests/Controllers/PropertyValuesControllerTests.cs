@@ -5,6 +5,7 @@ using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
+using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -25,6 +26,9 @@ namespace Dorc.Api.Tests.Controllers
         private IDirectorySearcherFactory _directorySearcherFactory = null!;
         private IActiveDirectorySearcher _directorySearcher = null!;
         private ILogger<PropertyValuesController> _logger = null!;
+        private IPropertyResolutionTracer _propertyResolutionTracer = null!;
+        private IVariableDependencyFinder _variableDependencyFinder = null!;
+        private IVariablePreviewAuthorizer _variablePreviewAuthorizer = null!;
         private PropertyValuesController _controller = null!;
 
         [TestInitialize]
@@ -39,6 +43,11 @@ namespace Dorc.Api.Tests.Controllers
             _directorySearcher = Substitute.For<IActiveDirectorySearcher>();
             _directorySearcherFactory.GetEntraSearcher().Returns(_directorySearcher);
             _logger = Substitute.For<ILogger<PropertyValuesController>>();
+            _propertyResolutionTracer = Substitute.For<IPropertyResolutionTracer>();
+            _variableDependencyFinder = Substitute.For<IVariableDependencyFinder>();
+            _variablePreviewAuthorizer = Substitute.For<IVariablePreviewAuthorizer>();
+            _variablePreviewAuthorizer.CanAccessEnvironmentForPreview(Arg.Any<ClaimsPrincipal>(), Arg.Is<EnvironmentApiModel?>(e => e != null)).Returns(true);
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(true);
 
             _controller = new PropertyValuesController(
                 _scopedPropertyValueEditor,
@@ -47,7 +56,10 @@ namespace Dorc.Api.Tests.Controllers
                 _environmentsPersistentSource,
                 _variableScopeOptionsResolver,
                 _directorySearcherFactory,
-                _logger)
+                _logger,
+                _propertyResolutionTracer,
+                _variableDependencyFinder,
+                _variablePreviewAuthorizer)
             {
                 ControllerContext = new ControllerContext
                 {
@@ -94,6 +106,50 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
+        [DataRow(null)]
+        [DataRow("")]
+        [DataRow("   ")]
+        public void GetScopeOptionDescriptors_WhenDefaultScope_ReturnsGlobalDescriptors(string? scope)
+        {
+            _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(Arg.Any<ClaimsPrincipal>())
+                .Returns(new[]
+                {
+                    new ScopeOptionDescriptorApiModel
+                    {
+                        TokenName = "ServerNames_STP_Strategies",
+                        ValueOption = "$ServerNames_STP_Strategies$",
+                        Kind = ScopeOptionDescriptorKind.ComponentTag,
+                        SampleValue = "STP-SRV01"
+                    }
+                });
+
+            var result = _controller.GetScopeOptionDescriptors(scope);
+
+            _variableScopeOptionsResolver.Received(1).GetGlobalScopeOptionDescriptors(Arg.Any<ClaimsPrincipal>());
+            Assert.IsInstanceOfType(result, typeof(OkObjectResult));
+            var okResult = (OkObjectResult)result;
+            Assert.IsInstanceOfType(okResult.Value, typeof(List<ScopeOptionDescriptorApiModel>));
+            var options = (List<ScopeOptionDescriptorApiModel>)okResult.Value;
+            Assert.HasCount(1, options);
+            Assert.AreEqual("$ServerNames_STP_Strategies$", options[0].ValueOption);
+            Assert.AreEqual("STP-SRV01", options[0].SampleValue);
+        }
+
+        [TestMethod]
+        public void GetScopeOptions_WhenNonEmptyMissingEnvironment_DoesNotCallGlobalOrEnvironmentResolver()
+        {
+            _environmentsPersistentSource.GetEnvironment("UnknownEnv", Arg.Any<ClaimsPrincipal>())
+                .Returns((EnvironmentApiModel)null!);
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>());
+
+            var result = _controller.GetScopeOptions("UnknownEnv");
+
+            _variableScopeOptionsResolver.DidNotReceiveWithAnyArgs().GetGlobalScopeOptionDescriptors(default!);
+            _variableScopeOptionsResolver.DidNotReceiveWithAnyArgs().SetPropertyValues(default!, default!);
+            Assert.IsInstanceOfType(result, typeof(OkObjectResult));
+        }
+
+        [TestMethod]
         public void GetScopeOptions_WhenValid_ReturnsOkWithScopeOptions()
         {
             // Arrange
@@ -108,7 +164,7 @@ namespace Dorc.Api.Tests.Controllers
                 .Returns(environment);
             _environmentsPersistentSource.GetEnvironmentOwnerIds(42)
                 .Returns(new List<string>());
-            _variableResolver.LocalProperties().Returns(new Dictionary<string, VariableValue>
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>
             {
                 ["ServerNames_A_B"] = new VariableValue { Value = "GMDV-ENDAPP30", Type = typeof(string) }
             });
@@ -117,6 +173,7 @@ namespace Dorc.Api.Tests.Controllers
             var result = _controller.GetScopeOptions(envName);
 
             // Assert
+            _variableResolver.DidNotReceive().LocalProperties();
             Assert.IsInstanceOfType(result, typeof(OkObjectResult));
             var okResult = (OkObjectResult)result;
             var options = okResult.Value as List<PropertyValueScopeOptionApiModel>;
@@ -271,6 +328,362 @@ namespace Dorc.Api.Tests.Controllers
             roleChecker.IsAdmin(user).Returns(true);
             propValuesSource.GetPropertyValuesByName("MySecret").Returns(new[] { new PropertyValueDto { Id = 1 } });
             Assert.AreEqual(StatusCodes.Status200OK, (controller.DeleteProperties(deleteNames) as ObjectResult)?.StatusCode);
+        }
+
+        [TestMethod]
+        public async Task ResolvePreview_ValidatesRequestAndEnvironmentAuthorization_AndReturnsTraces()
+        {
+            // 1. Null request -> 400 BadRequest
+            var nullActionResult = await _controller.ResolvePreview(null!, CancellationToken.None);
+            Assert.IsInstanceOfType(nullActionResult, typeof(BadRequestObjectResult));
+            var nullRes = (BadRequestObjectResult)nullActionResult;
+            Assert.AreEqual(StatusCodes.Status400BadRequest, nullRes.StatusCode);
+
+            // 2. Non-existent environment -> 400 BadRequest
+            _environmentsPersistentSource.EnvironmentExists("MissingEnv").Returns(false);
+            var missingEnvReq = new PropertyResolutionPreviewRequestApiModel
+            {
+                EnvironmentName = "  MissingEnv  ",
+                PropertyNames = new List<string> { "PropA" }
+            };
+            var missingEnvActionResult = await _controller.ResolvePreview(missingEnvReq, CancellationToken.None);
+            Assert.IsInstanceOfType(missingEnvActionResult, typeof(BadRequestObjectResult));
+            var missingEnvRes = (BadRequestObjectResult)missingEnvActionResult;
+            Assert.AreEqual(StatusCodes.Status400BadRequest, missingEnvRes.StatusCode);
+
+            // 3. Unauthorized environment -> 403 Forbidden
+            _environmentsPersistentSource.EnvironmentExists("RestrictedEnv").Returns(true);
+            _environmentsPersistentSource.GetEnvironment("RestrictedEnv", Arg.Any<ClaimsPrincipal>()).Returns((EnvironmentApiModel)null!);
+            var restrictedReq = new PropertyResolutionPreviewRequestApiModel
+            {
+                EnvironmentName = "RestrictedEnv",
+                PropertyNames = new List<string> { "PropA" }
+            };
+            var restrictedActionResult = await _controller.ResolvePreview(restrictedReq, CancellationToken.None);
+            Assert.IsInstanceOfType(restrictedActionResult, typeof(StatusCodeResult));
+            Assert.AreEqual(StatusCodes.Status403Forbidden, ((StatusCodeResult)restrictedActionResult).StatusCode);
+
+            var deniedEnvModel = new EnvironmentApiModel
+            {
+                EnvironmentId = 11,
+                EnvironmentName = "DeniedEnv",
+                UserEditable = false,
+                IsOwner = false
+            };
+            _environmentsPersistentSource.EnvironmentExists("DeniedEnv").Returns(true);
+            _environmentsPersistentSource.GetEnvironment("DeniedEnv", Arg.Any<ClaimsPrincipal>()).Returns(deniedEnvModel);
+            _variablePreviewAuthorizer.CanAccessEnvironmentForPreview(Arg.Any<ClaimsPrincipal>(), deniedEnvModel).Returns(false);
+            var deniedReq = new PropertyResolutionPreviewRequestApiModel
+            {
+                EnvironmentName = "DeniedEnv",
+                PropertyNames = new List<string> { "PropA" }
+            };
+            var deniedActionResult = await _controller.ResolvePreview(deniedReq, CancellationToken.None);
+            Assert.IsInstanceOfType(deniedActionResult, typeof(StatusCodeResult));
+            Assert.AreEqual(StatusCodes.Status403Forbidden, ((StatusCodeResult)deniedActionResult).StatusCode);
+
+            // 4. Authorized environment -> enriches owner emails and returns traces
+            var envModel = new EnvironmentApiModel
+            {
+                EnvironmentId = 10,
+                EnvironmentName = "DevEnv",
+                UserEditable = true,
+                Details = new EnvironmentDetailsApiModel()
+            };
+            _environmentsPersistentSource.EnvironmentExists("DevEnv").Returns(true);
+            _environmentsPersistentSource.GetEnvironment("DevEnv", Arg.Any<ClaimsPrincipal>()).Returns(envModel);
+            _environmentsPersistentSource.GetEnvironmentOwnerIds(10).Returns(new List<string>());
+            _variablePreviewAuthorizer.CanAccessEnvironmentForPreview(Arg.Any<ClaimsPrincipal>(), envModel).Returns(true);
+
+            var expectedTraces = new List<PropertyResolutionTraceApiModel>
+            {
+                new PropertyResolutionTraceApiModel { PropertyName = "PropA", ResolvedValueJson = "\"ValA\"" }
+            };
+            _propertyResolutionTracer.TraceProperties(Arg.Any<PropertyResolutionPreviewRequestApiModel>(), envModel, Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
+                .Returns(expectedTraces);
+
+            var validEnvReq = new PropertyResolutionPreviewRequestApiModel
+            {
+                EnvironmentName = "DevEnv",
+                PropertyNames = new List<string> { "PropA" }
+            };
+            var validEnvActionResult = await _controller.ResolvePreview(validEnvReq, CancellationToken.None);
+            Assert.IsInstanceOfType(validEnvActionResult, typeof(OkObjectResult));
+            Assert.AreEqual(expectedTraces, ((OkObjectResult)validEnvActionResult).Value);
+
+            // 5. Rate-limited preview -> 429 TooManyRequests
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(false);
+            var rateLimited = await _controller.ResolvePreview(new PropertyResolutionPreviewRequestApiModel
+            {
+                EnvironmentName = "",
+                PropertyNames = new List<string> { "PropA" }
+            }, CancellationToken.None);
+            Assert.IsInstanceOfType(rateLimited, typeof(ObjectResult));
+            Assert.AreEqual(StatusCodes.Status429TooManyRequests, ((ObjectResult)rateLimited).StatusCode);
+
+            // 6. Global-only preview (no environmentName) -> passes null environment to tracer
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(true);
+            _propertyResolutionTracer.TraceProperties(Arg.Any<PropertyResolutionPreviewRequestApiModel>(), null, Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
+                .Returns(expectedTraces);
+            var globalActionResult = await _controller.ResolvePreview(new PropertyResolutionPreviewRequestApiModel
+            {
+                EnvironmentName = "",
+                PropertyNames = new List<string> { "PropA" }
+            }, CancellationToken.None);
+            Assert.IsInstanceOfType(globalActionResult, typeof(OkObjectResult));
+            Assert.AreEqual(expectedTraces, ((OkObjectResult)globalActionResult).Value);
+
+            // 6. GetScopeOptionDescriptors with empty/default scope calls GetGlobalScopeOptionDescriptors
+            _variableScopeOptionsResolver.GetGlobalScopeOptionDescriptors(Arg.Any<ClaimsPrincipal>())
+                .Returns(new[]
+                {
+                    new ScopeOptionDescriptorApiModel { TokenName = "ServerNames_STP_Strategies", SampleValue = "srv-01" }
+                });
+            var defaultScopeResult = _controller.GetScopeOptionDescriptors("");
+            Assert.IsInstanceOfType(defaultScopeResult, typeof(OkObjectResult));
+            _variableScopeOptionsResolver.Received(1).GetGlobalScopeOptionDescriptors(Arg.Any<ClaimsPrincipal>());
+        }
+
+        [TestMethod]
+        public void GetScopeOptions_FiltersOutNullEmptyAndSemicolonCompositeKeys()
+        {
+            const string envName = "Endur DV 02";
+            var environment = new EnvironmentApiModel
+            {
+                EnvironmentId = 42,
+                EnvironmentName = envName,
+                Details = new EnvironmentDetailsApiModel()
+            };
+            _environmentsPersistentSource.GetEnvironment(envName, Arg.Any<ClaimsPrincipal>())
+                .Returns(environment);
+            _environmentsPersistentSource.GetEnvironmentOwnerIds(42)
+                .Returns(new List<string>());
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>
+            {
+                ["ServerNames_TagA;TagB"] = new VariableValue { Value = "GMDV-SRV01", Type = typeof(string) },
+                ["DatabaseServer_One;Two"] = new VariableValue { Value = "GMDV-DB01", Type = typeof(string) },
+                ["   "] = new VariableValue { Value = "BlankKey", Type = typeof(string) },
+                ["NullValueKey"] = null!,
+                ["EmptyStringValueKey"] = new VariableValue { Value = string.Empty, Type = typeof(string) },
+                ["ServerNames_TagA"] = new VariableValue { Value = "GMDV-SRV01", Type = typeof(string) },
+                ["NonStringValueKey"] = new VariableValue { Value = 123, Type = typeof(int) }
+            });
+
+            var result = _controller.GetScopeOptions(envName);
+
+            Assert.IsInstanceOfType(result, typeof(OkObjectResult));
+            var okResult = (OkObjectResult)result;
+            Assert.IsInstanceOfType(okResult.Value, typeof(List<PropertyValueScopeOptionApiModel>));
+            var options = (List<PropertyValueScopeOptionApiModel>)okResult.Value!;
+            Assert.AreEqual(4, options.Count);
+            CollectionAssert.AreEquivalent(
+                new[]
+                {
+                    "$ServerNames_TagA;TagB$",
+                    "$DatabaseServer_One;Two$",
+                    "$ServerNames_TagA$",
+                    "$NonStringValueKey$"
+                },
+                options.Select(o => o.ValueOption).ToArray());
+        }
+
+        [TestMethod]
+        [DataRow(null)]
+        [DataRow("")]
+        [DataRow("   ")]
+        public async Task GetWhereUsed_WhenPropertyNameIsNullOrWhitespace_ReturnsBadRequest(string? propertyName)
+        {
+            var result = await _controller.GetWhereUsed(propertyName!, CancellationToken.None);
+
+            Assert.IsInstanceOfType(result, typeof(BadRequestObjectResult));
+            var badRequest = (BadRequestObjectResult)result;
+            Assert.AreEqual(StatusCodes.Status400BadRequest, badRequest.StatusCode);
+        }
+
+        [TestMethod]
+        public async Task GetWhereUsed_DelegatesToVariableDependencyFinder_AndSetsIncompleteHeader()
+        {
+            var expected = new PropertyUsageResponseApiModel
+            {
+                Items = new List<PropertyUsageReferenceApiModel>
+                {
+                    new PropertyUsageReferenceApiModel
+                    {
+                        PropertyName = "ConnectionString",
+                        Scope = "Default",
+                        PropertyValueFilter = string.Empty,
+                        RawValueSnippet = "Server=$DbHost$;Database=Main"
+                    }
+                },
+                IsComplete = false
+            };
+            _variableDependencyFinder.FindDependents(Arg.Any<string>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
+                .Returns(new VariableDependencyLookupResult(true, expected));
+
+            var result = await _controller.GetWhereUsed("  DbHost  ", CancellationToken.None);
+
+            Assert.IsInstanceOfType(result, typeof(OkObjectResult));
+            var okResult = (OkObjectResult)result;
+            Assert.AreSame(expected, okResult.Value);
+            Assert.IsFalse(((PropertyUsageResponseApiModel)okResult.Value!).IsComplete);
+        }
+
+        [TestMethod]
+        public async Task GetWhereUsed_WhenPropertyDoesNotExist_ReturnsNotFound()
+        {
+            _variableDependencyFinder.FindDependents("MissingProp", Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
+                .Returns(new VariableDependencyLookupResult(false, new PropertyUsageResponseApiModel()));
+
+            var result = await _controller.GetWhereUsed("MissingProp", CancellationToken.None);
+
+            Assert.IsInstanceOfType(result, typeof(NotFoundObjectResult));
+        }
+
+        [TestMethod]
+        public async Task Hardening_ResolvePreviewNullOverride_WhereUsedRateLimit_ScopeDescriptors_AndConfigCacheInvalidation()
+        {
+            // 1. ResolvePreview rejects null RequestOverrides element
+            var nullOvResult = await _controller.ResolvePreview(
+                new PropertyResolutionPreviewRequestApiModel
+                {
+                    PropertyNames = new List<string> { "A" },
+                    RequestOverrides = new List<RequestProperty> { null! }
+                },
+                CancellationToken.None);
+            Assert.IsInstanceOfType(nullOvResult, typeof(BadRequestObjectResult));
+
+            // 2. GetWhereUsed enforces preview rate limit (429)
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(false);
+            var throttled = await _controller.GetWhereUsed("DbHost", CancellationToken.None);
+            Assert.IsInstanceOfType(throttled, typeof(ObjectResult));
+            Assert.AreEqual(StatusCodes.Status429TooManyRequests, ((ObjectResult)throttled).StatusCode);
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(true);
+
+            // 3. GetScopeOptionDescriptors sets EnvironmentName and formats string[] SampleValue
+            var env = new EnvironmentApiModel { EnvironmentId = 7, EnvironmentName = "DEV-01", Details = new EnvironmentDetailsApiModel() };
+            _environmentsPersistentSource.EnvironmentExists("DEV-01").Returns(true);
+            _environmentsPersistentSource.GetEnvironment("DEV-01", Arg.Any<ClaimsPrincipal>()).Returns(env);
+            _environmentsPersistentSource.GetEnvironmentOwnerIds(7).Returns(new List<string>());
+            _variableResolver.RawLocalProperties().Returns(new Dictionary<string, VariableValue>
+            {
+                ["AllServers"] = new VariableValue { Value = new[] { "SRV-A", "SRV-B" }, Type = typeof(string[]) }
+            });
+            var descRes = _controller.GetScopeOptionDescriptors("DEV-01") as OkObjectResult;
+            Assert.IsNotNull(descRes);
+            _variableResolver.DidNotReceive().LocalProperties();
+            _variableResolver.Received().SetPropertyValue(PropertyValueScopeOptionsFixed.EnvironmentName, "DEV-01");
+            var descriptors = (List<ScopeOptionDescriptorApiModel>)descRes!.Value!;
+            Assert.AreEqual("SRV-A, SRV-B", descriptors.Single().SampleValue);
+
+            // 4. RefDataConfigController invalidates preview cache on Post/Put/Delete
+            var cfgSource = Substitute.For<IConfigValuesPersistentSource>();
+            var roleChecker = Substitute.For<IRolePrivilegesChecker>();
+            var cache = Substitute.For<IPreviewSnapshotCache>();
+            roleChecker.IsAdmin(Arg.Any<ClaimsPrincipal>()).Returns(true);
+            cfgSource.Add(Arg.Any<ConfigValueApiModel>()).Returns(new ConfigValueApiModel { Key = "K" });
+            cfgSource.UpdateConfigValue(Arg.Any<ConfigValueApiModel>()).Returns(new ConfigValueApiModel { Key = "K" });
+            cfgSource.RemoveConfigValue(1).Returns(true);
+            var cfgCtrl = new RefDataConfigController(cfgSource, roleChecker, cache);
+            cfgCtrl.Post(new ConfigValueApiModel { Key = "K" });
+            cfgCtrl.Put(1, new ConfigValueApiModel { Key = "K" });
+            cfgCtrl.Delete(1);
+            cache.Received(3).InvalidateAll();
+
+            // 5. VariablePreviewRateLimiter keys by oid claim and enforces per-user limit
+            var limiter = new VariablePreviewRateLimiter();
+            var oidUser = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("oid", "user-oid-1") }, "Test"));
+            for (var i = 0; i < 60; i++)
+            {
+                Assert.IsTrue(limiter.TryAcquirePreviewPermit(oidUser));
+            }
+            Assert.IsFalse(limiter.TryAcquirePreviewPermit(oidUser));
+            Assert.IsTrue(limiter.TryAcquirePreviewPermit(new ClaimsPrincipal()));
+
+            // 6. GetScopeOptionDescriptors enforces rate limit (429)
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(false);
+            var desc429 = _controller.GetScopeOptionDescriptors(null) as ObjectResult;
+            Assert.IsNotNull(desc429);
+            Assert.AreEqual(StatusCodes.Status429TooManyRequests, desc429!.StatusCode);
+            _variablePreviewAuthorizer.TryAcquirePreviewPermit(Arg.Any<ClaimsPrincipal>()).Returns(true);
+
+            // 7. PreviewSnapshotInvalidationFilter invalidates on 2xx mutation and skips GET / ByPage / 4xx
+            var filterCache = Substitute.For<IPreviewSnapshotCache>();
+            var filter = new PreviewSnapshotInvalidationFilter(filterCache);
+            var postCtx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                new ActionContext(
+                    new DefaultHttpContext { Request = { Method = HttpMethods.Put } },
+                    new Microsoft.AspNetCore.Routing.RouteData(),
+                    new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                    {
+                        ControllerName = "RefDataEnvironments",
+                        ActionName = "Put"
+                    }),
+                new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                controller: new object())
+            {
+                Result = new OkResult()
+            };
+            filter.OnActionExecuting(new Microsoft.AspNetCore.Mvc.Filters.ActionExecutingContext(
+                postCtx, new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(), new Dictionary<string, object?>(), new object()));
+            filter.OnActionExecuted(postCtx);
+            filterCache.Received(1).InvalidateAll();
+
+            // ByPage POST and PUT (ActionName = "Put" with ByPage route/path) should not invalidate
+            var byPageCtx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                new ActionContext(
+                    new DefaultHttpContext { Request = { Method = HttpMethods.Post } },
+                    new Microsoft.AspNetCore.Routing.RouteData(),
+                    new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                    {
+                        ControllerName = "RefDataServers",
+                        ActionName = "GetServersByPage"
+                    }),
+                new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                controller: new object())
+            {
+                Result = new OkResult()
+            };
+            filter.OnActionExecuted(byPageCtx);
+            var putByPageHttp = new DefaultHttpContext { Request = { Method = HttpMethods.Put, Path = "/RefDataServers/ByPage" } };
+            var putByPageCtx = new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                new ActionContext(
+                    putByPageHttp,
+                    new Microsoft.AspNetCore.Routing.RouteData(),
+                    new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                    {
+                        ControllerName = "RefDataServers",
+                        ActionName = "Put",
+                        AttributeRouteInfo = new Microsoft.AspNetCore.Mvc.Routing.AttributeRouteInfo { Template = "ByPage" }
+                    }),
+                new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                controller: new object())
+            {
+                Result = new OkResult()
+            };
+            filter.OnActionExecuted(putByPageCtx);
+            filterCache.Received(1).InvalidateAll();
+
+            // Newly added daemon & permission controllers invalidate cache on 2xx mutation
+            var extraContexts = new[] { "ServerDaemons", "RefDataDaemons", "RefDataUserPermissions", "RefDataPermission" }
+                .Select(ctrlName => new Microsoft.AspNetCore.Mvc.Filters.ActionExecutedContext(
+                    new ActionContext(
+                        new DefaultHttpContext { Request = { Method = HttpMethods.Post } },
+                        new Microsoft.AspNetCore.Routing.RouteData(),
+                        new Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor
+                        {
+                            ControllerName = ctrlName,
+                            ActionName = "Post"
+                        }),
+                    new List<Microsoft.AspNetCore.Mvc.Filters.IFilterMetadata>(),
+                    controller: new object())
+                {
+                    Result = new OkResult()
+                });
+            foreach (var ctx in extraContexts)
+            {
+                filter.OnActionExecuted(ctx);
+            }
+            filterCache.Received(5).InvalidateAll();
         }
 
         [TestMethod]

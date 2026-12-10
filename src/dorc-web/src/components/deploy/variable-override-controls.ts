@@ -8,9 +8,9 @@ import '@vaadin/icon';
 import '../../icons/dorc-icons.js';
 import '@vaadin/tooltip';
 
-@customElement('property-override-controls')
-export class PropertyOverrideControls extends LitElement {
-  @property({ type: Object }) propertyOverride: RequestProperty | undefined;
+@customElement('variable-override-controls')
+export class VariableOverrideControls extends LitElement {
+  @property({ type: Object }) variableOverride: RequestProperty | undefined;
 
   static get styles() {
     return css`
@@ -24,13 +24,13 @@ export class PropertyOverrideControls extends LitElement {
   render() {
     return html`
       <vaadin-button
-        aria-label="Remove Property Override"
+        aria-label="Remove Variable Override"
         theme="icon"
         @click="${this.detailedResults}"
       >
         <vaadin-tooltip
           slot="tooltip"
-          text="Remove Property Override"
+          text="Remove Variable Override"
         ></vaadin-tooltip>
         <vaadin-icon
           icon="dorc:clear-value"
@@ -43,15 +43,15 @@ export class PropertyOverrideControls extends LitElement {
   async detailedResults() {
     // Snapshot before awaiting, and report the row in the detail: this control
     // sits in a recycled grid cell, and the listener the parent bound into that
-    // cell is rebound on every re-render, so neither `this.propertyOverride`
+    // cell is rebound on every re-render, so neither `this.variableOverride`
     // nor the parent's closure can be trusted once the await returns.
-    const propertyOverride = this.propertyOverride;
-    const answer = await confirmPrompt('Remove Property Override?');
+    const variableOverride = this.variableOverride;
+    const answer = await confirmPrompt('Remove Variable Override?');
     if (answer) {
-      const event = new CustomEvent('property-override-removed', {
+      const event = new CustomEvent('variable-override-removed', {
         detail: {
-          propertyOverride,
-          message: 'Property Override Removed!'
+          variableOverride,
+          message: 'Variable Override Removed!'
         }
       });
       this.dispatchEvent(event);

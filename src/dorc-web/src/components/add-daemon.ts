@@ -9,6 +9,7 @@ import { RefDataDaemonsApi } from '../apis/dorc-api';
 import '@vaadin/vertical-layout';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 
 @customElement('add-daemon')
 export class AddDaemon extends LitElement {
@@ -181,6 +182,7 @@ export class AddDaemon extends LitElement {
 
     api.refDataDaemonsPost({ daemonApiModel: this.daemon }).subscribe(
       (data: DaemonApiModel) => {
+        defaultVariableResolutionClientCache.clear();
         this._addDaemon(data);
       },
       (err: any) => {

@@ -1484,5 +1484,76 @@ namespace Dorc.Api.Tests
             }, user).Single();
             Assert.AreEqual("put failed", putThrow.Status);
         }
+
+        [TestMethod]
+        public void PutPropertyValues_SecureArrayRequiresClearConfirmationWhenCleared()
+        {
+            var securityChecker = Substitute.For<ISecurityPrivilegesChecker>();
+            var encryptor = Substitute.For<IPropertyEncryptor>();
+            var propsSource = Substitute.For<IPropertiesPersistentSource>();
+            var envsSource = Substitute.For<IEnvironmentsPersistentSource>();
+            var propValuesSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var auditsSource = Substitute.For<IPropertyValuesAuditPersistentSource>();
+            var roleChecker = Substitute.For<IRolePrivilegesChecker>();
+            var claimsReader = Substitute.For<IClaimsPrincipalReader>();
+            var log = new MockedLog<ScopedPropertyValueEditor>();
+            var user = new ClaimsPrincipal(new ClaimsIdentity("Test"));
+
+            roleChecker.IsAdmin(user).Returns(true);
+            securityChecker.CanModifyPropertyValue(Arg.Any<ClaimsPrincipal>(), Arg.Any<string>()).Returns(true);
+            encryptor.DecryptValue(Arg.Any<string>()).Returns(ci => ci.Arg<string>());
+            encryptor.EncryptValue(Arg.Any<string>()).Returns(ci => ci.Arg<string>());
+            propsSource.GetProperty("SecArr").Returns(new PropertyApiModel { Id = 77, Name = "SecArr", Secure = true, IsArray = true });
+            propValuesSource.GetPropertyValuesByName("SecArr").Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Id = 77,
+                    PropertyValueFilter = null,
+                    Value = "[\"old-secret\"]",
+                    Property = new PropertyApiModel { Name = "SecArr", Secure = true, IsArray = true }
+                }
+            });
+
+            var editor = new ScopedPropertyValueEditor(
+                securityChecker, encryptor, propsSource, envsSource,
+                propValuesSource, auditsSource, roleChecker, log, claimsReader);
+
+            // Empty array [] without ClearSecureValue must be rejected
+            var blockedEmptyArray = editor.PutPropertyValues(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "SecArr", Secure = true, IsArray = true },
+                    Value = "[]",
+                    ClearSecureValue = false
+                }
+            }, user).Single();
+            Assert.AreEqual("Error: secure variable value cannot be cleared without explicit confirmation", blockedEmptyArray.Status);
+
+            // Blank submitted value (normalizes to [""]) without ClearSecureValue must be rejected
+            var blockedBlank = editor.PutPropertyValues(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "SecArr", Secure = true, IsArray = true },
+                    Value = "",
+                    ClearSecureValue = false
+                }
+            }, user).Single();
+            Assert.AreEqual("Error: secure variable value cannot be cleared without explicit confirmation", blockedBlank.Status);
+
+            // Explicit ClearSecureValue = true succeeds
+            var allowedClear = editor.PutPropertyValues(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "SecArr", Secure = true, IsArray = true },
+                    Value = "[]",
+                    ClearSecureValue = true
+                }
+            }, user).Single();
+            Assert.AreEqual("success", allowedClear.Status);
+        }
     }
 }

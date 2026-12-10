@@ -1,4 +1,5 @@
 ﻿using Dorc.ApiModel;
+using Dorc.Core.VariableResolution;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
@@ -15,11 +16,16 @@ namespace Dorc.Api.Controllers
     {
         private readonly IConfigValuesPersistentSource _configValuesPersistentSource;
         private readonly IRolePrivilegesChecker _rolePrivilegesChecker;
+        private readonly IPreviewSnapshotCache? _previewSnapshotCache;
 
-        public RefDataConfigController(IConfigValuesPersistentSource configValuesPersistentSource, IRolePrivilegesChecker rolePrivilegesChecker)
+        public RefDataConfigController(
+            IConfigValuesPersistentSource configValuesPersistentSource,
+            IRolePrivilegesChecker rolePrivilegesChecker,
+            IPreviewSnapshotCache? previewSnapshotCache = null)
         {
             _rolePrivilegesChecker = rolePrivilegesChecker;
             _configValuesPersistentSource = configValuesPersistentSource;
+            _previewSnapshotCache = previewSnapshotCache;
         }
 
         /// <summary>
@@ -48,7 +54,9 @@ namespace Dorc.Api.Controllers
                 return Forbid();
             try
             {
-                return Ok(_configValuesPersistentSource.Add(model));
+                var added = _configValuesPersistentSource.Add(model);
+                _previewSnapshotCache?.InvalidateAll();
+                return Ok(added);
             }
             catch (Exception ex)
             {
@@ -70,7 +78,9 @@ namespace Dorc.Api.Controllers
                 return Forbid();
             try
             {
-                return Ok(_configValuesPersistentSource.UpdateConfigValue(model));
+                var updated = _configValuesPersistentSource.UpdateConfigValue(model);
+                _previewSnapshotCache?.InvalidateAll();
+                return Ok(updated);
             }
             catch (Exception ex)
             {
@@ -88,9 +98,16 @@ namespace Dorc.Api.Controllers
         [HttpDelete]
         public IActionResult Delete(int id)
         {
-            return !_rolePrivilegesChecker.IsAdmin(User)
-                ? Forbid()
-                : Ok(_configValuesPersistentSource.RemoveConfigValue(id));
+            if (!_rolePrivilegesChecker.IsAdmin(User))
+                return Forbid();
+
+            var removed = _configValuesPersistentSource.RemoveConfigValue(id);
+            if (removed)
+            {
+                _previewSnapshotCache?.InvalidateAll();
+            }
+
+            return Ok(removed);
         }
     }
 }

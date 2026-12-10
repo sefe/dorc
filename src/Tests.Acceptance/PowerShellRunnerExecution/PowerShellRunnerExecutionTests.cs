@@ -812,15 +812,15 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
 
                     const waitDeadline = Date.now() + 30000;
                     while (Date.now() < waitDeadline) {
-                        if (!page.loadingProperties && Array.isArray(page.properties) && page.properties.length > 0) {
+                        if (!page.loadingVariables && Array.isArray(page.variables) && page.variables.length > 0) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
                     }
 
-                    let propCombo = page.shadowRoot?.querySelector('#properties');
+                    let propCombo = page.shadowRoot?.querySelector('#variables');
                     if (!propCombo) {
-                        throw new Error('Could not locate #properties combo box in <page-variables>');
+                        throw new Error('Could not locate #variables combo box in <page-variables>');
                     }
 
                     // 1. Select an existing variable that has a (default) value first
@@ -829,7 +829,7 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
 
                     const initialLoadDeadline = Date.now() + 20000;
                     while (Date.now() < initialLoadDeadline) {
-                        if (page.existingPropertySelected && !page.loadingPropertyValues && Array.isArray(page.propertyValues) && page.propertyValues.length > 0) {
+                        if (page.existingVariableSelected && !page.loadingVariableValues && Array.isArray(page.variableValues) && page.variableValues.length > 0) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
@@ -849,7 +849,7 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
 
                     const createDeadline = Date.now() + 20000;
                     while (Date.now() < createDeadline) {
-                        if (!page.creatingVariable && page.radioValue === 'existing' && page.propertyName === {{JsonSerializer.Serialize(brandNewArrayProp)}} && !page.loadingPropertyValues) {
+                        if (!page.creatingVariable && page.radioValue === 'existing' && page.variableName === {{JsonSerializer.Serialize(brandNewArrayProp)}} && !page.loadingVariableValues) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
@@ -875,7 +875,7 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
                     defaultAddVarValBtn.click();
                     const saveDefaultDeadline = Date.now() + 20000;
                     while (Date.now() < saveDefaultDeadline) {
-                        if (!page.addingVariableValue && Array.isArray(page.propertyValues) && page.propertyValues.length > 0) {
+                        if (!page.addingVariableValue && Array.isArray(page.variableValues) && page.variableValues.length > 0) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
@@ -886,13 +886,13 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
                     }
 
                     // 4. Select baseArrayProp and toggle IsArray=true
-                    propCombo = page.shadowRoot?.querySelector('#properties');
+                    propCombo = page.shadowRoot?.querySelector('#variables');
                     propCombo.value = {{JsonSerializer.Serialize(baseArrayProp)}};
                     propCombo.dispatchEvent(new CustomEvent('value-changed', { detail: { value: {{JsonSerializer.Serialize(baseArrayProp)}} } }));
 
                     const loadValsDeadline = Date.now() + 20000;
                     while (Date.now() < loadValsDeadline) {
-                        if (page.existingPropertySelected && !page.loadingPropertyValues) {
+                        if (page.existingVariableSelected && !page.loadingVariableValues) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
@@ -903,7 +903,7 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
                         throw new Error('Could not locate #is-variable-array checkbox in <page-variables>');
                     }
 
-                    // Click checkbox input to trigger updatePropertyArray + confirmPrompt
+                    // Click checkbox input to trigger updateVariableArray + confirmPrompt
                     const inputEl = isArrayCheckbox.querySelector('input') ?? isArrayCheckbox;
                     inputEl.click();
 
@@ -923,13 +923,13 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
 
                     const toggleSavedDeadline = Date.now() + 20000;
                     while (Date.now() < toggleSavedDeadline) {
-                        if (page.selectedPropertyIsArray === true) {
+                        if (page.selectedVariableIsArray === true) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
                     }
-                    if (!page.selectedPropertyIsArray) {
-                        throw new Error('Expected page.selectedPropertyIsArray to become true after confirming #is-variable-array');
+                    if (!page.selectedVariableIsArray) {
+                        throw new Error('Expected page.selectedVariableIsArray to become true after confirming #is-variable-array');
                     }
                     await page.updateComplete;
 
@@ -964,7 +964,7 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
 
                     const saveValDeadline = Date.now() + 20000;
                     while (Date.now() < saveValDeadline) {
-                        if (!page.addingVariableValue && Array.isArray(page.propertyValues) && page.propertyValues.length > 0) {
+                        if (!page.addingVariableValue && Array.isArray(page.variableValues) && page.variableValues.length > 0) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
@@ -988,18 +988,18 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
                 $$"""
                 async () => {
                     const page = document.querySelector('page-variables');
-                    const propCombo = page?.shadowRoot?.querySelector('#properties');
+                    const propCombo = page?.shadowRoot?.querySelector('#variables');
                     if (!page || !propCombo) {
-                        throw new Error('Could not locate <page-variables> or #properties combo box');
+                        throw new Error('Could not locate <page-variables> or #variables combo box');
                     }
 
-                    // Ensure properties list includes the newly created properties
-                    page.getProperties?.();
+                    // Ensure variables list includes the newly created variables
+                    page.getVariables?.();
                     const propWaitDeadline = Date.now() + 20000;
                     while (Date.now() < propWaitDeadline) {
-                        if (!page.loadingProperties &&
-                            Array.isArray(page.properties) &&
-                            page.properties.some(p => p.Name === {{JsonSerializer.Serialize(overrideArrayProp)}})) {
+                        if (!page.loadingVariables &&
+                            Array.isArray(page.variables) &&
+                            page.variables.some(p => p.Name === {{JsonSerializer.Serialize(overrideArrayProp)}})) {
                             break;
                         }
                         await new Promise(r => setTimeout(r, 200));
@@ -1138,7 +1138,7 @@ namespace Tests.Acceptance.PowerShellRunnerExecution
                     deployEnv.selectedBuildId = {{JsonSerializer.Serialize(buildUri)}};
                     deployEnv.selectedBuild = {{JsonSerializer.Serialize(BuildFolderName)}};
                     deployEnv.buildDef = 'FileShareBuild';
-                    deployEnv.propertyOverrides = [
+                    deployEnv.variableOverrides = [
                         {
                             PropertyName: {{JsonSerializer.Serialize(overrideArrayProp)}},
                             PropertyValue: {{JsonSerializer.Serialize(overrideArrayJson)}}

@@ -15,6 +15,7 @@ import {
 } from '../../apis/dorc-api';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 
 @customElement('server-controls')
 export class ServerControls extends LitElement {
@@ -158,6 +159,7 @@ export class ServerControls extends LitElement {
           envId
         })
         .subscribe(() => {
+          defaultVariableResolutionClientCache.clear();
           this.fireServerDetachedEvent();
         });
     }
@@ -185,6 +187,7 @@ export class ServerControls extends LitElement {
       .subscribe({
         next: async (result: ApiBoolResult) => {
           if (result.Result === true) {
+            defaultVariableResolutionClientCache.clear();
             // The snapshot, not a fresh read: the cell can be recycled during
             // the network round trip, and the delete itself refreshes the grid.
             const event = new CustomEvent('server-deleted', {

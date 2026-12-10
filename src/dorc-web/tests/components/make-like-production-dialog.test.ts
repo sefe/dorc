@@ -34,7 +34,7 @@ describe('MakeLikeProductionDialog reset', () => {
 
     el.bundleChanged('Bundle A');
     el.backupChanged('Backup A');
-    el.propertyAdded({
+    el.variableAdded({
       PropertyName: 'Property A',
       PropertyValue: 'Value A'
     });
@@ -44,7 +44,7 @@ describe('MakeLikeProductionDialog reset', () => {
     el.closeDialog();
 
     expect((el as unknown as { canSubmit: boolean }).canSubmit).to.equal(false);
-    expect(el.propertyOverrides).to.deep.equal([]);
+    expect(el.variableOverrides).to.deep.equal([]);
     expect(
       (el as unknown as { formResetVersion: number }).formResetVersion
     ).to.equal(openedResetVersion + 1);
@@ -57,14 +57,14 @@ describe('MakeLikeProductionDialog reset', () => {
     const state = el as unknown as {
       selectedBundleName: string;
       selectedDataBackup: string;
-      propertyName: string;
-      propertyValue: string;
+      variableName: string;
+      variableValue: string;
     };
     state.selectedBundleName = 'Bundle A';
     state.selectedDataBackup = 'Backup A';
-    state.propertyName = 'Property A';
-    state.propertyValue = 'Value A';
-    el.propertyOverrides = [
+    state.variableName = 'Property A';
+    state.variableValue = 'Value A';
+    el.variableOverrides = [
       { PropertyName: 'Property A', PropertyValue: 'Value A' }
     ];
     await el.updateComplete;
@@ -73,12 +73,12 @@ describe('MakeLikeProductionDialog reset', () => {
     await el.updateComplete;
 
     const comboBoxes = el.shadowRoot!.querySelectorAll('vaadin-combo-box');
-    const propertyValue = el.shadowRoot!.querySelector('vaadin-text-field');
+    const variableValue = el.shadowRoot!.querySelector('vaadin-text-field');
     expect(Array.from(comboBoxes).every(combo => combo.value === '')).to.equal(
       true
     );
-    expect(propertyValue!.value).to.equal('');
-    expect(el.propertyOverrides).to.deep.equal([]);
+    expect(variableValue!.value).to.equal('');
+    expect(el.variableOverrides).to.deep.equal([]);
   });
 
   it('resets when the dialog is dismissed externally', async () => {
@@ -166,5 +166,74 @@ describe('MakeLikeProductionDialog reset', () => {
     expect(capturedDetail!.result).to.equal(
       "Only an Owner of environment 'Endur DV 10' (current owner: Jane Doe) or a DOrc Admin can queue a Bundle Request."
     );
+  });
+
+  it('supports $Token$ and fn: IntelliSense and dollar lint helper in MakeLikeProduction overrides', async () => {
+    const el = await fixture<MakeLikeProduction>(
+      html`<make-like-production .targetEnv=${'Endur DV 10'}></make-like-production>`
+    );
+    (el as any).variables = [
+      { Id: 1, Name: 'DbName_Core', Secure: false, IsArray: false },
+      { Id: 2, Name: 'OverrideTargetDb', Secure: false, IsArray: false }
+    ];
+    el.variableValueScopeOptions = [
+      { ValueOption: '$DbName_Core$', SampleResolvedValue: 'ENDUR_DV10_DB' }
+    ];
+    (el as any).variableName = 'OverrideTargetDb';
+    await el.updateComplete;
+
+    const valInput = el.shadowRoot!.querySelector(
+      '#override-variable-value'
+    ) as any;
+    expect(valInput).to.not.equal(null);
+
+    // Open $Token$ IntelliSense and select via Enter
+    valInput.value = '$DbName';
+    valInput.dispatchEvent(
+      new CustomEvent('input', { detail: {}, bubbles: true })
+    );
+    await el.updateComplete;
+
+    expect(
+      el.shadowRoot!.querySelector('.token-intellisense-popover')
+    ).to.not.equal(null);
+    valInput.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    valInput.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    await el.updateComplete;
+    expect((el as any).variableValue).to.equal('$DbName_Core$');
+
+    // Unclosed dollar lint helper escapes E$ to E$$
+    valInput.value = '\\\\$DbName_Core$\\E$\\Backups';
+    (el as any).variableValue = '\\\\$DbName_Core$\\E$\\Backups';
+    await el.updateComplete;
+    const escapeBtn = el.shadowRoot!.querySelector(
+      '.dollar-lint-btn'
+    ) as HTMLElement | null;
+    expect(escapeBtn).to.not.equal(null);
+    escapeBtn!.click();
+    await el.updateComplete;
+    expect((el as any).variableValue).to.equal('\\\\$DbName_Core$\\E$$\\Backups');
+
+    // AddOverrideVariable
+    (el as any).AddOverrideVariable();
+    await el.updateComplete;
+    expect(el.variableOverrides).to.deep.equal([
+      {
+        PropertyName: 'OverrideTargetDb',
+        PropertyValue: '\\\\$DbName_Core$\\E$$\\Backups'
+      }
+    ]);
   });
 });

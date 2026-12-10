@@ -8,6 +8,7 @@ import { RefDataDaemonsApi } from '../apis/dorc-api';
 import '@vaadin/vertical-layout';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 
 @customElement('edit-daemon')
 export class EditDaemon extends LitElement {
@@ -132,6 +133,7 @@ export class EditDaemon extends LitElement {
       .refDataDaemonsPut({ id: this.daemon.Id, daemonApiModel: payload })
       .subscribe(
         (data: DaemonApiModel) => {
+          defaultVariableResolutionClientCache.clear();
           this.isBusy = false;
           this.dispatchEvent(
             new CustomEvent('daemon-updated', {

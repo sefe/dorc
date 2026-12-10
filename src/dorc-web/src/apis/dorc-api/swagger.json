@@ -2732,6 +2732,12 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
           }
         }
       }
@@ -2771,6 +2777,108 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/PropertyValues/ScopeOptionDescriptors": {
+      "get": {
+        "tags": [
+          "PropertyValues"
+        ],
+        "parameters": [
+          {
+            "name": "propertyValueScope",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScopeOptionDescriptorApiModel"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScopeOptionDescriptorApiModel"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "429": {
+            "description": "Too Many Requests"
+          }
+        }
+      }
+    },
+    "/api/PropertyValues/ScopeOptionDescriptors": {
+      "get": {
+        "tags": [
+          "PropertyValues"
+        ],
+        "parameters": [
+          {
+            "name": "propertyValueScope",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScopeOptionDescriptorApiModel"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ScopeOptionDescriptorApiModel"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "429": {
+            "description": "Too Many Requests"
           }
         }
       }
@@ -3241,6 +3349,212 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/PropertyValues/ResolvePreview": {
+      "post": {
+        "tags": [
+          "PropertyValues"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyResolutionPreviewRequestApiModel"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyResolutionPreviewRequestApiModel"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyResolutionPreviewRequestApiModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PropertyResolutionTraceApiModel"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PropertyResolutionTraceApiModel"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "429": {
+            "description": "Too Many Requests"
+          }
+        }
+      }
+    },
+    "/api/PropertyValues/ResolvePreview": {
+      "post": {
+        "tags": [
+          "PropertyValues"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyResolutionPreviewRequestApiModel"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyResolutionPreviewRequestApiModel"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyResolutionPreviewRequestApiModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PropertyResolutionTraceApiModel"
+                  }
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PropertyResolutionTraceApiModel"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "429": {
+            "description": "Too Many Requests"
+          }
+        }
+      }
+    },
+    "/PropertyValues/WhereUsed": {
+      "get": {
+        "tags": [
+          "PropertyValues"
+        ],
+        "parameters": [
+          {
+            "name": "propertyName",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PropertyUsageResponseApiModel"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PropertyUsageResponseApiModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "429": {
+            "description": "Too Many Requests"
+          }
+        }
+      }
+    },
+    "/api/PropertyValues/WhereUsed": {
+      "get": {
+        "tags": [
+          "PropertyValues"
+        ],
+        "parameters": [
+          {
+            "name": "propertyName",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PropertyUsageResponseApiModel"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PropertyUsageResponseApiModel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "429": {
+            "description": "Too Many Requests"
           }
         }
       }
@@ -12553,6 +12867,12 @@
           },
           "IsProduction": {
             "type": "boolean"
+          },
+          "VariablePreviewEnabled": {
+            "type": "boolean"
+          },
+          "WhereUsedEnabled": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -14876,6 +15196,172 @@
         },
         "additionalProperties": false
       },
+      "PropertyResolutionDiagnostic": {
+        "enum": [
+          "Ok",
+          "FallbackToDefault",
+          "MissingInScope",
+          "RuntimeOnly",
+          "CircularReference",
+          "DepthLimitExceeded",
+          "BudgetExhausted",
+          "UnclosedToken",
+          "ExpressionDeferred",
+          "ExpressionBlockedByOverride",
+          "ExpressionCompileError",
+          "NonStringInConcatenation",
+          "ValueTruncated",
+          "ScopeResolutionError",
+          "Redacted"
+        ],
+        "type": "string"
+      },
+      "PropertyResolutionPreviewRequestApiModel": {
+        "type": "object",
+        "properties": {
+          "EnvironmentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "PropertyNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "RequestOverrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequestProperty"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "PropertyResolutionSource": {
+        "enum": [
+          "Unresolved",
+          "RequestOverride",
+          "EnvironmentScope",
+          "AncestorEnvironmentScope",
+          "GlobalDefault",
+          "ConfigValue",
+          "BuiltInScopeOption",
+          "RuntimeOnly"
+        ],
+        "type": "string"
+      },
+      "PropertyResolutionTraceApiModel": {
+        "type": "object",
+        "properties": {
+          "PropertyName": {
+            "type": "string",
+            "nullable": true
+          },
+          "RawValue": {
+            "type": "string",
+            "nullable": true
+          },
+          "ResolvedValueJson": {
+            "type": "string",
+            "nullable": true
+          },
+          "ValueType": {
+            "$ref": "#/components/schemas/PropertyResolutionValueType"
+          },
+          "Source": {
+            "$ref": "#/components/schemas/PropertyResolutionSource"
+          },
+          "ScopeName": {
+            "type": "string",
+            "nullable": true
+          },
+          "ResolutionChain": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "IsSecure": {
+            "type": "boolean"
+          },
+          "IsPlaceholder": {
+            "type": "boolean"
+          },
+          "Diagnostic": {
+            "$ref": "#/components/schemas/PropertyResolutionDiagnostic"
+          },
+          "ScopeResolutionError": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "PropertyResolutionValueType": {
+        "enum": [
+          "String",
+          "StringArray",
+          "Array",
+          "Int32",
+          "Int64",
+          "Double",
+          "Decimal",
+          "Number",
+          "Boolean",
+          "Char",
+          "Object",
+          "Null"
+        ],
+        "type": "string"
+      },
+      "PropertyUsageReferenceApiModel": {
+        "type": "object",
+        "properties": {
+          "PropertyName": {
+            "type": "string",
+            "nullable": true
+          },
+          "Scope": {
+            "type": "string",
+            "nullable": true
+          },
+          "PropertyValueFilter": {
+            "type": "string",
+            "nullable": true
+          },
+          "RawValueSnippet": {
+            "type": "string",
+            "nullable": true
+          },
+          "IsSecure": {
+            "type": "boolean"
+          },
+          "IsUnparseable": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PropertyUsageResponseApiModel": {
+        "type": "object",
+        "properties": {
+          "Items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PropertyUsageReferenceApiModel"
+            },
+            "nullable": true
+          },
+          "IsComplete": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "PropertyValue": {
         "type": "object",
         "properties": {
@@ -14988,6 +15474,9 @@
             "type": "boolean"
           },
           "UserEditable": {
+            "type": "boolean"
+          },
+          "ClearSecureValue": {
             "type": "boolean"
           }
         },
@@ -15227,6 +15716,52 @@
           }
         },
         "additionalProperties": false
+      },
+      "ScopeOptionDescriptorApiModel": {
+        "type": "object",
+        "properties": {
+          "TokenName": {
+            "type": "string",
+            "nullable": true
+          },
+          "ValueOption": {
+            "type": "string",
+            "nullable": true
+          },
+          "Kind": {
+            "$ref": "#/components/schemas/ScopeOptionDescriptorKind"
+          },
+          "Category": {
+            "type": "string",
+            "nullable": true
+          },
+          "Description": {
+            "type": "string",
+            "nullable": true
+          },
+          "SampleValue": {
+            "nullable": true
+          },
+          "HasCollision": {
+            "type": "boolean"
+          },
+          "CollisionDiagnostic": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ScopeOptionDescriptorKind": {
+        "enum": [
+          "BuiltIn",
+          "ComponentTag",
+          "RuntimeOnly",
+          "Placeholder",
+          "EnvironmentValue",
+          "Collision"
+        ],
+        "type": "string"
       },
       "ScriptApiModel": {
         "type": "object",
