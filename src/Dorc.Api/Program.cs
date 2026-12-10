@@ -25,6 +25,7 @@ using Microsoft.OpenApi.Models;
 using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Serilog;
 using Serilog.Extensions.Logging;
 using System.Reflection;
@@ -88,11 +89,14 @@ if (args.Length >= 2 && string.Equals(args[0], "--export-swagger", StringCompari
 }
 
 var builder = WebApplication.CreateBuilder(args);
+var aspNetEnv = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") ?? "";
 builder.Services.AddTransient<Dorc.PersistentData.Sources.DeploymentDefinitions>();
 builder.Services.AddTransient<Dorc.PersistentData.Sources.Interfaces.IDeploymentDefinitions, Dorc.PersistentData.Sources.DeploymentDefinitions>();
 var configBuilder = new ConfigurationBuilder()
     .AddJsonFile("appsettings.json")
+    .AddJsonFile($"appsettings.{aspNetEnv}.json", optional: true)
     .AddJsonFile("loggerSettings.json", optional:false, reloadOnChange: true)
+    .AddEnvironmentVariables()
     .AddConfiguration(builder.Configuration)
     .Build();
 
@@ -381,6 +385,12 @@ static void AddSwaggerGen(IServiceCollection services, IConfigurationSettings co
     });
 }
 
+// Health checks. The SQL check is tagged "ready" so the liveness endpoint can
+// exclude it: the database is serverless with auto-pause, and container probes
+// polling a SQL-backed endpoint would keep it permanently awake.
+builder.Services.AddHealthChecks()
+    .AddSqlServer(configurationSettings.GetDorcConnectionString(), name: "sqlserver", tags: new[] { "ready" });
+
 builder.Services
     .AddControllers(opts =>
     {
@@ -539,7 +549,9 @@ var app = builder.Build();
 
 app.UseIpRateLimiting();
 
+app.UseDefaultFiles();
 app.UseStaticFiles();
+
 app.UseSwagger();
 app.UseSwaggerUI(c =>
 {
@@ -578,6 +590,18 @@ else
 {
     hubEndpointBuilder.RequireAuthorization();
 }
+
+// Health check endpoints (unauthenticated)
+// Liveness: process-only, no dependency checks — safe for frequent container
+// probes and does not wake the auto-pausing serverless database.
+app.MapHealthChecks("/healthz", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
+
+// Readiness: includes the SQL Server check. Used by deployment verification,
+// not by the recurring container probes.
+app.MapHealthChecks("/healthz/ready", new HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous();
+
+// SPA fallback - serve index.html for client-side routes
+app.MapFallbackToFile("index.html");
 
 app.Run();
 
