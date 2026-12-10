@@ -1,4 +1,5 @@
 ﻿using Dorc.ApiModel;
+using Dorc.Core.Interfaces;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -14,12 +15,14 @@ namespace Dorc.Api.Controllers
     {
         private readonly IPropertyValuesPersistentSource _propertyValuesPersistentSource;
         private readonly IRolePrivilegesChecker _rolePrivilegesChecker;
+        private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
 
         public RefDataSearchPropertyValuesController(IPropertyValuesPersistentSource propertyValuesPersistentSource,
-            IRolePrivilegesChecker rolePrivilegesChecker)
+            IRolePrivilegesChecker rolePrivilegesChecker, ISecurityPrivilegesChecker securityPrivilegesChecker)
         {
             _rolePrivilegesChecker = rolePrivilegesChecker;
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
+            _securityPrivilegesChecker = securityPrivilegesChecker;
         }
 
         /// <summary>
@@ -37,20 +40,44 @@ namespace Dorc.Api.Controllers
             var getScopedPropertyValuesResponseDto = _propertyValuesPersistentSource.GetPropertyValuesForSearchValueByPage(limit,
                 page, operators, User);
 
-            var isAdmin = _rolePrivilegesChecker.IsAdmin(User);
-            var isPowerUser = _rolePrivilegesChecker.IsPowerUser(User);
-            if (!isAdmin && !isPowerUser)
-                return StatusCode(StatusCodes.Status200OK, getScopedPropertyValuesResponseDto);
+            if (getScopedPropertyValuesResponseDto?.Items == null || getScopedPropertyValuesResponseDto.Items.Count == 0)
+                return Ok(getScopedPropertyValuesResponseDto);
 
-            foreach (var prop in getScopedPropertyValuesResponseDto.Items)
+            var canReadCache = new Dictionary<string, bool>(System.StringComparer.OrdinalIgnoreCase);
+
+            foreach (var item in getScopedPropertyValuesResponseDto.Items)
             {
-                if (isAdmin || string.IsNullOrEmpty(prop.PropertyValueScope))
+                var scopeName = item.PropertyValueScope ?? string.Empty;
+
+                var canReadSecrets = false;
+                if (!string.IsNullOrWhiteSpace(scopeName) &&
+                    !canReadCache.TryGetValue(scopeName, out canReadSecrets))
                 {
-                    prop.UserEditable = true;
+                    canReadSecrets = _securityPrivilegesChecker.CanReadSecrets(User, scopeName);
+                    canReadCache[scopeName] = canReadSecrets;
+                }
+
+                if (item.Secure && !canReadSecrets)
+                {
+                    item.PropertyValue = null;
+                    item.PropertyArrayValue = null;
                 }
             }
 
-            return StatusCode(StatusCodes.Status200OK, getScopedPropertyValuesResponseDto);
+            var isAdmin = _rolePrivilegesChecker.IsAdmin(User);
+            var isPowerUser = _rolePrivilegesChecker.IsPowerUser(User);
+            if (isAdmin || isPowerUser)
+            {
+                foreach (var item in getScopedPropertyValuesResponseDto.Items)
+                {
+                    if (isAdmin || string.IsNullOrEmpty(item.PropertyValueScope))
+                    {
+                        item.UserEditable = true;
+                    }
+                }
+            }
+
+            return Ok(getScopedPropertyValuesResponseDto);
         }
     }
 }
