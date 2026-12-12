@@ -21,7 +21,6 @@ using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Model;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Data.SqlClient;
@@ -256,7 +255,7 @@ public sealed class DorcApiFixture : IDisposable
                 config.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:DOrcConnectionString"] = _connectionString,
-                    ["AppSettings:AuthenticationScheme"] = "OAuth+WinAuth",
+                    ["AppSettings:AuthenticationScheme"] = "OAuth",
                     ["AppSettings:OAuth2:Authority"] = "https://identityserver.local",
                     ["AppSettings:OAuth2:ApiResourceName"] = "dorc-api-np",
                     ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc-api-np.manage",
@@ -273,10 +272,8 @@ public sealed class DorcApiFixture : IDisposable
                 services.Configure<AuthenticationOptions>(options =>
                 {
                     options.SchemeMap[JwtBearerDefaults.AuthenticationScheme].HandlerType = typeof(HeaderBearerAuthenticationHandler);
-                    options.SchemeMap[NegotiateDefaults.AuthenticationScheme].HandlerType = typeof(HeaderWindowsAuthenticationHandler);
                 });
                 services.AddTransient<HeaderBearerAuthenticationHandler>();
-                services.AddTransient<HeaderWindowsAuthenticationHandler>();
 
                 services.RemoveAll<Dorc.Terraform.Catalog.ITemplateCatalog>();
                 services.AddSingleton<Dorc.Terraform.Catalog.ITemplateCatalog>(sp =>
@@ -414,41 +411,6 @@ public sealed class DorcApiFixture : IDisposable
             var identity = new ClaimsIdentity(claims, JwtBearerDefaults.AuthenticationScheme);
             var principal = new ClaimsPrincipal(identity);
             var ticket = new AuthenticationTicket(principal, JwtBearerDefaults.AuthenticationScheme);
-            return Task.FromResult(AuthenticateResult.Success(ticket));
-        }
-    }
-
-    private sealed class HeaderWindowsAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
-    {
-        public HeaderWindowsAuthenticationHandler(
-            IOptionsMonitor<AuthenticationSchemeOptions> options,
-            ILoggerFactory logger,
-            UrlEncoder encoder) : base(options, logger, encoder)
-        {
-        }
-
-        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-        {
-            if (!Request.Headers.TryGetValue("Authorization", out var authHeader) ||
-                !authHeader.ToString().StartsWith("Negotiate ", StringComparison.OrdinalIgnoreCase))
-            {
-                return Task.FromResult(AuthenticateResult.NoResult());
-            }
-
-            var username = Request.Headers.TryGetValue("X-Test-Win-User", out var userVal)
-                ? userVal.ToString()
-                : @"SEFE\svc-dorc-win";
-
-            var claims = new List<Claim>
-            {
-                new(ClaimTypes.Name, username),
-                new(ClaimTypes.PrimarySid, "S-1-5-21-WIN-TEST"),
-                new(ClaimTypes.Role, "Admin")
-            };
-
-            var identity = new ClaimsIdentity(claims, NegotiateDefaults.AuthenticationScheme);
-            var principal = new ClaimsPrincipal(identity);
-            var ticket = new AuthenticationTicket(principal, NegotiateDefaults.AuthenticationScheme);
             return Task.FromResult(AuthenticateResult.Success(ticket));
         }
     }

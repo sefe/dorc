@@ -19,7 +19,6 @@ using Dorc.PersistentData.Contexts;
 using Lamar.Microsoft.DependencyInjection;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.OpenApi.Models;
 using OpenTelemetry.Logs;
@@ -172,42 +171,40 @@ builder.Services.AddCors(options =>
         });
 });
 
+// Post-S-007 (HLPS Scope E): only OAuth is supported. Legacy Negotiate / WinAuth
+// has been removed along with System.DirectoryServices (S-001). Customers must
+// migrate AuthenticationScheme to "OAuth" in appsettings.json before upgrading;
+// see docs/api-split/ for the Entra ID setup guide that S-010 publishes.
 string? authenticationScheme = configurationSettings.GetAuthenticationScheme();
-switch (authenticationScheme)
+// Accept ONLY OAuth. The previous form rejected the two known-bad literals and let
+// everything else through, so a null/blank/mis-cased value silently configured OAuth
+// with a null Authority and failed on the first request instead of at startup — the
+// very outcome this guard exists to prevent.
+if (!string.Equals(authenticationScheme, ConfigAuthScheme.OAuth, StringComparison.Ordinal))
 {
-    case ConfigAuthScheme.OAuth:
-        ConfigureOAuth(builder, configurationSettings, secretsReader);
-        break;
-    case ConfigAuthScheme.WinAuth:
-        ConfigureWinAuth(builder);
-        break;
-    case ConfigAuthScheme.Both:
-        ConfigureBoth(builder, configurationSettings, secretsReader);
-        break;
-    default:
-        ConfigureWinAuth(builder);
-        break;
+    var message =
+        $"AuthenticationScheme '{authenticationScheme ?? "(not set)"}' is not supported. " +
+        "Negotiate/WinAuth was removed in S-007 of the API-split work (issue #423). " +
+        "Set AppSettings:AuthenticationScheme to 'OAuth' and configure an Entra ID app registration. " +
+        "See docs/api-split/ for migration guidance.";
+
+    // Serilog is configured above but this throws before builder.Build(), outside any
+    // handler — under ANCM in-process hosting an unlogged throw surfaces only as a
+    // generic 500.30, so the migration message never reaches the operator.
+    Log.Fatal(message);
+    Log.CloseAndFlush();
+    throw new InvalidOperationException(message);
 }
 
-static void ConfigureWinAuth(WebApplicationBuilder builder, bool registerOwnReader = true)
-{
-    if (registerOwnReader)
-    {
-        builder.Services.AddTransient<IClaimsPrincipalReader, WinAuthClaimsPrincipalReader>();
-    }
+ConfigureOAuth(builder, configurationSettings, secretsReader);
 
-    builder.Services
-        .AddSingleton<IHttpContextAccessor, HttpContextAccessor>()
-        .AddTransient<IClaimsTransformation, ClaimsTransformer>()
-        .AddAuthentication(NegotiateDefaults.AuthenticationScheme)
-        .AddNegotiate();
-}
+builder.Services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
 
 static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings configurationSettings, IConfigurationSecretsReader secretsReader, bool registerOwnReader = true)
 {
     if (registerOwnReader)
     {
-        builder.Services.AddTransient<IClaimsPrincipalReader, OAuthClaimsPrincipalReader>();
+        builder.Services.AddTransient<IClaimsPrincipalReader, ClaimsPrincipalReaderFactory>();
     }
 
     string? authority = configurationSettings.GetOAuthAuthority();
@@ -248,6 +245,14 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
                         context.Token = accessToken;
                     }
                     return Task.CompletedTask;
+                },
+                OnTokenValidated = context =>
+                {
+                    // Entra ID v2 tokens emit app roles in the "roles" claim whereas IdentityServer
+                    // emits "role". Mirror "roles" into "role" so User.IsInRole(...) works with
+                    // MapInboundClaims = false for both issuers.
+                    OAuthTokenAuthorization.NormalizeEntraRoles(context.Principal);
+                    return Task.CompletedTask;
                 }
             };
         })
@@ -283,50 +288,11 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
         {
             policy.RequireAuthenticatedUser();
 
-            // The scope requirement applies to bearer-token requests only. In combined
-            // OAuth+WinAuth mode a Windows-authenticated principal carries no scope claim,
-            // so requiring one unconditionally would deny every Windows user. The
-            // discriminator is the same one the authentication forwarder uses
-            // (HttpContext.GetAuthenticationScheme), so the policy cannot diverge from the
-            // scheme that actually authenticated the request. A request that cannot be
-            // inspected falls back to requiring the scope, so the failure direction is
-            // refusal rather than admission.
-            //
-            // In OAuth-only mode every request is bearer, so this is equivalent to the
-            // RequireClaim it replaces.
+            // In OAuth-only mode (Negotiate/WinAuth removed in S-007) every request is bearer.
+            // Accept both IdentityServer ("scope") and Entra ID v2 ("scp") scope claims.
             policy.RequireAssertion(context =>
-            {
-                if (!registerOwnReader &&
-                    context.Resource is HttpContext httpContext &&
-                    httpContext.GetAuthenticationScheme() != JwtBearerDefaults.AuthenticationScheme)
-                {
-                    return true;
-                }
-
-                return context.User.FindAll("scope").Any(c =>
-                    c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope));
-            });
+                OAuthTokenAuthorization.HasRequiredScope(context.User, dorcApiGlobalScope));
         });
-    });
-}
-
-static void ConfigureBoth(WebApplicationBuilder builder, IConfigurationSettings configurationSettings, IConfigurationSecretsReader secretsReader)
-{
-    builder.Services.AddSingleton<IHttpContextAccessor, HttpContextAccessor>();
-    builder.Services.AddTransient<IClaimsPrincipalReader, ClaimsPrincipalReaderFactory>();
-
-    ConfigureWinAuth(builder, false);
-    ConfigureOAuth(builder, configurationSettings, secretsReader, false);
-
-    // Add a Policy Scheme to dynamically select the authentication scheme
-    builder.Services.AddAuthentication(options =>
-    {
-        options.DefaultScheme = "DynamicScheme";
-        options.DefaultChallengeScheme = "DynamicScheme";
-    })
-    .AddPolicyScheme("DynamicScheme", "Dynamic Authentication Scheme", options =>
-    {
-        options.ForwardDefaultSelector = context => context.GetAuthenticationScheme();
     });
 }
 
@@ -564,26 +530,10 @@ app.UseCors(dorcCorsRefDataPolicy);
 
 app.UseAuthentication();
 app.UseAuthorization();
-app.UseMiddleware<WinAuthLoggingMiddleware>();
 
-var endpointConventionBuilder = app.MapControllers();
-var hubEndpointBuilder = app.MapHub<DeploymentsHub>("/hubs/deployments");
-// Enforce Authorization Policy [see constant 'apiScopeAuthorizationPolicy'] on all the
-// Controllers and SignalR Hubs. This must cover ConfigAuthScheme.Both as well as OAuth: Both is the distinct
-// string "OAuth+WinAuth", so an exact match against OAuth alone silently skipped the policy
-// and left bearer tokens unchecked for scope in combined mode. The policy itself exempts
-// Windows-authenticated requests, so applying it in Both mode does not deny them. This only
-// attaches authorization to an already configured mode; it does not register or enable
-// Windows authentication.
-if (authenticationScheme is ConfigAuthScheme.OAuth or ConfigAuthScheme.Both)
-{
-    endpointConventionBuilder.RequireAuthorization(apiScopeAuthorizationPolicy);
-    hubEndpointBuilder.RequireAuthorization(apiScopeAuthorizationPolicy);
-}
-else
-{
-    hubEndpointBuilder.RequireAuthorization();
-}
+// All controllers and SignalR hubs require the OAuth scope. Negotiate/WinAuth was removed in S-007.
+app.MapControllers().RequireAuthorization(apiScopeAuthorizationPolicy);
+app.MapHub<DeploymentsHub>("/hubs/deployments").RequireAuthorization(apiScopeAuthorizationPolicy);
 
 app.Run();
 
