@@ -6,11 +6,11 @@ namespace Dorc.Api.Services
 {
     // Graph-backed implementation of the search surface DirectorySearchController exposes.
     // Replaces ActiveDirectorySearchService (which depended on System.DirectoryServices).
-    public class EntraDirectorySearchService : IDirectorySearchService
+    public class PrincipalSearch : IPrincipalSearch
     {
-        private readonly IActiveDirectorySearcher _searcher;
+        private readonly IPrincipalDirectory _searcher;
 
-        public EntraDirectorySearchService(IActiveDirectorySearcher searcher)
+        public PrincipalSearch(IPrincipalDirectory searcher)
         {
             _searcher = searcher;
         }
@@ -25,7 +25,7 @@ namespace Dorc.Api.Services
                 .Where(e => !e.IsGroup
                     && !IsServicePrincipal(e)
                     && !string.IsNullOrWhiteSpace(e.SamAccountName)
-                    && AzureEntraSearcher.MatchesOnPremisesDomain(e.OnPremisesDomainName, domainName))
+                    && PrincipalDirectory.MatchesOnPremisesDomain(e.OnPremisesDomainName, domainName))
                 .Select(e => new UserSearchResult
                 {
                     DisplayName = e.DisplayName,
@@ -41,7 +41,7 @@ namespace Dorc.Api.Services
             return _searcher.Search(searchCriteria)
                 .Where(e => e.IsGroup
                     && !string.IsNullOrWhiteSpace(e.SamAccountName)
-                    && AzureEntraSearcher.MatchesOnPremisesDomain(e.OnPremisesDomainName, domainName))
+                    && PrincipalDirectory.MatchesOnPremisesDomain(e.OnPremisesDomainName, domainName))
                 .Select(e => new GroupSearchResult
                 {
                     DisplayName = e.DisplayName,
@@ -52,7 +52,7 @@ namespace Dorc.Api.Services
 
         public bool IsUserInGroup(string groupName, string account, string domainName)
         {
-            var groupId = _searcher.GetGroupSidIfUserIsMemberRecursive(account, groupName, domainName);
+            var groupId = _searcher.FindGroupIfMember(account, groupName, domainName);
             return !string.IsNullOrEmpty(groupId);
         }
 
@@ -60,7 +60,7 @@ namespace Dorc.Api.Services
         // where machine clients are legitimate grantees). They have no meaningful
         // DOMAIN\logonName, so keep them out of this controller's people picker. A GUID
         // Username is the service-principal signature: users carry a UPN there.
-        private static bool IsServicePrincipal(UserElementApiModel e)
+        private static bool IsServicePrincipal(DirectoryPrincipalApiModel e)
         {
             return Guid.TryParse(e.Username, out _);
         }

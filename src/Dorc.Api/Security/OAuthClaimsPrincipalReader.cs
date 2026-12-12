@@ -1,4 +1,5 @@
 ﻿using Dorc.Api.Interfaces;
+using Dorc.Core.Configuration;
 using Dorc.PersistentData;
 using System.Security.Claims;
 using System.Security.Principal;
@@ -13,10 +14,12 @@ namespace Dorc.Api.Security
         private const string M2MClaimType = "m2m";
         private const string ClientIdClaimType = "client_id";
         private readonly IUserGroupReader _userGroupReader;
+        private readonly IConfigurationSettings? _config;
 
-        public OAuthClaimsPrincipalReader(IUserGroupReader userGroupReader)
+        public OAuthClaimsPrincipalReader(IUserGroupReader userGroupReader, IConfigurationSettings? config = null)
         {
             _userGroupReader = userGroupReader;
+            _config = config;
         }
 
         private ClaimsPrincipal GetClaimsPrincipal(IPrincipal user)
@@ -74,7 +77,7 @@ namespace Dorc.Api.Security
                 return GetClientId(claimsPrincipal);
             }
 
-            var userId = GetUserId(claimsPrincipal);
+            var userId = claimsPrincipal?.FindFirst(PidClaimType)?.Value;
             if (!string.IsNullOrEmpty(userId))
             {
                 return userId;
@@ -108,7 +111,25 @@ namespace Dorc.Api.Security
 
         public string GetUserId(ClaimsPrincipal user)
         {
-            return IsM2MAuthentication(user) ? GetClientId(user) : (user?.FindFirst(PidClaimType)?.Value ?? string.Empty);
+            if (IsM2MAuthentication(user))
+            {
+                return GetClientId(user);
+            }
+
+            if (_config?.GetIsUseAdAsSearcher() == true)
+            {
+                var login = GetUserLogin(user);
+                if (!string.IsNullOrWhiteSpace(login))
+                {
+                    var principal = _userGroupReader.FindByName(login);
+                    if (!string.IsNullOrWhiteSpace(principal?.OnPremisesSid))
+                    {
+                        return principal.OnPremisesSid;
+                    }
+                }
+            }
+
+            return user?.FindFirst(PidClaimType)?.Value ?? string.Empty;
         }
 
         private string? GetSamAccountName(ClaimsPrincipal user)
@@ -132,7 +153,7 @@ namespace Dorc.Api.Security
             return email[0] + new string('*', atIndex - 1) + email.Substring(atIndex);
         }
 
-        public List<string> GetSidsForUser(IPrincipal user)
+        public List<string> GetIdentifiersForUser(IPrincipal user)
         {
             var cUser = GetClaimsPrincipal(user);
             
@@ -141,7 +162,12 @@ namespace Dorc.Api.Security
                 return new List<string> { GetClientId(cUser) };
             }
 
-            var pids = new List<string>(_userGroupReader.GetSidsForUser(GetUserId(cUser)));
+            var oid = cUser?.FindFirst(PidClaimType)?.Value ?? string.Empty;
+            var login = GetUserLogin(cUser);
+            var lookupKey = _config?.GetIsUseAdAsSearcher() == true
+                ? (!string.IsNullOrWhiteSpace(login) ? login : oid)
+                : (!string.IsNullOrWhiteSpace(oid) ? oid : login);
+            var pids = new List<string>(_userGroupReader.GetIdentifiersForUser(lookupKey));
 
             // add samAccountName as one of pids for backward compatibility with AD
             var samAccountName = cUser?.FindFirst(SamAccountNameClaimType)?.Value;

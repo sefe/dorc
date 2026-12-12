@@ -17,7 +17,7 @@ namespace Dorc.Monitor.Notifications.Teams
 
         private readonly TeamsBotOptions _options;
         private readonly HashSet<string> _notifyOnStatuses;
-        private readonly IActiveDirectorySearcher _directorySearcher;
+        private readonly IPrincipalDirectory _directorySearcher;
         private readonly ITeamsConversationClient _conversationClient;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
         private readonly DeploymentCompletionCardBuilder _cardBuilder;
@@ -36,7 +36,7 @@ namespace Dorc.Monitor.Notifications.Teams
 
         public TeamsBotNotificationSink(
             IOptions<TeamsBotOptions> options,
-            IActiveDirectorySearcher directorySearcher,
+            IPrincipalDirectory directorySearcher,
             ITeamsConversationClient conversationClient,
             IRequestsPersistentSource requestsPersistentSource,
             DeploymentCompletionCardBuilder cardBuilder,
@@ -252,7 +252,7 @@ namespace Dorc.Monitor.Notifications.Teams
                      string.Equals(u.Email,       userName, StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(u.DisplayName, userName, StringComparison.OrdinalIgnoreCase)));
 
-                return match?.Pid;
+                return match?.PrincipalId;
             }
             catch (Exception ex) when (!FatalExceptions.Is(ex))
             {

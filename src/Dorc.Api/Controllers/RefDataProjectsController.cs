@@ -16,7 +16,7 @@ namespace Dorc.Api.Controllers
     {
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IAccessControlPersistentSource _accessControlPersistentSource;
-        private readonly IActiveDirectorySearcher _activeDirectorySearcher;
+        private readonly IPrincipalDirectory _activeDirectorySearcher;
         private readonly IRolePrivilegesChecker _rolePrivilegesChecker;
         private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
@@ -25,7 +25,7 @@ namespace Dorc.Api.Controllers
         public RefDataProjectsController(
             IProjectsPersistentSource projectsPersistentSource,
             IAccessControlPersistentSource accessControlPersistentSource,
-            IActiveDirectorySearcher activeDirectorySearcher, IRolePrivilegesChecker rolePrivilegesChecker,
+            IPrincipalDirectory activeDirectorySearcher, IRolePrivilegesChecker rolePrivilegesChecker,
             ISecurityPrivilegesChecker securityPrivilegesChecker,
             IClaimsPrincipalReader claimsPrincipalReader,
             IDeploymentDefinitions definitions = null
@@ -111,10 +111,10 @@ namespace Dorc.Api.Controllers
                 _projectsPersistentSource.ProjectArtifactsUriFileValid(project))
             {
                 string username = _claimsPrincipalReader.GetUserLogin(User);
-                UserElementApiModel adSearch;
+                DirectoryPrincipalApiModel adSearch;
                 try
                 {
-                    adSearch = _activeDirectorySearcher.GetUserData(username);
+                    adSearch = _activeDirectorySearcher.FindByName(username);
                 }
                 catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
                 {
@@ -125,10 +125,10 @@ namespace Dorc.Api.Controllers
                         displayName = username;
                     }
 
-                    adSearch = new UserElementApiModel
+                    adSearch = new DirectoryPrincipalApiModel
                     {
-                        Sid = userId,
-                        Pid = userId,
+                        OnPremisesSid = userId,
+                        PrincipalId = userId,
                         DisplayName = displayName,
                         Username = username
                     };
@@ -136,7 +136,7 @@ namespace Dorc.Api.Controllers
 
                 var saved = _definitions.CreateProject(project, _claimsPrincipalReader.GetUserFullDomainName(User),
                     new AccessControlApiModel
-                    { Sid = adSearch.Sid, Pid = adSearch.Pid, Name = adSearch.DisplayName, Allow = (int)(AccessLevel.Owner | AccessLevel.Write), Deny = 0 },
+                    { Sid = adSearch.OnPremisesSid, Pid = adSearch.PrincipalId, Name = adSearch.DisplayName, Allow = (int)(AccessLevel.Owner | AccessLevel.Write), Deny = 0 },
                     () => _projectsPersistentSource.ValidateProject(project, HttpRequestType.Post));
                 return Ok(saved);
             }

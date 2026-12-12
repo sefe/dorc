@@ -30,9 +30,9 @@ namespace Dorc.Api.Services
             // fallback consulted only when Graph throws; it lives in Dorc.Core.Windows so
             // the primary compile graph stays free of System.DirectoryServices (SC-1).
             For<IEntraUserResolver>().Use(ctx => CreateEntraUserResolver(ctx)).Singleton();
-            For<IActiveDirectorySearcher>().Use(ctx => CreateDirectorySearcher(ctx)).Singleton();
+            For<IPrincipalDirectory>().Use(ctx => CreatePrincipalDirectory(ctx)).Singleton();
             For<IUserGroupReader>().Use<CachedUserGroupReader>().Singleton();
-            For<IDirectorySearchService>().Use<EntraDirectorySearchService>().Scoped();
+            For<IPrincipalSearch>().Use<PrincipalSearch>().Scoped();
 
             For<IFileSystemHelper>().Use<FileSystemHelper>();
             For<IGitHubHostValidator>().Use<GitHubHostValidator>().Singleton();
@@ -49,10 +49,10 @@ namespace Dorc.Api.Services
         {
             var config = ctx.GetInstance<IConfigurationSettings>();
             var loggerFactory = ctx.GetInstance<ILoggerFactory>();
-            return new AzureEntraSearcher(config, loggerFactory.CreateLogger<AzureEntraSearcher>());
+            return new PrincipalDirectory(config, loggerFactory.CreateLogger<PrincipalDirectory>());
         }
 
-        internal static IActiveDirectorySearcher CreateDirectorySearcher(IServiceContext ctx)
+        internal static IPrincipalDirectory CreatePrincipalDirectory(IServiceContext ctx)
         {
             var config = ctx.GetInstance<IConfigurationSettings>();
             var loggerFactory = ctx.GetInstance<ILoggerFactory>();
@@ -81,28 +81,28 @@ namespace Dorc.Api.Services
 #endif
             }
 
-            var graphSearcher = new AzureEntraSearcher(config, loggerFactory.CreateLogger<AzureEntraSearcher>());
+            var graphDirectory = new PrincipalDirectory(config, loggerFactory.CreateLogger<PrincipalDirectory>());
 
             if (!OperatingSystem.IsWindows() || !config.GetAdFallbackEnabled())
             {
-                return graphSearcher;
+                return graphDirectory;
             }
 
 #if INCLUDE_WINDOWS_AD_FALLBACK
-            var log = loggerFactory.CreateLogger<FallbackDirectorySearcher>();
+            var log = loggerFactory.CreateLogger<FallbackPrincipalDirectory>();
             var domainName = config.GetConfigurationDomainNameIntra();
             if (string.IsNullOrWhiteSpace(domainName))
             {
                 log.LogWarning(
                     "AD fallback is enabled but AppSettings:DomainNameIntra is not configured; running Graph-only.");
-                return graphSearcher;
+                return graphDirectory;
             }
 
             try
             {
-                var adSearcher = new ActiveDirectorySearcher(
+                var adDirectory = new ActiveDirectorySearcher(
                     domainName, loggerFactory.CreateLogger<ActiveDirectorySearcher>());
-                return new FallbackDirectorySearcher(graphSearcher, adSearcher, log);
+                return new FallbackPrincipalDirectory(graphDirectory, adDirectory, log);
             }
             catch (Exception ex)
             {
@@ -111,10 +111,10 @@ namespace Dorc.Api.Services
                 log.LogWarning(ex,
                     "Could not initialise the AD fallback searcher for domain {Domain}; running Graph-only.",
                     domainName);
-                return graphSearcher;
+                return graphDirectory;
             }
 #else
-            return graphSearcher;
+            return graphDirectory;
 #endif
         }
     }

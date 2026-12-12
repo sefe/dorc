@@ -13,43 +13,42 @@
 
 /**
  * @export
- * @interface UserElementApiModel
+ * @interface DirectoryPrincipalApiModel
  */
-export interface UserElementApiModel {
+export interface DirectoryPrincipalApiModel {
     /**
      * @type {string}
-     * @memberof UserElementApiModel
+     * @memberof DirectoryPrincipalApiModel
      */
     DisplayName?: string | null;
     /**
-     * @deprecated
      * @type {string}
-     * @memberof UserElementApiModel
+     * @memberof DirectoryPrincipalApiModel
      */
-    Sid?: string | null;
+    PrincipalId?: string | null;
     /**
      * @type {string}
-     * @memberof UserElementApiModel
+     * @memberof DirectoryPrincipalApiModel
      */
-    Pid?: string | null;
+    OnPremisesSid?: string | null;
     /**
      * @type {string}
-     * @memberof UserElementApiModel
+     * @memberof DirectoryPrincipalApiModel
+     */
+    SamAccountName?: string | null;
+    /**
+     * @type {string}
+     * @memberof DirectoryPrincipalApiModel
      */
     Username?: string | null;
     /**
      * @type {boolean}
-     * @memberof UserElementApiModel
+     * @memberof DirectoryPrincipalApiModel
      */
     IsGroup?: boolean;
     /**
      * @type {string}
-     * @memberof UserElementApiModel
+     * @memberof DirectoryPrincipalApiModel
      */
     Email?: string | null;
-    /**
-     * @type {string}
-     * @memberof UserElementApiModel
-     */
-    SamAccountName?: string | null;
 }

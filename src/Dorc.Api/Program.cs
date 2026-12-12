@@ -204,7 +204,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
 {
     if (registerOwnReader)
     {
-        builder.Services.AddTransient<IClaimsPrincipalReader, ClaimsPrincipalReaderFactory>();
+        builder.Services.AddTransient<IClaimsPrincipalReader, OAuthClaimsPrincipalReader>();
     }
 
     string? authority = configurationSettings.GetOAuthAuthority();
