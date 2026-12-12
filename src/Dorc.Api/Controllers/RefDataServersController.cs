@@ -1,11 +1,11 @@
-﻿using Dorc.ApiModel;
+﻿using Dorc.Api.Interfaces;
+using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Win32;
 using Swashbuckle.AspNetCore.Annotations;
 using System.Net;
 using System.Text.Json;
@@ -23,6 +23,7 @@ namespace Dorc.Api.Controllers
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IDaemonsPersistentSource _daemonsPersistentSource;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly IWindowsWorkerClient _windowsWorkerClient;
 
         public RefDataServersController(
             ISecurityPrivilegesChecker securityPrivilegesChecker,
@@ -30,7 +31,8 @@ namespace Dorc.Api.Controllers
             IServersAuditPersistentSource serversAuditPersistentSource,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IDaemonsPersistentSource daemonsPersistentSource,
-            IClaimsPrincipalReader claimsPrincipalReader)
+            IClaimsPrincipalReader claimsPrincipalReader,
+            IWindowsWorkerClient windowsWorkerClient)
         {
             _environmentsPersistentSource = environmentsPersistentSource;
             _serversPersistentSource = serversPersistentSource;
@@ -38,6 +40,7 @@ namespace Dorc.Api.Controllers
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _daemonsPersistentSource = daemonsPersistentSource;
             _claimsPrincipalReader = claimsPrincipalReader;
+            _windowsWorkerClient = windowsWorkerClient;
         }
 
         /// <summary>
@@ -168,6 +171,13 @@ namespace Dorc.Api.Controllers
 
             // Capture before-state for the audit row
             var beforeServer = _serversPersistentSource.GetServer(id, User);
+            if (beforeServer != null &&
+                !string.Equals(beforeServer.Name?.Trim(), server.Name?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                !User.IsInRole("Admin") && !User.IsInRole("PowerUser"))
+            {
+                return StatusCode((int)HttpStatusCode.Forbidden,
+                    "Only Admin or PowerUser can rename servers.");
+            }
             var beforeJson = beforeServer != null
                 ? JsonSerializer.Serialize(beforeServer, new JsonSerializerOptions { WriteIndented = true })
                 : null;
@@ -196,21 +206,40 @@ namespace Dorc.Api.Controllers
         /// <param name="serverName"></param>
         /// <returns></returns>
         [HttpGet]
-        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string))]
+        // Body is { "error": "<message>" } — reshaped from a bare string when the probe moved
+        // to the worker. Carved out of Out of Scope under HLPS U-20.
+        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(object), Description = "Target machine could not be read")]
+        [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, Type = typeof(object), Description = "Windows worker unavailable (Linux install, or worker not running)")]
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(ServerOperatingSystemApiModel))]
         [Route("GetServerOperatingFromTarget")]
-        public IActionResult GetServerOperatingFromTarget(string serverName)
+        public async Task<IActionResult> GetServerOperatingFromTarget(string serverName, CancellationToken cancellationToken)
         {
-            var output = new ServerOperatingSystemApiModel();
-            using (var reg = RegistryKey.OpenRemoteBaseKey(RegistryHive.LocalMachine, serverName))
-            using (var key = reg.OpenSubKey(@"Software\Microsoft\Windows NT\CurrentVersion\"))
+            if (string.IsNullOrWhiteSpace(serverName))
             {
-                if (key == null)
-                    return BadRequest("Unable to open the target machine");
-
-                output.ProductName = key.GetValue("ProductName").ToString();
-                output.CurrentVersion = key.GetValue("CurrentVersion").ToString();
+                return BadRequest(new { error = "serverName is required" });
             }
+
+            var registeredServer = _serversPersistentSource.GetServer(serverName, User);
+            string targetServerName;
+            if (registeredServer != null)
+            {
+                targetServerName = registeredServer.Name;
+            }
+            else if (User.IsInRole("Admin") || User.IsInRole("PowerUser"))
+            {
+                targetServerName = serverName.Trim();
+            }
+            else
+            {
+                return NotFound("Server is not registered or is not visible to the current user.");
+            }
+
+            // Delegated to Dorc.Api.WindowsWorker per HLPS Scope D / SPEC-S-004.
+            // On Linux installs the WorkerUnavailableClient throws and the global
+            // WorkerUnavailableExceptionFilter renders a 503 with the documented body.
+            var output = await _windowsWorkerClient.GetServerOperatingSystemAsync(
+                targetServerName,
+                cancellationToken);
             return Ok(output);
         }
 
@@ -238,9 +267,14 @@ namespace Dorc.Api.Controllers
         /// <param name="value">json object from request body</param>
         /// <returns>json with created object</returns>
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(ServerApiModel))]
+        [SwaggerResponse(StatusCodes.Status403Forbidden, Type = typeof(string))]
         [HttpPost]
         public IActionResult Post([FromBody] ServerApiModel value)
         {
+            if (!User.IsInRole("Admin") && !User.IsInRole("PowerUser"))
+                return StatusCode((int)HttpStatusCode.Forbidden,
+                    "Only Admin or PowerUser can register servers.");
+
             var serverApiModel = _serversPersistentSource.GetServer(value.Name, User);
             if (serverApiModel != null)
                 return BadRequest(

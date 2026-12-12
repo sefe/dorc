@@ -1,4 +1,7 @@
+using System.Security.Claims;
+using System.Text.Json;
 using Dorc.Api.Controllers;
+using Dorc.Api.Interfaces;
 using Dorc.ApiModel;
 using Dorc.Core.Interfaces;
 using Dorc.PersistentData;
@@ -7,8 +10,6 @@ using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using NSubstitute;
-using System.Security.Claims;
-using System.Text.Json;
 
 namespace Dorc.Api.Tests.Controllers
 {
@@ -21,6 +22,7 @@ namespace Dorc.Api.Tests.Controllers
         private IEnvironmentsPersistentSource _environmentsPersistentSource = null!;
         private IDaemonsPersistentSource _daemonsPersistentSource = null!;
         private IClaimsPrincipalReader _claimsPrincipalReader = null!;
+        private IWindowsWorkerClient _windowsWorkerClient = null!;
         private RefDataServersController _controller = null!;
         private ClaimsPrincipal _user = null!;
 
@@ -33,6 +35,7 @@ namespace Dorc.Api.Tests.Controllers
             _environmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
             _daemonsPersistentSource = Substitute.For<IDaemonsPersistentSource>();
             _claimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+            _windowsWorkerClient = Substitute.For<IWindowsWorkerClient>();
 
             _controller = new RefDataServersController(
                 _securityPrivilegesChecker,
@@ -40,7 +43,8 @@ namespace Dorc.Api.Tests.Controllers
                 _serversAuditPersistentSource,
                 _environmentsPersistentSource,
                 _daemonsPersistentSource,
-                _claimsPrincipalReader)
+                _claimsPrincipalReader,
+                _windowsWorkerClient)
             {
                 ControllerContext = new ControllerContext
                 {
@@ -59,8 +63,122 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
+        public async Task OperatingSystemProbeRejectsUnregisteredServer()
+        {
+            _serversPersistentSource.GetServer("attacker.example", _controller.User)
+                .Returns((ServerApiModel?)null);
+
+            var result = await _controller.GetServerOperatingFromTarget(
+                "attacker.example",
+                CancellationToken.None);
+
+            Assert.IsInstanceOfType<NotFoundObjectResult>(result);
+            await _windowsWorkerClient.DidNotReceive()
+                .GetServerOperatingSystemAsync(
+                    Arg.Any<string>(),
+                    Arg.Any<CancellationToken>());
+        }
+
+        [TestMethod]
+        public async Task OperatingSystemProbeAllowsAdminForUnregisteredServer()
+        {
+            _controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.Name, "AdminUser"),
+                new Claim(ClaimTypes.Role, "Admin")
+            }, "TestAuth"));
+            _serversPersistentSource.GetServer("new-server.corp.example", _controller.User)
+                .Returns((ServerApiModel?)null);
+            _windowsWorkerClient
+                .GetServerOperatingSystemAsync("new-server.corp.example", CancellationToken.None)
+                .Returns(new ServerOperatingSystemApiModel { ProductName = "Windows Server 2022" });
+
+            var result = await _controller.GetServerOperatingFromTarget(
+                "new-server.corp.example",
+                CancellationToken.None);
+
+            Assert.IsInstanceOfType<OkObjectResult>(result);
+            await _windowsWorkerClient.Received(1)
+                .GetServerOperatingSystemAsync("new-server.corp.example", CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task OperatingSystemProbeUsesRegisteredCanonicalServerName()
+        {
+            _serversPersistentSource.GetServer("server01", _controller.User)
+                .Returns(new ServerApiModel { ServerId = 12, Name = "SERVER01.corp.example" });
+            _windowsWorkerClient
+                .GetServerOperatingSystemAsync("SERVER01.corp.example", CancellationToken.None)
+                .Returns(new ServerOperatingSystemApiModel());
+
+            var result = await _controller.GetServerOperatingFromTarget(
+                "server01",
+                CancellationToken.None);
+
+            Assert.IsInstanceOfType<OkObjectResult>(result);
+            await _windowsWorkerClient.Received(1)
+                .GetServerOperatingSystemAsync(
+                    "SERVER01.corp.example",
+                    CancellationToken.None);
+        }
+
+        [TestMethod]
+        public void Post_WithoutAdminOrPowerUserRole_Returns403()
+        {
+            var newServer = new ServerApiModel { Name = "attacker.example" };
+
+            var actionResult = _controller.Post(newServer);
+
+            var result = Assert.IsInstanceOfType<ObjectResult>(actionResult);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, result.StatusCode);
+            _serversPersistentSource.DidNotReceive().AddServer(Arg.Any<ServerApiModel>(), Arg.Any<ClaimsPrincipal>());
+        }
+
+        [TestMethod]
+        public async Task OperatingSystemProbe_EndToEndClientJson_MatchesPrimaryAndWorkerContract()
+        {
+            const string workerPayload = """{"productName":"Windows Server 2022 Datacenter","currentVersion":"10.0"}""";
+            using var httpClient = new HttpClient(new StubHttpHandler(System.Net.HttpStatusCode.OK, workerPayload))
+            {
+                BaseAddress = new Uri("http://127.0.0.1:5005/")
+            };
+            var workerClient = new Dorc.Api.Services.HttpWindowsWorkerClient(httpClient);
+            var controller = new RefDataServersController(
+                _securityPrivilegesChecker,
+                _serversPersistentSource,
+                _serversAuditPersistentSource,
+                _environmentsPersistentSource,
+                _daemonsPersistentSource,
+                _claimsPrincipalReader,
+                workerClient)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext { User = _user }
+                }
+            };
+            _serversPersistentSource.GetServer("SERVER01", _user)
+                .Returns(new ServerApiModel { ServerId = 12, Name = "SERVER01" });
+
+            var actionResult = await controller.GetServerOperatingFromTarget("SERVER01", CancellationToken.None);
+
+            var ok = Assert.IsInstanceOfType<OkObjectResult>(actionResult);
+            var primaryJson = JsonSerializer.Serialize(ok.Value, new JsonSerializerOptions { PropertyNamingPolicy = null });
+            using var doc = JsonDocument.Parse(primaryJson);
+            Assert.AreEqual("Windows Server 2022 Datacenter", doc.RootElement.GetProperty("ProductName").GetString());
+            Assert.AreEqual("10.0", doc.RootElement.GetProperty("CurrentVersion").GetString());
+        }
+
+        [TestMethod]
         public void Post_WithTagsArray_PersistsTagsAndWritesAuditWithTagsArray()
         {
+            var adminUser = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.Name, "TestUser"),
+                new Claim(ClaimTypes.Role, "Admin")
+            }, "TestAuth"));
+            _controller.HttpContext.User = adminUser;
+
             var newServer = new ServerApiModel
             {
                 Name = "NPVM01",
@@ -77,8 +195,8 @@ namespace Dorc.Api.Tests.Controllers
                 UserEditable = true
             };
 
-            _serversPersistentSource.GetServer("NPVM01", _user).Returns((ServerApiModel)null!);
-            _serversPersistentSource.AddServer(newServer, _user).Returns(createdServer);
+            _serversPersistentSource.GetServer("NPVM01", adminUser).Returns((ServerApiModel)null!);
+            _serversPersistentSource.AddServer(newServer, adminUser).Returns(createdServer);
 
             var actionResult = _controller.Post(newServer);
             Assert.IsInstanceOfType<OkObjectResult>(actionResult);
@@ -230,6 +348,61 @@ namespace Dorc.Api.Tests.Controllers
             StringAssert.Contains(serialized, "\"Tags\":[\"PATCH\",\"PATCH_SCOPE_PR\",\"PATCH_MODE_MANUAL\"]");
             Assert.IsFalse(serialized.Contains("ApplicationTags", StringComparison.OrdinalIgnoreCase),
                 "Serialized ServerApiModel must never contain ApplicationTags.");
+        }
+
+        [TestMethod]
+        public async Task Put_RenameUnlinkedServer_WithoutAdminOrPowerUserRole_Returns403_AndProbeRejectsTarget()
+        {
+            var existingServer = new ServerApiModel
+            {
+                ServerId = 205,
+                Name = "LEGIT01",
+                EnvironmentNames = new List<string>()
+            };
+            var renameRequest = new ServerApiModel
+            {
+                ServerId = 205,
+                Name = "attacker.internal",
+                EnvironmentNames = new List<string>()
+            };
+
+            _serversPersistentSource.GetEnvironmentNamesForServerId(205)
+                .Returns(new List<string>());
+            _serversPersistentSource.GetServer("attacker.internal", _user)
+                .Returns((ServerApiModel?)null);
+            _serversPersistentSource.GetServer(205, _user)
+                .Returns(existingServer);
+
+            var putResult = _controller.Put(205, renameRequest);
+            var forbidden = Assert.IsInstanceOfType<ObjectResult>(putResult);
+            Assert.AreEqual(StatusCodes.Status403Forbidden, forbidden.StatusCode);
+            _serversPersistentSource.DidNotReceive().UpdateServer(Arg.Any<int>(), Arg.Any<ServerApiModel>(), Arg.Any<ClaimsPrincipal>());
+
+            var probeResult = await _controller.GetServerOperatingFromTarget("attacker.internal", CancellationToken.None);
+            Assert.IsInstanceOfType<NotFoundObjectResult>(probeResult);
+            await _windowsWorkerClient.DidNotReceive()
+                .GetServerOperatingSystemAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        }
+
+        private sealed class StubHttpHandler : HttpMessageHandler
+        {
+            private readonly System.Net.HttpStatusCode _statusCode;
+            private readonly string _body;
+
+            public StubHttpHandler(System.Net.HttpStatusCode statusCode, string body)
+            {
+                _statusCode = statusCode;
+                _body = body;
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                await Task.CompletedTask;
+                return new HttpResponseMessage(_statusCode)
+                {
+                    Content = new StringContent(_body, System.Text.Encoding.UTF8, "application/json")
+                };
+            }
         }
     }
 }
