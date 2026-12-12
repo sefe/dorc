@@ -262,12 +262,8 @@ namespace Dorc.Api.Tests.Controllers
             httpContextAccessor.HttpContext.Returns(httpContext);
 
             var adReader = Substitute.For<Dorc.Api.Interfaces.IUserGroupReader>();
-            var oauthReader = Substitute.For<Dorc.Api.Interfaces.IUserGroupReader>();
-            var readerFactory = Substitute.For<Dorc.Api.Interfaces.IUserGroupsReaderFactory>();
-            readerFactory.GetWinAuthUserGroupsReader().Returns(adReader);
-            readerFactory.GetOAuthUserGroupsReader().Returns(oauthReader);
 
-            var sut = new Dorc.Api.Security.ClaimsPrincipalReaderFactory(config, httpContextAccessor, readerFactory);
+            var sut = new Dorc.Api.Security.ClaimsPrincipalReaderFactory(config, httpContextAccessor, adReader);
 
             var userId = sut.GetUserId(m2mPrincipal);
             var sids = sut.GetSidsForUser(m2mPrincipal);
@@ -301,12 +297,7 @@ namespace Dorc.Api.Tests.Controllers
             adReader.GetUserData("testuser").Returns(new UserElementApiModel { Sid = "S-1-5-21-999" });
             adReader.GetSidsForUser("testuser").Returns(new List<string> { "S-1-5-21-999" });
 
-            var oauthReader = Substitute.For<Dorc.Api.Interfaces.IUserGroupReader>();
-            var readerFactory = Substitute.For<Dorc.Api.Interfaces.IUserGroupsReaderFactory>();
-            readerFactory.GetWinAuthUserGroupsReader().Returns(adReader);
-            readerFactory.GetOAuthUserGroupsReader().Returns(oauthReader);
-
-            var sut = new Dorc.Api.Security.ClaimsPrincipalReaderFactory(config, httpContextAccessor, readerFactory);
+            var sut = new Dorc.Api.Security.ClaimsPrincipalReaderFactory(config, httpContextAccessor, adReader);
 
             var userId = sut.GetUserId(winPrincipal);
             var sids = sut.GetSidsForUser(winPrincipal);

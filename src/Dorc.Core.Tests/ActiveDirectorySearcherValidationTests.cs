@@ -1,5 +1,6 @@
 using Dorc.Core;
 using Dorc.Core.Configuration;
+using Dorc.Core.Windows;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
@@ -26,6 +27,23 @@ namespace Dorc.Core.Tests
             Assert.IsFalse(ActiveDirectorySearcher.IsValidSearchName("a\\b"));
             Assert.IsFalse(ActiveDirectorySearcher.IsValidSearchName(""));
             Assert.IsFalse(ActiveDirectorySearcher.IsValidSearchName(null));
+        }
+
+        [TestMethod]
+        public void IsValidPickerSearchName_MatchesSupportedPickerCharactersAndRejectsLdapMetacharacters()
+        {
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("user123"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("O'Brien"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("Smith & Co"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("alice@example.com"));
+            Assert.IsTrue(ActiveDirectorySearcher.IsValidPickerSearchName("Bob Smith (External)"));
+
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("*"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("a\\b"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("a/b"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName("alice\n"));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName(""));
+            Assert.IsFalse(ActiveDirectorySearcher.IsValidPickerSearchName(null));
         }
 
         [TestMethod]

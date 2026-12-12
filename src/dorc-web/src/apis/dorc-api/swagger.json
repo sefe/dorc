@@ -16405,6 +16405,10 @@
           "Email": {
             "type": "string",
             "nullable": true
+          },
+          "SamAccountName": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false

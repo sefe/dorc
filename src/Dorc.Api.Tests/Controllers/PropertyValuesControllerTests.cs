@@ -22,8 +22,7 @@ namespace Dorc.Api.Tests.Controllers
         private IVariableResolver _variableResolver = null!;
         private IEnvironmentsPersistentSource _environmentsPersistentSource = null!;
         private IVariableScopeOptionsResolver _variableScopeOptionsResolver = null!;
-        private IDirectorySearcherFactory _directorySearcherFactory = null!;
-        private IActiveDirectorySearcher _directorySearcher = null!;
+        private IEntraUserResolver _directorySearcher = null!;
         private ILogger<PropertyValuesController> _logger = null!;
         private PropertyValuesController _controller = null!;
 
@@ -35,9 +34,7 @@ namespace Dorc.Api.Tests.Controllers
             _variableResolver = Substitute.For<IVariableResolver>();
             _environmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
             _variableScopeOptionsResolver = Substitute.For<IVariableScopeOptionsResolver>();
-            _directorySearcherFactory = Substitute.For<IDirectorySearcherFactory>();
-            _directorySearcher = Substitute.For<IActiveDirectorySearcher>();
-            _directorySearcherFactory.GetEntraSearcher().Returns(_directorySearcher);
+            _directorySearcher = Substitute.For<IEntraUserResolver>();
             _logger = Substitute.For<ILogger<PropertyValuesController>>();
 
             _controller = new PropertyValuesController(
@@ -46,7 +43,7 @@ namespace Dorc.Api.Tests.Controllers
                 _variableResolver,
                 _environmentsPersistentSource,
                 _variableScopeOptionsResolver,
-                _directorySearcherFactory,
+                _directorySearcher,
                 _logger)
             {
                 ControllerContext = new ControllerContext
