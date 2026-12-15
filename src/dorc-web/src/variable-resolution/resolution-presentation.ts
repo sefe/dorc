@@ -854,15 +854,13 @@ export function filterInsertableDollarTokens(
       const sample = formatSampleResolvedPreview(
         opt.SampleResolvedValue
       ).toLowerCase();
-      const category = opt.CategoryLabel.toLowerCase();
       if (!tokenName.startsWith(EXPRESSION_PREFIX)) {
         return false;
       }
       return (
         !fnSubQuery ||
         tokenName.includes(fnSubQuery) ||
-        sample.includes(fnSubQuery) ||
-        category.includes(fnSubQuery)
+        sample.includes(fnSubQuery)
       );
     });
     if (fnMatches.length > 0) {
@@ -880,12 +878,7 @@ export function filterInsertableDollarTokens(
     const sample = formatSampleResolvedPreview(
       opt.SampleResolvedValue
     ).toLowerCase();
-    const category = opt.CategoryLabel.toLowerCase();
-    return (
-      tokenName.includes(normalized) ||
-      sample.includes(normalized) ||
-      category.includes(normalized)
-    );
+    return tokenName.includes(normalized) || sample.includes(normalized);
   });
 }
 

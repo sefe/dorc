@@ -244,14 +244,18 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
         left: 0;
         z-index: 1200;
         width: min(520px, 100%);
-        max-height: 300px;
+        min-width: 420px;
+        max-width: min(840px, 95vw);
+        min-height: 0;
+        max-height: min(420px, 65vh);
         display: flex;
         flex-direction: column;
         background: var(--lumo-base-color, #ffffff);
         border: 1px solid var(--dorc-border-color, rgba(128, 128, 128, 0.35));
         border-radius: 8px;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-        overflow: hidden;
+        overflow: auto;
+        resize: both;
       }
 
       .token-intellisense-header {
@@ -278,8 +282,10 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       }
 
       .token-intellisense-list {
+        flex: 1;
+        min-height: 80px;
         overflow-y: auto;
-        max-height: 240px;
+        max-height: none;
       }
 
       .fn-capability-banner {
