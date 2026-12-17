@@ -304,7 +304,7 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
                     return true;
                 }
 
-                return context.User.FindAll("scope").Any(c =>
+                return context.User.FindAll("scp").Any(c =>
                     c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope));
             });
         });
