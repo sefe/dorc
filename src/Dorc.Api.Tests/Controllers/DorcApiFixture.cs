@@ -259,7 +259,7 @@ public sealed class DorcApiFixture : IDisposable
                     ["AppSettings:AuthenticationScheme"] = "OAuth+WinAuth",
                     ["AppSettings:OAuth2:Authority"] = "https://identityserver.local",
                     ["AppSettings:OAuth2:ApiResourceName"] = "dorc-api-np",
-                    ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc-api-np.manage",
+                    ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc.manage",
                     ["AppSettings:OAuth2:UiClientId"] = "dorc-ui-np",
                     ["AppSettings:PauseDeploymentEnabled"] = "true",
                     ["AppSettings:IsUseAdSidsForAccessControl"] = "false",
@@ -395,7 +395,7 @@ public sealed class DorcApiFixture : IDisposable
                 : new[] { "Admin" };
             var scope = Request.Headers.TryGetValue("X-Test-Scope", out var scopeVal)
                 ? scopeVal.ToString()
-                : "dorc-api-np.manage";
+                : "dorc.manage";
 
             var claims = new List<Claim>
             {
@@ -407,7 +407,7 @@ public sealed class DorcApiFixture : IDisposable
             };
             if (!string.Equals(scope, "none", StringComparison.OrdinalIgnoreCase))
             {
-                claims.Add(new Claim("scope", scope));
+                claims.Add(new Claim("scp", scope));
             }
             foreach (var role in roles)
             {
