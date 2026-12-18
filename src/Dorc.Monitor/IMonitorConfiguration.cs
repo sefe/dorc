@@ -6,6 +6,9 @@ namespace Dorc.Monitor
         bool EnvironmentIsProduction { get; }
         int RequestProcessingIterationDelayMs { get; }
         string ServiceName { get; }
+        string PlanStorageInstanceScope => string.IsNullOrWhiteSpace(ServiceName)
+            ? (IsProduction ? "prod" : "nonprod")
+            : ServiceName;
         string DOrcConnectionString { get; }
         string RefDataApiUrl { get; }
         bool DisableSignalR { get; }

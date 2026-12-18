@@ -96,6 +96,7 @@ namespace Dorc.Monitor.RequestProcessors
                 _variableResolver = new VariableResolver(propertyValuesPersistentSource, _loggerFactory, _propertyEvaluator, _scriptScopeConfigValues);
 
                 string? resolvedDropFolder = null;
+                var identityAdoption = new RequestExecutionIdentityAdoption();
                 try
                 {
                     var allConfigValues = (_configValuesPersistentSource.GetAllConfigValues(true) ?? Enumerable.Empty<ConfigValueApiModel>()).ToList();
@@ -315,6 +316,11 @@ namespace Dorc.Monitor.RequestProcessors
                                     environment.EnvironmentId,
                                     environment.EnvironmentIsProd,
                                     environmentName,
+                                    // The environment's own execution identity, where it names
+                                    // one. Null means the tier default, which is how every
+                                    // environment behaves until it is bound.
+                                    environment.ExecutionIdentityReference,
+                                    identityAdoption,
                                     scriptRoot,
                                     commonProperties,
                                     compositeCts.Token);
@@ -523,6 +529,8 @@ namespace Dorc.Monitor.RequestProcessors
                 }
                 finally
                 {
+                    ReportExecutionIdentityAdoption(identityAdoption);
+
                     // Clean up downloaded GitHub artifacts after deployment completes
                     if (resolvedDropFolder != null &&
                         _gitHubArtifactDownloader.IsGitHubArtifactUrl(requestToExecute.Details.BuildDetail.DropLocation))
@@ -736,6 +744,26 @@ namespace Dorc.Monitor.RequestProcessors
                     stillPublished.Count,
                     string.Join(", ", stillPublished));
             }
+        }
+
+        /// <summary>
+        /// Records how many credential resolutions used an environment's own execution identity
+        /// and how many fell back to the tier default.
+        ///
+        /// Migration progress is otherwise invisible, and "we have started binding identities"
+        /// is not the same claim as "the estate is bound". Reported from the count rather than
+        /// from a configuration flag, so it cannot be wrong.
+        /// </summary>
+        private void ReportExecutionIdentityAdoption(RequestExecutionIdentityAdoption identityAdoption)
+        {
+            var (bound, fallback) = identityAdoption.Counts;
+
+            logger.LogInformation(
+                "Execution identity adoption for request execution: {Bound} resolution(s) used an environment's"
+                + " own identity, {Fallback} fell back to the shared tier default. Every fallback"
+                + " shares one account across its whole tier.",
+                bound,
+                fallback);
         }
 
         private void SetUpRefDataApiUrlAsProperty()

@@ -1,4 +1,4 @@
-﻿using Dorc.ApiModel;
+using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Core;
 using Dorc.Core.Events;
@@ -6,6 +6,7 @@ using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
 using Dorc.Monitor.Notifications;
 using Dorc.Monitor.RequestProcessors;
+using Dorc.Core.Security;
 using Dorc.PersistentData.Security;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Configuration;
@@ -30,6 +31,7 @@ namespace Dorc.Monitor.Tests
         private IGitHubArtifactDownloader mockGitHubArtifactDownloader = null!;
         private IDeploymentNotificationSink mockNotificationSink = null!;
         private IScriptScopeConfigValues mockScriptScopeConfigValues = null!;
+        private ILogger mockLogger = null!;
         private IComponentsPersistentSource mockComponentsPersistentSource = null!;
 
         private PendingRequestProcessor sut = null!;
@@ -38,7 +40,8 @@ namespace Dorc.Monitor.Tests
         public void Setup()
         {
             mockLoggerFactory = Substitute.For<ILoggerFactory>();
-            mockLoggerFactory.CreateLogger(Arg.Any<string>()).Returns(Substitute.For<ILogger>());
+            mockLogger = Substitute.For<ILogger>();
+            mockLoggerFactory.CreateLogger(Arg.Any<string>()).Returns(mockLogger);
 
             mockComponentProcessor = Substitute.For<IComponentProcessor>();
             mockVariableScopeOptionsResolver = Substitute.For<IVariableScopeOptionsResolver>();
@@ -144,6 +147,73 @@ namespace Dorc.Monitor.Tests
                 .Returns(results);
         }
 
+        private List<string> ExecutionIdentityAdoptionReports()
+        {
+            return mockLogger.ReceivedCalls()
+                .Where(call => call.GetMethodInfo().Name == nameof(ILogger.Log))
+                .Select(call => call.GetArguments()[2]?.ToString())
+                .Where(message => message?.Contains("Execution identity adoption for request") == true)
+                .Cast<string>()
+                .ToList();
+        }
+
+        [TestMethod]
+        public void Execute_SuccessWithoutCredentialResolution_ReportsAdoptionOnce()
+        {
+            var dto = CreateRequest([]);
+            SetupOrderedComponents([]);
+
+            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+
+            var report = ExecutionIdentityAdoptionReports().Single();
+            StringAssert.Contains(report, "0 resolution(s)");
+            StringAssert.Contains(report, "0 fell back");
+        }
+
+        [TestMethod]
+        public void Execute_ReportsCountsAccumulatedByTheDispatchPath()
+        {
+            var component = new ComponentApiModel
+            {
+                ComponentId = 1,
+                ComponentName = "Comp1",
+                IsEnabled = true
+            };
+            var dto = CreateRequest([component]);
+            SetupOrderedComponents([component]);
+
+            var credentialSource = Substitute.For<IDeploymentCredentialSource>();
+            credentialSource.Resolve(DeploymentTier.NonProduction, null)
+                .Returns(_ => DeploymentCredential.FromPlainText("shared", "password"));
+            credentialSource.Resolve(DeploymentTier.NonProduction, "payments")
+                .Returns(_ => DeploymentCredential.FromPlainText("payments", "password"));
+
+            mockComponentProcessor.DeployComponent(
+                    component,
+                    Arg.Any<DeploymentResultApiModel>(),
+                    Arg.Any<int>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<int>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<string>(),
+                    Arg.Any<string?>(),
+                    Arg.Do<RequestExecutionIdentityAdoption>(adoption =>
+                    {
+                        adoption.Resolve(credentialSource, DeploymentTier.NonProduction, null);
+                        adoption.Resolve(credentialSource, DeploymentTier.NonProduction, "payments");
+                    }),
+                    Arg.Any<string>(),
+                    Arg.Any<IDictionary<string, VariableValue>>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+
+            var report = ExecutionIdentityAdoptionReports().Single();
+            StringAssert.Contains(report, "1 resolution(s)");
+            StringAssert.Contains(report, "1 fell back");
+        }
+
         [TestMethod]
         public void Execute_ComponentFailsWithStopOnFailure_StopsRemainingComponents()
         {
@@ -159,7 +229,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(false);
 
@@ -167,7 +237,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(true);
 
@@ -178,7 +248,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DidNotReceive().DeployComponent(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
 
             // Assert - request marked as Failed
@@ -204,14 +274,14 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(false);
 
             mockComponentProcessor.DeployComponent(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(true);
 
@@ -222,7 +292,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.Received().DeployComponent(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
         }
 
@@ -253,7 +323,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(false);
 
@@ -281,7 +351,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(x => throw new InvalidOperationException("Script failed"));
 
@@ -292,7 +362,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DidNotReceive().DeployComponent(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
         }
 
@@ -317,7 +387,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 components[0], Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>()).Returns(true);
 
             sut.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
@@ -325,7 +395,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.Received(1).DeployComponent(
                 components[0], Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
             Assert.AreEqual(1, mockComponentProcessor.ReceivedCalls()
                 .Count(call => call.GetMethodInfo().Name == nameof(IComponentProcessor.DeployComponent)));
@@ -368,7 +438,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(true);
 
@@ -415,7 +485,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(x => throw new InvalidOperationException("deployment blew up"));
 
@@ -451,7 +521,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(true);
 
@@ -508,7 +578,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Do<IDictionary<string, VariableValue>>(props => capturedProperties = new Dictionary<string, VariableValue>(props)),
                 Arg.Any<CancellationToken>())
                 .Returns(true);
@@ -556,7 +626,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(),
                 Arg.Do<string>(root => capturedScriptRoot = root),
                 Arg.Do<IDictionary<string, VariableValue>>(props => capturedProperties = new Dictionary<string, VariableValue>(props)),
                 Arg.Any<CancellationToken>())
@@ -602,7 +672,7 @@ namespace Dorc.Monitor.Tests
             processor.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
             mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponent(
-                default!, default!, default, default, default, default, default!, default!, default!, default);
+                default!, default!, default, default, default, default, default!, default, default, default!, default!, default);
             mockRequestsPersistentSource.Received().UpdateRequestStatus(
                 Arg.Any<int>(), DeploymentRequestStatus.Errored, Arg.Any<DateTimeOffset>(),
                 Arg.Is<string>(log => log.Contains("ScriptRoot")));
@@ -670,7 +740,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Do<IDictionary<string, VariableValue>>(props => capturedProperties = new Dictionary<string, VariableValue>(props)),
                 Arg.Any<CancellationToken>())
                 .Returns(true);
@@ -691,6 +761,37 @@ namespace Dorc.Monitor.Tests
             Assert.AreEqual("$CustomWithheldKey$", capturedProperties["Exfil"].Value);
             Assert.AreEqual("$DORC_ProdDeployPassword$", capturedProperties["BuiltInExfil"].Value);
             Assert.AreEqual("$CustomWithheldKey$-from-env", capturedProperties["EnvExfil"].Value);
+        }
+
+        [TestMethod]
+        public void Execute_FlowsEnvironmentExecutionIdentityReferenceIntoComponentProcessor()
+        {
+            mockEnvironmentsPersistentSource.GetEnvironment("TestEnv")
+                .Returns(new EnvironmentApiModel
+                {
+                    EnvironmentId = 17,
+                    EnvironmentName = "TestEnv",
+                    EnvironmentIsProd = true,
+                    EnvironmentSecure = true,
+                    ExecutionIdentityReference = "payments-prod"
+                });
+
+            var component = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
+            SetupOrderedComponents([component]);
+            mockComponentProcessor.DeployComponent(
+                component, Arg.Any<DeploymentResultApiModel>(),
+                Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
+                Arg.Any<string>(), "payments-prod", Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
+                Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            sut.Execute(CreateRequest([component]), CancellationToken.None, mockLoggerFactory);
+
+            mockComponentProcessor.Received(1).DeployComponent(
+                component, Arg.Any<DeploymentResultApiModel>(),
+                100, false, 17, true,
+                "TestEnv", "payments-prod", Arg.Any<RequestExecutionIdentityAdoption>(), "C:\\Scripts",
+                Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
         }
 
         [TestMethod]
@@ -732,7 +833,7 @@ namespace Dorc.Monitor.Tests
 
             // Downstream component 4972 must NOT be dispatched
             mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponent(
-                default!, default!, default, default, default, default, default!, default!, default!, default);
+                default!, default!, default, default, default, default, default!, default, default!, default!, default!, default);
 
             // Interrupted Cancelled component is transitioned to Failed with formatted explanation log
             mockRequestsPersistentSource.Received(1).UpdateResultLog(
@@ -778,7 +879,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(_ => throw new OperationCanceledException());
 
@@ -817,7 +918,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(_ =>
                 {
@@ -956,7 +1057,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(_ =>
                 {
@@ -974,7 +1075,7 @@ namespace Dorc.Monitor.Tests
             mockComponentProcessor.DeployComponent(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
-                Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<RequestExecutionIdentityAdoption>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(_ => throw new OperationCanceledException());
             mockRequestsPersistentSource.ResumeInterruptedRunningRequest(100, Arg.Any<DateTimeOffset>())

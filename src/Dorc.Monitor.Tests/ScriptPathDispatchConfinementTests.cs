@@ -51,7 +51,13 @@ namespace Dorc.Monitor.Tests
         {
             var source = Substitute.For<IDeploymentCredentialSource>();
             source.Description.Returns("test");
+            source.Resolve(Arg.Any<DeploymentTier>())
+                .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<CancellationToken>())
+                .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<string?>())
+                .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
+            source.Resolve(Arg.Any<DeploymentTier>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
                 .Returns(_ => DeploymentCredential.FromPlainText(userName, password));
             return source;
         }
@@ -110,6 +116,8 @@ namespace Dorc.Monitor.Tests
                     deploymentRequestId: 42,
                     isProduction: false,
                     environmentName: "SOME-ENV",
+                    executionIdentityReference: null,
+                    identityAdoption: new RequestExecutionIdentityAdoption(),
                     new StringBuilder(),
                     CancellationToken.None);
             }
@@ -163,6 +171,8 @@ namespace Dorc.Monitor.Tests
                 deploymentRequestId: 42,
                 isProduction: false,
                 environmentName: "SOME-ENV",
+                executionIdentityReference: null,
+                identityAdoption: new RequestExecutionIdentityAdoption(),
                 logBuilder,
                 CancellationToken.None);
 
@@ -293,6 +303,8 @@ namespace Dorc.Monitor.Tests
                         deploymentRequestId: 42,
                         isProduction: false,
                         environmentName: "SOME-ENV",
+                        executionIdentityReference: null,
+                        identityAdoption: new RequestExecutionIdentityAdoption(),
                         resultLog,
                         CancellationToken.None);
                 }
@@ -412,6 +424,8 @@ namespace Dorc.Monitor.Tests
                     environmentId: 3,
                     isProductionEnvironment: false,
                     environmentName: "DEV",
+                    executionIdentityReference: null,
+                    identityAdoption: new RequestExecutionIdentityAdoption(),
                     scriptRoot: ScriptRoot,
                     commonProperties: new Dictionary<string, VariableValue>(),
                     CancellationToken.None);
@@ -554,6 +568,8 @@ namespace Dorc.Monitor.Tests
                     requestId: 88,
                     isProduction: false,
                     environmentName: "DEV",
+                    executionIdentityReference: null,
+                    identityAdoption: new RequestExecutionIdentityAdoption(),
                     resultLogBuilder,
                     TerraformRunnerOperations.CreatePlan,
                     CancellationToken.None);

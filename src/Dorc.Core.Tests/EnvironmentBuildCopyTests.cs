@@ -302,6 +302,7 @@ namespace Dorc.Core.Tests
             var daemonAudit = Substitute.For<IDaemonAuditPersistentSource>();
             var serversAudit = Substitute.For<IServersAuditPersistentSource>();
             var claimsReader = Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>();
+            var credentialSource = Substitute.For<Dorc.Core.Security.IDeploymentCredentialSource>();
 
             var probe = new DaemonStatusProbe(
                 configValuesSource,
@@ -314,7 +315,7 @@ namespace Dorc.Core.Tests
                 daemonAudit,
                 serversAudit,
                 claimsReader,
-                Substitute.For<Dorc.Core.Security.IDeploymentCredentialSource>());
+                credentialSource);
 
             var user = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity("TestAuth"));
 
@@ -322,7 +323,7 @@ namespace Dorc.Core.Tests
             Assert.Throws<ArgumentException>(() => probe.ChangeDaemonState(new DaemonStatus { EnvName = " " }, user));
 
             envSource.GetEnvironment("MissingEnv", user).Returns((EnvironmentApiModel)null!);
-            Assert.Throws<InvalidOperationException>(() =>
+            Assert.IsNull(
                 probe.ChangeDaemonState(new DaemonStatus { EnvName = "MissingEnv", ServerName = "SRV01", DaemonName = "Svc1", Status = "Starting" }, user));
 
             envSource.GetEnvironment("ValidEnv", user).Returns(new EnvironmentApiModel { EnvironmentId = 10, EnvironmentName = "ValidEnv", EnvironmentIsProd = false });
@@ -331,8 +332,8 @@ namespace Dorc.Core.Tests
                 new ServerApiModel { ServerId = 1, Name = "ALLOWED-SRV" }
             });
 
-            // Attempting to control a daemon on a server not attached to ValidEnv must throw UnauthorizedAccessException
-            Assert.Throws<UnauthorizedAccessException>(() =>
+            // Attempting to control a daemon on a server not attached to ValidEnv must throw UnmappedDaemonTargetException
+            Assert.Throws<Dorc.Core.Security.UnmappedDaemonTargetException>(() =>
                 probe.ChangeDaemonState(new DaemonStatus
                 {
                     EnvName = "ValidEnv",
