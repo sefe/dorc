@@ -28,6 +28,24 @@ namespace Dorc.PersistentData.EntityTypeConfigurations
                 .HasMaxLength(32)
                 .HasDefaultValue(DatabaseType.SqlServer);
 
+            builder
+                .Property(e => e.LastChecked)
+                .HasColumnName("LastChecked")
+                .HasConversion(
+                    v => v,
+                    v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
+
+            builder
+                .Property(e => e.IsReachable)
+                .HasColumnName("IsReachable");
+
+            builder
+                .Property(e => e.UnreachableSince)
+                .HasColumnName("UnreachableSince")
+                .HasConversion(
+                    v => v,
+                    v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
+
             builder.HasOne(d => d.Group).WithMany(p => p.Databases).HasForeignKey(d => d.GroupId);
 
             builder.HasMany(d => d.Environments).WithMany(p => p.Databases)

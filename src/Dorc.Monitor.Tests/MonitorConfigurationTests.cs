@@ -112,6 +112,23 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
+        public void ConnectivityCheckConfiguration_ParsesDefaultsAndClampsIntervalToAvoidTaskDelayOverflow()
+        {
+            Assert.IsFalse(Sut().EnableConnectivityCheck);
+            Assert.IsTrue(Sut(new() { ["AppSettings:EnableConnectivityCheck"] = "true" }).EnableConnectivityCheck);
+            Assert.IsFalse(Sut(new() { ["AppSettings:EnableConnectivityCheck"] = "not-a-bool" }).EnableConnectivityCheck);
+
+            Assert.AreEqual(60, Sut().ConnectivityCheckIntervalMinutes);
+            Assert.AreEqual(15, Sut(new() { ["AppSettings:ConnectivityCheckIntervalMinutes"] = "15" }).ConnectivityCheckIntervalMinutes);
+            Assert.AreEqual(60, Sut(new() { ["AppSettings:ConnectivityCheckIntervalMinutes"] = "0" }).ConnectivityCheckIntervalMinutes);
+            Assert.AreEqual(60, Sut(new() { ["AppSettings:ConnectivityCheckIntervalMinutes"] = "-10" }).ConnectivityCheckIntervalMinutes);
+            Assert.AreEqual(60, Sut(new() { ["AppSettings:ConnectivityCheckIntervalMinutes"] = "abc" }).ConnectivityCheckIntervalMinutes);
+            Assert.AreEqual(
+                MonitorConfiguration.MaxConnectivityCheckIntervalMinutes,
+                Sut(new() { ["AppSettings:ConnectivityCheckIntervalMinutes"] = "999999" }).ConnectivityCheckIntervalMinutes);
+        }
+
+        [TestMethod]
         public void OAuthClientConfiguration_FromMonitorConfiguration_MapsAllFields()
         {
             var sut = Sut(new()
