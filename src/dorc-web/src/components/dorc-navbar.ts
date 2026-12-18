@@ -362,14 +362,6 @@ export class DorcNavbar extends LitElement {
           </a>
         </vaadin-tab>
         <vaadin-tab>
-          <a href="${urlForName('sql-roles')}" title="Roles">
-            <div class="sub-item">
-              <vaadin-icon icon="dorc:sql-role" theme="small"></vaadin-icon>
-              Roles
-            </div>
-          </a>
-        </vaadin-tab>
-        <vaadin-tab>
           <a href="${urlForName('sql-ports')}" title="Ports">
             <div class="sub-item">
               <vaadin-icon icon="dorc:sql-port" theme="small"></vaadin-icon>
@@ -390,12 +382,6 @@ export class DorcNavbar extends LitElement {
         >
           Administration
         </div>
-        <vaadin-tab>
-          <a href="${urlForName('users')}">
-            <vaadin-icon icon="dorc:users" theme="small"></vaadin-icon>
-            Users
-          </a>
-        </vaadin-tab>
 
         <vaadin-tab
           aria-expanded="${this.auditMenuExpanded ? 'true' : 'false'}"

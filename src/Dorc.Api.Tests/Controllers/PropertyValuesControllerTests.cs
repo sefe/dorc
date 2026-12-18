@@ -310,12 +310,10 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual("An error occurred while resetting the application password.", resetError.Value);
 
             // 2. RefDataEnvironmentsUsersController
-            var manageUsers = Substitute.For<IManageUsers>();
             var envSource = Substitute.For<IEnvironmentsPersistentSource>();
             var adSearcher = Substitute.For<IActiveDirectorySearcher>();
-            var envMapper = Substitute.For<IEnvironmentMapper>();
 
-            var envUsersController = new RefDataEnvironmentsUsersController(manageUsers, securityChecker, envSource, adSearcher, envMapper)
+            var envUsersController = new RefDataEnvironmentsUsersController(securityChecker, envSource, adSearcher)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = user } }
             };
@@ -487,14 +485,6 @@ namespace Dorc.Api.Tests.Controllers
             envSource.EnvironmentExists("RestrictedEnv").Returns(true);
             envSource.GetEnvironment("RestrictedEnv", nonAdminUser).Returns((EnvironmentApiModel)null!);
             Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)scopedController.Put(new PagedDataOperators(), "RestrictedEnv")).StatusCode);
-
-            var manageUsersForController = Substitute.For<IManageUsers>();
-            manageUsersForController.GetUsersList<UserApiModel>().Returns(new List<UserApiModel>
-            {
-                new UserApiModel { DisplayName = null!, LanId = "DOMAIN\\alice" }
-            });
-            var usersController = new RefDataUsersController(manageUsersForController);
-            Assert.AreEqual("DOMAIN\\alice", usersController.GetByName("domain\\ALICE").LanId);
         }
     }
 }
