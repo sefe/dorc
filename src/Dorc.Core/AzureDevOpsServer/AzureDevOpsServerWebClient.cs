@@ -84,27 +84,36 @@ namespace Dorc.Core.AzureDevOpsServer
                         continuationToken: continuationToken,
                         includeLatestBuilds: true,
                         cancellationToken: cancellationToken).ConfigureAwait(false);
-
-                    foreach (var header in response.Headers)
+                    if (response.Data == null)
                     {
-                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continuationToken = header.Value.First();
-                            break;
-                        }
+                        throw new InvalidOperationException(
+                            $"Failed to retrieve Azure DevOps build definitions for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
                     }
+
+                    continuationToken = ExtractContinuationToken(response.Headers);
 
                     buildDefinitions.AddRange(response.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
 
-                var regexs = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
-
-                output.AddRange(buildDefinitions.Where(x => regexs.IsMatch(x.Name)));
+                output.AddRange(FilterDefinitionsByRegex(buildDefinitions, projectRegex));
                 buildDefinitions.Clear();
             }
 
             return output;
+        }
+
+        internal static IEnumerable<BuildDefinitionReference> FilterDefinitionsByRegex(
+            IEnumerable<BuildDefinitionReference> buildDefinitions,
+            string? projectRegex)
+        {
+            if (string.IsNullOrWhiteSpace(projectRegex))
+            {
+                return buildDefinitions;
+            }
+
+            var regex = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
+            return buildDefinitions.Where(x => x?.Name != null && regex.IsMatch(x.Name));
         }
 
         /// <summary>
@@ -177,15 +186,13 @@ namespace Dorc.Core.AzureDevOpsServer
                         definitions: string.Join(",", defIds),
                         continuationToken: continuationToken,
                         cancellationToken: cancellationToken);
-
-                    foreach (var header in response.Headers)
+                    if (response.Data == null)
                     {
-                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continuationToken = header.Value.First();
-                            break;
-                        }
+                        throw new InvalidOperationException(
+                            $"Failed to retrieve Azure DevOps builds for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
                     }
+
+                    continuationToken = ExtractContinuationToken(response.Headers);
 
                     builds.AddRange(response.Data);
 
@@ -222,21 +229,37 @@ namespace Dorc.Core.AzureDevOpsServer
                         resultFilter: filter.Result != null ? filter.Result.ToString() : null,
                         continuationToken: continuationToken,
                         cancellationToken: cancellationToken);
-
-                    foreach (var header in response.Headers)
+                    if (response.Data == null)
                     {
-                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continuationToken = header.Value.First();
-                            break;
-                        }
+                        throw new InvalidOperationException(
+                            $"Failed to retrieve Azure DevOps builds for '{buildNumber}' in project '{projectName}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
                     }
+
+                    continuationToken = ExtractContinuationToken(response.Headers);
 
                     builds.AddRange(response.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
             }
             return builds;
+        }
+
+        internal static string? ExtractContinuationToken(Org.OpenAPITools.Client.Multimap<string, string>? headers)
+        {
+            if (headers == null)
+            {
+                return null;
+            }
+
+            foreach (var header in headers)
+            {
+                if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
+                {
+                    return header.Value.FirstOrDefault();
+                }
+            }
+
+            return null;
         }
 
         public List<Build> FilterBuildsByRegex(List<string> regexList, List<Build> buildsForProject)
