@@ -2,6 +2,7 @@
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
+using Dorc.PersistentData.Security;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using System.Linq.Expressions;
@@ -18,17 +19,19 @@ namespace Dorc.PersistentData.Sources
         Put
     }
 
-    public class ManageProjectsPersistentSource : IManageProjectsPersistentSource
+    public partial class ManageProjectsPersistentSource : IManageProjectsPersistentSource
     {
         private readonly IDeploymentContextFactory _contextFactory;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
         private readonly IScriptsAuditPersistentSource _scriptsAuditPersistentSource;
+        private readonly ISourceHostAllowList _sourceHostAllowList;
 
-        public ManageProjectsPersistentSource(IDeploymentContextFactory contextFactory, IRequestsPersistentSource requestsPersistentSource, IScriptsAuditPersistentSource scriptsAuditPersistentSource)
+        public ManageProjectsPersistentSource(IDeploymentContextFactory contextFactory, IRequestsPersistentSource requestsPersistentSource, IScriptsAuditPersistentSource scriptsAuditPersistentSource, ISourceHostAllowList sourceHostAllowList)
         {
             _requestsPersistentSource = requestsPersistentSource;
             _contextFactory = contextFactory;
             _scriptsAuditPersistentSource = scriptsAuditPersistentSource;
+            _sourceHostAllowList = sourceHostAllowList;
         }
 
         public void InsertRefDataAudit(string username, HttpRequestType requestType, RefDataApiModel refDataApiModel)
@@ -90,7 +93,7 @@ namespace Dorc.PersistentData.Sources
         // Shared filter/sort/page/project pipeline for the per-project and cross-project audit
         // queries. RefDataAudit.ProjectId is non-nullable in the EF model but the database column
         // permits NULL (FK has ON DELETE SET NULL), so a row whose project was deleted may surface
-        // with Project == null at runtime — guard the projection accordingly.
+        // with Project == null at runtime guard the projection accordingly.
         // The IDeploymentContext is required for the prior-Json lookup that powers the projects
         // audit page diff view: a correlated subquery is the cheapest way to fetch each row's
         // chronologically-prior same-project audit Json without N+1 round-trips or pulling the
@@ -182,7 +185,7 @@ namespace Dorc.PersistentData.Sources
 
             // For each row in the page, look up the chronologically-prior audit row's Json for
             // the same project. Implemented as a single EF query whose projection contains a
-            // correlated subquery — translates to one SQL statement with an OUTER APPLY (one
+            // correlated subquery translates to one SQL statement with an OUTER APPLY (one
             // round-trip total, regardless of page size). Skips rows with NULL ProjectId
             // (orphaned/project-deleted) since prior-lookup is meaningless for them.
             var pagedAuditIds = output.Items.Select(a => a.RefDataAuditId).ToList();
@@ -331,6 +334,8 @@ namespace Dorc.PersistentData.Sources
                 ValidateComponentIdsDoNotBelongToOtherProject(component, projectId);
                 ValidateComponentNameDoesNotBelongToDifferentProject(component, projectId);
                 ValidateNameLengthRestrictions(component);
+                ValidateScriptPathIsConfined(component);
+                ValidateTerraformSourceHost(component);
             }
 
             ValidateNoDuplicateComponentIdsOrNames(flattenedComponents);
@@ -339,6 +344,9 @@ namespace Dorc.PersistentData.Sources
         public void CreateComponent(ComponentApiModel apiComponent, int projectId, int? parentId, string username)
         {
             if (apiComponent.ComponentId == 0)
+            {
+                ValidateTerraformSourceHost(apiComponent);
+
                 using (var context = _contextFactory.GetContext())
                 {
                     var duplicateComponent =
@@ -347,18 +355,7 @@ namespace Dorc.PersistentData.Sources
                             EF.Functions.Collate(apiComponent.ComponentName, DeploymentContext.CaseInsensitiveCollation));
                     if (duplicateComponent != null)
                     {
-                        if (duplicateComponent.Parent != null)
-                            duplicateComponent.Parent.Children.Remove(duplicateComponent);
-                        duplicateComponent.Name = Guid.NewGuid().ToString();
-                        duplicateComponent.Description = $"Changed via api on {DateTime.Now.ToShortDateString()}";
-                        duplicateComponent.Projects.Remove(context.Projects.First(p => p.Id == projectId));
-                        var script = duplicateComponent.Script;
-                        if (script != null)
-                        {
-                            script.Name = $"{script.Name} {duplicateComponent.Name}";
-                        }
-
-                        context.SaveChanges();
+                        throw new ArgumentException("A component with this name already exists. Reuse it or choose another name.");
                     }
 
                     var component = new Component
@@ -372,6 +369,8 @@ namespace Dorc.PersistentData.Sources
                         TerraformSourceType = apiComponent.TerraformSourceType,
                         TerraformGitBranch = apiComponent.TerraformGitBranch,
                         TerraformSubPath = apiComponent.TerraformSubPath,
+                        TerraformTemplateName = apiComponent.TerraformTemplateName,
+                        TerraformTemplateVersion = apiComponent.TerraformTemplateVersion,
                     };
 
                     // Only create Script entity for PowerShell components and Terraform with SharedFolder type
@@ -405,12 +404,15 @@ namespace Dorc.PersistentData.Sources
                             username, "Insert", projectName);
                     }
                 }
+            }
         }
 
         public void UpdateComponent(ComponentApiModel apiComponent, int projectId, int? parentId, string username)
         {
             if (apiComponent.ComponentId == 0)
                 return;
+
+            ValidateTerraformSourceHost(apiComponent);
 
             using (var context = _contextFactory.GetContext())
             {
@@ -422,6 +424,13 @@ namespace Dorc.PersistentData.Sources
                     .First(x => x.Id == apiComponent.ComponentId);
 
                 var wasOrphaned = component.Projects.Count == 0;
+                if (component.TerraformSourceType == TerraformSourceType.Catalog &&
+                    (component.Name != apiComponent.ComponentName ||
+                     apiComponent.ComponentType != ComponentType.Terraform ||
+                     apiComponent.TerraformSourceType != TerraformSourceType.Catalog ||
+                     component.TerraformTemplateName != apiComponent.TerraformTemplateName ||
+                     component.TerraformTemplateVersion != apiComponent.TerraformTemplateVersion))
+                    throw new ArgumentException("Catalog identity and version cannot be changed through reference-data edits. Use the explicit module upgrade flow; renaming or source migration requires an operator-reviewed state procedure.");
 
                 if (wasOrphaned)
                     component.Projects.Add(
@@ -437,11 +446,14 @@ namespace Dorc.PersistentData.Sources
                 var hadScript = component.Script != null;
 
                 component.Name = apiComponent.ComponentName;
+                component.IsEnabled = apiComponent.IsEnabled;
                 component.StopOnFailure = apiComponent.StopOnFailure;
                 component.ComponentType = apiComponent.ComponentType;
                 component.TerraformSourceType = apiComponent.TerraformSourceType;
                 component.TerraformGitBranch = apiComponent.TerraformGitBranch;
                 component.TerraformSubPath = apiComponent.TerraformSubPath;
+                component.TerraformTemplateName = apiComponent.TerraformTemplateName;
+                component.TerraformTemplateVersion = apiComponent.TerraformTemplateVersion;
 
                 if (component.Parent == null && parentId != null)
                     component.Parent = context.Components.First(x => x.Id == parentId);
@@ -614,8 +626,7 @@ namespace Dorc.PersistentData.Sources
                     EF.Functions.Collate(apiComponent.ComponentName, DeploymentContext.CaseInsensitiveCollation));
             if (duplicateComponent != null)
             {
-                duplicateComponent.Name = Guid.NewGuid().ToString();
-                context.SaveChanges();
+                throw new ArgumentException("A component with this name already exists. Choose another name.");
             }
         }
 
@@ -641,13 +652,7 @@ namespace Dorc.PersistentData.Sources
                     }
 
                     component.Description = "ProjectId:" + projectId;
-                    foreach (var project in component.Projects.ToArray())
-                    {
-                        if (component.Parent is not null)
-                            component.Parent.Children.Remove(component);
-
-                        component.Projects.Remove(project);
-                    }
+                    component.Projects.Remove(component.Projects.Single(p => p.Id == projectId));
                 }
 
                 context.SaveChanges();
@@ -738,6 +743,8 @@ namespace Dorc.PersistentData.Sources
                     TerraformSourceType = comp.TerraformSourceType,
                     TerraformGitBranch = comp.TerraformGitBranch,
                     TerraformSubPath = comp.TerraformSubPath,
+                    TerraformTemplateName = comp.TerraformTemplateName,
+                    TerraformTemplateVersion = comp.TerraformTemplateVersion,
                     PSVersion = script.PowerShellVersionNumber
                 };
 
@@ -754,6 +761,8 @@ namespace Dorc.PersistentData.Sources
                 TerraformSourceType = comp.TerraformSourceType,
                 TerraformGitBranch = comp.TerraformGitBranch,
                 TerraformSubPath = comp.TerraformSubPath,
+                TerraformTemplateName = comp.TerraformTemplateName,
+                TerraformTemplateVersion = comp.TerraformTemplateVersion,
             };
         }
 
@@ -780,6 +789,62 @@ namespace Dorc.PersistentData.Sources
                     "' contains invalid characters. Only alphanumeric characters, spaces, and the following symbols are allowed: ,./?|:;'\"<>()[]{}_*&$#@!-=+");
         }
 
+        /// <summary>
+        /// Rejects a script path that could resolve outside the script root once joined to it.
+        ///
+        /// Applies to PowerShell components only. A Terraform component's ScriptPath is not a
+        /// script relative to the root — for the SharedFolder source type it *is* the location,
+        /// and is legitimately an absolute UNC path. Confining it needs a host allow-list rather
+        /// than a relativity rule, which is a different control; see W-5a.
+        ///
+        /// This constrains what is written from here on. It deliberately does not inspect
+        /// stored data: existing components keep working, and remediating them is its own step
+        /// so that enforcement never becomes a flag day.
+        /// </summary>
+        private static void ValidateScriptPathIsConfined(ComponentApiModel component)
+        {
+            if (component.ComponentType != ComponentType.PowerShell)
+            {
+                return;
+            }
+
+            var confinement = ScriptPathConfinement.Check(component.ScriptPath);
+            if (!confinement.Allowed)
+            {
+                throw new ArgumentOutOfRangeException(nameof(component),
+                    "Component '" + component.ComponentName + "' has a script path that cannot be"
+                    + " accepted, because " + confinement.Reason);
+            }
+        }
+
+        /// <summary>
+        /// Rejects a Terraform component naming a source location the deployment is not
+        /// permitted to provision code from.
+        ///
+        /// This is the other half of the script path question. For a PowerShell component the
+        /// path is relative to the script root and confined by that relativity; for a Terraform
+        /// component on the SharedFolder source type it IS the location, legitimately absolute,
+        /// and so needs a host allow-list instead. Same field, same rights to set it, same
+        /// outcome if it is unconstrained - code provisioned from somewhere of the setter's
+        /// choosing and executed as the deployment account.
+        /// </summary>
+        private void ValidateTerraformSourceHost(ComponentApiModel component)
+        {
+            if (component.ComponentType != ComponentType.Terraform
+                || _sourceHostAllowList.IsUnconfigured)
+            {
+                return;
+            }
+
+            var source = _sourceHostAllowList.CheckTerraformSource(component.ScriptPath);
+            if (!source.Allowed)
+            {
+                throw new ArgumentOutOfRangeException(nameof(component),
+                    "Component '" + component.ComponentName + "' has a Terraform source location that"
+                    + " cannot be accepted, because " + source.Reason);
+            }
+        }
+
         private static void ValidateNameLengthRestrictions(ComponentApiModel component)
         {
             if (component.ComponentName.Length > 64)
@@ -803,6 +868,8 @@ namespace Dorc.PersistentData.Sources
                         EF.Functions.Collate(apiComponent.ComponentName, DeploymentContext.CaseInsensitiveCollation));
 
                 if (component == null)
+                    return;
+                if (component.Id == apiComponent.ComponentId && component.Projects.Any(p => p.Id == projectId))
                     return;
 
                 if (component.Projects.Count == 0)
@@ -846,6 +913,8 @@ namespace Dorc.PersistentData.Sources
                 var component = context.Components
                     .Include(c => c.Projects)
                     .FirstOrDefault(x => x.Id.Equals((int)apiComponent.ComponentId));
+                if (component != null && component.Projects.Any(p => p.Id == projectId))
+                    return;
 
                 if (component != null)
                     if (component.Projects.Count == 0 && component.Description != null)

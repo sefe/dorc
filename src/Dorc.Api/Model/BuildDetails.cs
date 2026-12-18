@@ -28,9 +28,18 @@ namespace Dorc.Api.Model
         public bool? Pinned { set; get; }
         public SourceControlType SourceControlType { set; get; }
 
+        // sentinel scheme. Catalog-only deploy requests have no build
+        // artifact; the controller substitutes this prefix for the empty
+        // BuildUrl after verifying every component in the request is
+        // Catalog-mode. The sentinel keeps RequestService.CheckRequest's
+        // ArtefactsUrl-fallback bypassed (it only fires on empty URLs) and
+        // routes the request to CatalogDeployableBuild via the factory.
+        public const string CatalogSentinel = "dorc-catalog://";
+
         private BuildType GetBuildType(string url)
         {
             if (string.IsNullOrEmpty(url)) return BuildType.UnknownBuildType;
+            if (url.StartsWith(CatalogSentinel, StringComparison.OrdinalIgnoreCase)) return BuildType.Catalog;
             if (url.StartsWith("file", StringComparison.OrdinalIgnoreCase)) return BuildType.FileShareBuild;
             if (SourceControlType == SourceControlType.FileShare) return BuildType.FileShareBuild;
 
@@ -38,7 +47,7 @@ namespace Dorc.Api.Model
             // sniffing below remains as a fallback for projects that haven't been migrated to
             // the new column. GitHub Enterprise URLs ("https://github.acme.local/owner/repo/
             // actions/runs/12345") contain neither "github.com" nor "/repos/" so the legacy
-            // sniff would mis-route them to TfsBuild.
+            // sniff would mis-route them to AzureDevOpsBuild.
             if (SourceControlType == SourceControlType.GitHub)
             {
                 if (long.TryParse(url, out _)) return BuildType.GitHubBuild;
@@ -46,16 +55,19 @@ namespace Dorc.Api.Model
                     return BuildType.GitHubBuild;
             }
 
-            if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return BuildType.TfsBuild;
+            if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return BuildType.AzureDevOpsBuild;
             return BuildType.UnknownBuildType;
         }
     }
 
     public enum BuildType
     {
-        TfsBuild,
+        AzureDevOpsBuild,
         FileShareBuild,
         GitHubBuild,
-        UnknownBuildType
+        UnknownBuildType,
+        // Catalog-mode deploy requests use a sentinel BuildUrl
+        // (BuildDetails.CatalogSentinel) and dispatch via CatalogDeployableBuild.
+        Catalog
     }
 }

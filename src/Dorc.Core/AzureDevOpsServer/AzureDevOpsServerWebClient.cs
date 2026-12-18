@@ -1,4 +1,7 @@
-﻿using System.Text.RegularExpressions;
+﻿using System.IO.Compression;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.RegularExpressions;
 using Dorc.Core.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
@@ -63,28 +66,37 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = instance.DefinitionsListWithHttpInfoAsync(coll, project, ApiVersion, continuationToken: continuationToken, includeLatestBuilds: true);
-
-                    foreach (var header in response.Result.Headers)
+                    var response = instance.DefinitionsListWithHttpInfoAsync(coll, project, ApiVersion, continuationToken: continuationToken).GetAwaiter().GetResult();
+                    if (response.Data == null)
                     {
-                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continuationToken = header.Value.First();
-                            break;
-                        }
+                        throw new InvalidOperationException(
+                            $"Failed to retrieve Azure DevOps build definitions for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
                     }
 
-                    buildDefinitions.AddRange(response.Result.Data);
+                    continuationToken = ExtractContinuationToken(response.Headers);
+
+                    buildDefinitions.AddRange(response.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
 
-                var regexs = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
-
-                output.AddRange(buildDefinitions.Where(x => regexs.IsMatch(x.Name)));
+                output.AddRange(FilterDefinitionsByRegex(buildDefinitions, projectRegex));
                 buildDefinitions.Clear();
             }
 
             return output;
+        }
+
+        internal static IEnumerable<BuildDefinitionReference> FilterDefinitionsByRegex(
+            IEnumerable<BuildDefinitionReference> buildDefinitions,
+            string? projectRegex)
+        {
+            if (string.IsNullOrWhiteSpace(projectRegex))
+            {
+                return buildDefinitions;
+            }
+
+            var regex = new Regex(projectRegex, RegexOptions.IgnoreCase, RegexMatchTimeout);
+            return buildDefinitions.Where(x => x?.Name != null && regex.IsMatch(x.Name));
         }
 
         /// <summary>
@@ -153,20 +165,18 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = instance.BuildsListWithHttpInfoAsync(coll, project, ApiVersion,
+                    var response = await instance.BuildsListWithHttpInfoAsync(coll, project, ApiVersion,
                         definitions: string.Join(",", defIds),
                         continuationToken: continuationToken);
-
-                    foreach (var header in response.Result.Headers)
+                    if (response.Data == null)
                     {
-                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continuationToken = header.Value.First();
-                            break;
-                        }
+                        throw new InvalidOperationException(
+                            $"Failed to retrieve Azure DevOps builds for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
                     }
 
-                    builds.AddRange(response.Result.Data);
+                    continuationToken = ExtractContinuationToken(response.Headers);
+
+                    builds.AddRange(response.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
             }
@@ -195,26 +205,42 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = instance.BuildsListWithHttpInfoAsync(coll, projectName, ApiVersion,
+                    var response = await instance.BuildsListWithHttpInfoAsync(coll, projectName, ApiVersion,
                         buildNumber: buildNumber + "*",
                         statusFilter: filter.Status != null ? filter.Status.ToString() : null,
                         resultFilter: filter.Result != null ? filter.Result.ToString() : null,
                         continuationToken: continuationToken);
-
-                    foreach (var header in response.Result.Headers)
+                    if (response.Data == null)
                     {
-                        if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continuationToken = header.Value.First();
-                            break;
-                        }
+                        throw new InvalidOperationException(
+                            $"Failed to retrieve Azure DevOps builds for '{buildNumber}' in project '{projectName}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
                     }
 
-                    builds.AddRange(response.Result.Data);
+                    continuationToken = ExtractContinuationToken(response.Headers);
+
+                    builds.AddRange(response.Data);
 
                 } while (!string.IsNullOrEmpty(continuationToken));
             }
             return builds;
+        }
+
+        internal static string? ExtractContinuationToken(Org.OpenAPITools.Client.Multimap<string, string>? headers)
+        {
+            if (headers == null)
+            {
+                return null;
+            }
+
+            foreach (var header in headers)
+            {
+                if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
+                {
+                    return header.Value.FirstOrDefault();
+                }
+            }
+
+            return null;
         }
 
         public List<Build> FilterBuildsByRegex(List<string> regexList, List<Build> buildsForProject)
@@ -248,6 +274,108 @@ namespace Dorc.Core.AzureDevOpsServer
         {
             var uri = new Uri(buildUri);
             return Convert.ToInt32(uri.LocalPath.Split('/').Last());
+        }
+
+        public async Task<string?> TryReadArtifactFileTextAsync(string artifactDownloadUrl, string fileName)
+        {
+            if (string.IsNullOrWhiteSpace(artifactDownloadUrl) || string.IsNullOrWhiteSpace(fileName))
+                return null;
+
+            var sanitizedFileName = Path.GetFileName(fileName);
+            if (string.IsNullOrWhiteSpace(sanitizedFileName))
+                return null;
+
+            if (artifactDownloadUrl.StartsWith("file", StringComparison.OrdinalIgnoreCase) ||
+                artifactDownloadUrl.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                if (artifactDownloadUrl.Contains("..", StringComparison.Ordinal) ||
+                    fileName.Contains("..", StringComparison.Ordinal) ||
+                    fileName.Contains('/', StringComparison.Ordinal) ||
+                    fileName.Contains('\\', StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                var localPath = Security.PathConfinement.Canonicalise(artifactDownloadUrl);
+                if (string.IsNullOrWhiteSpace(localPath) || localPath.Contains("..", StringComparison.Ordinal))
+                    return null;
+
+                var targetPath = localPath.EndsWith($"\\{sanitizedFileName}", StringComparison.OrdinalIgnoreCase)
+                    ? localPath
+                    : Path.Combine(localPath, sanitizedFileName);
+
+                var dirInfo = new DirectoryInfo(Path.GetDirectoryName(targetPath) ?? string.Empty);
+                if (!dirInfo.Exists)
+                    return null;
+
+                var matchingFile = dirInfo.EnumerateFiles(sanitizedFileName, SearchOption.TopDirectoryOnly).FirstOrDefault();
+                if (matchingFile == null)
+                    return null;
+
+                using var reader = matchingFile.OpenText();
+                return await reader.ReadToEndAsync().ConfigureAwait(false);
+            }
+
+            if (!Uri.TryCreate(artifactDownloadUrl, UriKind.Absolute, out var downloadUri) ||
+                (downloadUri.Scheme != Uri.UriSchemeHttp && downloadUri.Scheme != Uri.UriSchemeHttps))
+            {
+                return null;
+            }
+
+            using var handler = new HttpClientHandler();
+            var isCloudAdo = downloadUri.Host.Contains(azureEndpointUrl, StringComparison.OrdinalIgnoreCase);
+            if (!isCloudAdo)
+            {
+                handler.UseDefaultCredentials = true;
+            }
+
+            using var httpClient = new HttpClient(handler);
+            if (isCloudAdo)
+            {
+                var token = _authTokenGenerator.GetToken();
+                if (!string.IsNullOrEmpty(token))
+                {
+                    httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                }
+            }
+
+            using var response = await httpClient.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _log.LogWarning("Failed to download Azure DevOps artifact (HTTP {StatusCode}).", (int)response.StatusCode);
+                return null;
+            }
+
+            await using var responseStream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            using var memoryStream = new MemoryStream();
+            await responseStream.CopyToAsync(memoryStream).ConfigureAwait(false);
+            memoryStream.Position = 0;
+
+            return TryExtractTextFromZipOrRawStream(memoryStream, sanitizedFileName);
+        }
+
+        internal static string? TryExtractTextFromZipOrRawStream(Stream stream, string targetFileName)
+        {
+            const long maxEntryBytes = 1024 * 1024; // 1 MB guard for bundle metadata files
+
+            try
+            {
+                using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+                var entry = archive.Entries.FirstOrDefault(e =>
+                    string.Equals(e.Name, targetFileName, StringComparison.OrdinalIgnoreCase));
+
+                if (entry == null || entry.Length > maxEntryBytes)
+                    return null;
+
+                using var entryStream = entry.Open();
+                using var reader = new StreamReader(entryStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                return reader.ReadToEnd();
+            }
+            catch (InvalidDataException)
+            {
+                // Not a zip archive — ignore unless caller explicitly pointed at a raw file URL.
+                return null;
+            }
         }
     }
 }

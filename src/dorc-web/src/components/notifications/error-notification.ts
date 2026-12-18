@@ -4,7 +4,8 @@ import '@vaadin/dialog';
 import '@vaadin/grid';
 import '@vaadin/grid/vaadin-grid';
 import '@vaadin/grid/vaadin-grid-sort-column';
-import '@vaadin/icons/vaadin-icons';
+import '@vaadin/icon';
+import '../../icons/dorc-icons.js';
 import '@vaadin/notification';
 import '@vaadin/text-area';
 import '@vaadin/text-field';
@@ -15,9 +16,12 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import { NotificationOpenedChangedEvent } from '@vaadin/notification';
 import { notificationRenderer } from '@vaadin/notification/lit';
+import { retrieveErrorMessage } from '../../helpers/errorMessage-retriever';
 
 @customElement('error-notification')
 export class ErrorNotification extends LitElement {
+  private static activeNotification: ErrorNotification | undefined;
+
   @state()
   private notificationOpened = false;
 
@@ -38,6 +42,12 @@ export class ErrorNotification extends LitElement {
         .opened="${this.notificationOpened}"
         @opened-changed="${(e: NotificationOpenedChangedEvent) => {
           this.notificationOpened = e.detail.value;
+          if (
+            !e.detail.value &&
+            ErrorNotification.activeNotification === this
+          ) {
+            ErrorNotification.activeNotification = undefined;
+          }
         }}"
         ${notificationRenderer(this.errorNotificationRenderer, [this.errorMessage])}
       ></vaadin-notification>
@@ -46,18 +56,49 @@ export class ErrorNotification extends LitElement {
 
   private readonly errorNotificationRenderer = () => html`
     <vaadin-horizontal-layout theme="spacing" style="align-items: start;">
-      <div>${this.errorMessage}</div>
+      <div>${retrieveErrorMessage(this.errorMessage)}</div>
       <vaadin-button
         theme="tertiary-inline"
-        @click="${() => (this.notificationOpened = false)}"
+        @click="${() => this.close()}"
         aria-label="Close"
       >
-        <vaadin-icon icon="lumo:cross"></vaadin-icon>
+        <vaadin-icon icon="dorc:close"></vaadin-icon>
       </vaadin-button>
     </vaadin-horizontal-layout>
   `;
 
   public open() {
+    const activeNotification = ErrorNotification.activeNotification;
+    if (
+      activeNotification &&
+      activeNotification !== this &&
+      activeNotification.isConnected
+    ) {
+      const activeMessage = retrieveErrorMessage(
+        activeNotification.errorMessage
+      );
+      const incomingMessage = retrieveErrorMessage(this.errorMessage);
+      if (activeMessage === incomingMessage) {
+        this.remove();
+        return;
+      }
+    }
+
+    ErrorNotification.activeNotification = this;
     this.notificationOpened = true;
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (ErrorNotification.activeNotification === this) {
+      ErrorNotification.activeNotification = undefined;
+    }
+  }
+
+  private close() {
+    this.notificationOpened = false;
+    if (ErrorNotification.activeNotification === this) {
+      ErrorNotification.activeNotification = undefined;
+    }
   }
 }

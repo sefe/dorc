@@ -1,12 +1,13 @@
-﻿using Dorc.ApiModel;
+using System.Globalization;
+using System.Linq.Expressions;
+using System.Security.Principal;
+using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using System.Linq.Expressions;
-using System.Security.Principal;
 
 namespace Dorc.PersistentData.Sources
 {
@@ -113,17 +114,19 @@ namespace Dorc.PersistentData.Sources
         public static IQueryable<DeploymentRequestApiModel> GetDeploymentRequestApiModels(IDeploymentContext context, string userName, List<string> userSids)
         {
             var reqStatusesQueryable = from req in context.DeploymentRequests
-                                       join environment in context.Environments on req.Environment equals
-                                           environment.Name
+                                       join envJoin in context.Environments on req.Environment equals
+                                           envJoin.Name into envGroup
+                                       from environment in envGroup.DefaultIfEmpty()
                                        let permissions =
                                            (from env in context.Environments
                                             join ac in context.AccessControls on env.ObjectId equals ac.ObjectId
-                                            where env.Name == environment.Name && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid))
-                                            select ac.Allow).ToList()
+                                            where environment != null && env.Name == environment.Name && (EF.Constant(userSids).Contains(ac.Sid) || ac.Pid != null && EF.Constant(userSids).Contains(ac.Pid))
+                                            select new { ac.Allow, ac.Deny }).ToList()
+                                       let hasDeny = permissions.Any(p => p.Deny != 0)
                                        let isPermissioned =
-                                           permissions.Any(p => (p & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0)
+                                           !hasDeny && permissions.Any(p => (p.Allow & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0)
                                        let isOwner =
-                                           permissions.Any(p => (p & (int)(AccessLevel.Owner)) != 0)
+                                           !hasDeny && permissions.Any(p => (p.Allow & (int)(AccessLevel.Owner)) != 0)
                                        select new DeploymentRequestApiModel
                                        {
                                            Id = req.Id,
@@ -216,6 +219,16 @@ namespace Dorc.PersistentData.Sources
                     continue;
                 }
 
+                if (pagedDataFilter.Path == "StartedTimeFrom" ||
+                    pagedDataFilter.Path == "StartedTimeBefore")
+                {
+                    reqStatusesQueryable = ApplyStartedTimeFilter(
+                        reqStatusesQueryable,
+                        pagedDataFilter.Path,
+                        pagedDataFilter.FilterValue);
+                    continue;
+                }
+
                 if (pagedDataFilter.Path == "Project" || pagedDataFilter.Path == "EnvironmentName" ||
                     pagedDataFilter.Path == "BuildNumber")
                 {
@@ -253,6 +266,33 @@ namespace Dorc.PersistentData.Sources
                 reqStatusesQueryable = WhereAny(reqStatusesQueryable, filterLambdas.ToArray());
 
             return reqStatusesQueryable;
+        }
+
+        internal static IQueryable<DeploymentRequestApiModel> ApplyStartedTimeFilter(
+            IQueryable<DeploymentRequestApiModel> query,
+            string filterPath,
+            string? filterValue)
+        {
+            if (string.IsNullOrWhiteSpace(filterValue))
+            {
+                return query;
+            }
+
+            if (!DateTimeOffset.TryParse(
+                    filterValue,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out var startedTime))
+            {
+                return query.Where(_ => false);
+            }
+
+            Expression<Func<DeploymentRequestApiModel, bool>> startedTimePredicate =
+                filterPath == "StartedTimeFrom"
+                    ? req => req.StartedTime.HasValue && req.StartedTime.Value >= startedTime
+                    : req => req.StartedTime.HasValue && req.StartedTime.Value < startedTime;
+
+            return query.Where(startedTimePredicate);
         }
 
         private static Expression<Func<DeploymentRequestApiModel, R>> GetExpressionForOrdering<R>(MemberExpression prop, ParameterExpression param)

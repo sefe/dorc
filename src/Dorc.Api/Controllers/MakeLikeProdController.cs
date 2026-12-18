@@ -22,7 +22,7 @@ namespace Dorc.Api.Controllers
     public class MakeLikeProdController : ControllerBase
     {
         private readonly ILogger _logger;
-        private readonly IDeployLibrary _deployLibrary;
+        private readonly IDeploymentRequestSubmitter _requestSubmitter;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private readonly IEnvBackups _envBackups;
@@ -32,15 +32,17 @@ namespace Dorc.Api.Controllers
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
+        private readonly IRequestService _requestService;
 
         public MakeLikeProdController(ILogger<MakeLikeProdController> logger,
-            IDeployLibrary deployLibrary, IEnvironmentsPersistentSource environmentsPersistentSource,
+            IDeploymentRequestSubmitter requestSubmitter, IEnvironmentsPersistentSource environmentsPersistentSource,
             ISecurityPrivilegesChecker securityPrivilegesChecker, IEnvBackups envBackups,
             IBundledRequestsPersistentSource bundledRequestsPersistentSource,
             [FromKeyedServices("BundledRequestVariableResolver")] IVariableResolver variableResolver,
             IBundledRequestVariableLoader bundledRequestVariableLoader, IProjectsPersistentSource projectsPersistentSource,
             IClaimsPrincipalReader claimsPrincipalReader,
-            IRequestsPersistentSource requestsPersistentSource)
+            IRequestsPersistentSource requestsPersistentSource,
+            IRequestService requestService)
         {
             _projectsPersistentSource = projectsPersistentSource;
             _bundledRequestVariableLoader = bundledRequestVariableLoader;
@@ -49,10 +51,11 @@ namespace Dorc.Api.Controllers
             _envBackups = envBackups;
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _environmentsPersistentSource = environmentsPersistentSource;
-            _deployLibrary = deployLibrary;
+            _requestSubmitter = requestSubmitter;
             _logger = logger;
             _claimsPrincipalReader = claimsPrincipalReader;
             _requestsPersistentSource = requestsPersistentSource;
+            _requestService = requestService;
         }
 
         /// <summary>
@@ -122,21 +125,54 @@ namespace Dorc.Api.Controllers
         {
             try
             {
-                if (!_securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, mlpRequest.TargetEnv))
-                    return StatusCode(StatusCodes.Status403Forbidden, "You are not the owner of this environment or a DOrc Admin");
+                if (mlpRequest == null ||
+                    string.IsNullOrWhiteSpace(mlpRequest.TargetEnv) ||
+                    string.IsNullOrWhiteSpace(mlpRequest.BundleName))
+                {
+                    return StatusCode(
+                        StatusCodes.Status400BadRequest,
+                        "TargetEnv and BundleName are required.");
+                }
 
-                if (_environmentsPersistentSource.GetEnvironment(mlpRequest.TargetEnv).EnvironmentIsProd)
-                    return StatusCode(StatusCodes.Status403Forbidden, "You cannot make a production environment like another production environment");
+                var targetEnv = _environmentsPersistentSource.GetEnvironment(mlpRequest.TargetEnv);
 
-                var requestsForBundle = _bundledRequestsPersistentSource.GetRequestsForBundle(mlpRequest.BundleName).OrderBy(br => br.Sequence);
+                if (targetEnv?.EnvironmentIsProd == true)
+                    return StatusCode(
+                        StatusCodes.Status403Forbidden,
+                        $"Bundle Requests cannot be run against production environment '{mlpRequest.TargetEnv}'.");
+
+                if (!_securityPrivilegesChecker.CanModifyEnvironment(User, mlpRequest.TargetEnv) &&
+                    !_securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, mlpRequest.TargetEnv))
+                {
+                    var ownerText = !string.IsNullOrWhiteSpace(targetEnv?.Details?.EnvironmentOwner)
+                        ? $" (current owner: {targetEnv.Details.EnvironmentOwner})"
+                        : string.Empty;
+                    return StatusCode(
+                        StatusCodes.Status403Forbidden,
+                        $"You do not have Write or Owner permission on environment '{mlpRequest.TargetEnv}'{ownerText}. Only an Environment Writer, Owner, or DOrc Admin can queue a Bundle Request.");
+                }
+
+                if (targetEnv == null)
+                {
+                    return StatusCode(
+                        StatusCodes.Status404NotFound,
+                        $"Environment '{mlpRequest.TargetEnv}' does not exist.");
+                }
+
+                var requestsForBundle = _bundledRequestsPersistentSource
+                    .GetRequestsForBundle(mlpRequest.BundleName)
+                    .OrderBy(br => br.Sequence)
+                    .ToList();
 
                 _variableResolver.SetPropertyValue("CreatedByUserEmail", this.GetUserEmail(User));
-                _variableResolver.SetPropertyValue("DataBackup", mlpRequest.DataBackup);
-                _variableResolver.SetPropertyValue("TargetEnvironmentName", mlpRequest.TargetEnv);
+                _variableResolver.SetRequestSuppliedPropertyValue("DataBackup", mlpRequest.DataBackup);
+                _variableResolver.SetRequestSuppliedPropertyValue("TargetEnvironmentName", mlpRequest.TargetEnv);
 
-                foreach (var mlpRequestBundleProperty in mlpRequest.BundleProperties)
+                foreach (var mlpRequestBundleProperty in mlpRequest.BundleProperties ?? Enumerable.Empty<RequestProperty>())
                 {
-                    _variableResolver.SetPropertyValue(mlpRequestBundleProperty.PropertyName, mlpRequestBundleProperty.PropertyValue);
+                    _variableResolver.SetRequestSuppliedPropertyValue(
+                        mlpRequestBundleProperty.PropertyName,
+                        mlpRequestBundleProperty.PropertyValue);
                 }
 
                 var initialRequestIdNotSet = true;
@@ -150,7 +186,14 @@ namespace Dorc.Api.Controllers
                     {
                         case BundledRequestType.JobRequest:
                             var job = System.Text.Json.JsonSerializer.Deserialize<RequestDto>(req.Request);
+                            if (job == null)
+                            {
+                                return StatusCode(
+                                    StatusCodes.Status400BadRequest,
+                                    $"Bundle '{mlpRequest.BundleName}' Sequence {req.Sequence} has an invalid JobRequest payload.");
+                            }
 
+                            job.RequestProperties ??= new List<RequestProperty>();
                             _bundledRequestVariableLoader.SetVariables(job.RequestProperties.ToList());
                             _variableResolver.LoadProperties();
                             List<RequestProperty> variables = new();
@@ -159,13 +202,22 @@ namespace Dorc.Api.Controllers
                                 variables.Add(new RequestProperty
                                 {
                                     PropertyName = variable.PropertyName,
-                                    PropertyValue = _variableResolver.GetPropertyValue(variable.PropertyName).Value
-                                        .ToString()
+                                    PropertyValue = _variableResolver.GetPropertyValue(variable.PropertyName)?.Value?
+                                        .ToString() ?? string.Empty
                                 });
                             }
 
-                            var jobRequestId = _deployLibrary.SubmitRequest(job.Project, mlpRequest.TargetEnv, job.BuildUrl,
-                                job.BuildText, job.Components.ToList(), variables, User);
+                            job.Environment = mlpRequest.TargetEnv;
+                            job.RequestProperties = variables;
+                            var createdJobRequest = _requestService.CreateRequest(job, User);
+                            if (createdJobRequest == null || createdJobRequest.Id <= 0)
+                            {
+                                return StatusCode(
+                                    StatusCodes.Status500InternalServerError,
+                                    createdJobRequest?.Status ?? $"Failed to create job request for project '{job.Project}'.");
+                            }
+
+                            var jobRequestId = createdJobRequest.Id;
                             reqIds.Add(jobRequestId);
                             _logger.LogInformation("Bundle '{BundleName}' Sequence {Sequence}: JobRequest for project '{Project}' created request ID {RequestId}",
                                 mlpRequest.BundleName, req.Sequence, job.Project, jobRequestId);
@@ -174,9 +226,9 @@ namespace Dorc.Api.Controllers
                             var copyEnvBuildRequest = System.Text.Json.JsonSerializer.Deserialize<CopyEnvBuildRequest>(req.Request);
                             if (copyEnvBuildRequest != null)
                             {
-                                if (copyEnvBuildRequest.Components.Any())
+                                if (copyEnvBuildRequest.Components != null && copyEnvBuildRequest.Components.Any())
                                 {
-                                    var copyIds = _deployLibrary.CopyEnvBuildWithComponentIds(copyEnvBuildRequest.SourceEnvironmentName,
+                                    var copyIds = _requestSubmitter.CopyEnvBuildWithComponentIds(copyEnvBuildRequest.SourceEnvironmentName,
                                         mlpRequest.TargetEnv, copyEnvBuildRequest.ProjectName,
                                         copyEnvBuildRequest.Components.ToArray(), User);
                                     reqIds.AddRange(copyIds);
@@ -185,7 +237,7 @@ namespace Dorc.Api.Controllers
                                 }
                                 else
                                 {
-                                    var copyIds = _deployLibrary.CopyEnvBuildAllComponents(copyEnvBuildRequest.SourceEnvironmentName,
+                                    var copyIds = _requestSubmitter.CopyEnvBuildAllComponents(copyEnvBuildRequest.SourceEnvironmentName,
                                         mlpRequest.TargetEnv, copyEnvBuildRequest.ProjectName,
                                         User);
                                     reqIds.AddRange(copyIds);
@@ -221,7 +273,7 @@ namespace Dorc.Api.Controllers
             catch (Exception e)
             {
                 _logger.LogError(e, "An error occurred while processing MakeLikeProd request for TargetEnv: {TargetEnv}. Request: {@Request}", mlpRequest?.TargetEnv, mlpRequest);
-                return StatusCode(StatusCodes.Status500InternalServerError, e);
+                return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
             }
         }
 

@@ -20,18 +20,24 @@ vi.mock('@vaadin/grid/vaadin-grid-column', () => ({}));
 vi.mock('@vaadin/grid/vaadin-grid-filter', () => ({}));
 vi.mock('@vaadin/grid/vaadin-grid-sort-column', () => ({}));
 vi.mock('@vaadin/grid/vaadin-grid-sorter', () => ({}));
-vi.mock('@vaadin/icons/vaadin-icons', () => ({}));
 vi.mock('@vaadin/text-field', () => ({}));
+vi.mock('@vaadin/combo-box', () => ({}));
 vi.mock('@vaadin/notification', () => ({
   Notification: { show: vi.fn() }
 }));
 
 // Internal component side-effect registrations
 vi.mock('../../src/components/grid-button-groups/request-controls', () => ({}));
-vi.mock('../../src/icons/iron-icons.js', () => ({}));
-vi.mock('../../src/icons/custom-icons.js', () => ({}));
 vi.mock('../../src/components/notifications/error-notification', () => ({
-  ErrorNotification: class {}
+  ErrorNotification: class {
+    constructor() {
+      const element = document.createElement('div') as HTMLDivElement & {
+        open: ReturnType<typeof vi.fn>;
+      };
+      element.open = vi.fn();
+      return element;
+    }
+  }
 }));
 vi.mock('../../src/components/connection-status-indicator', () => ({}));
 
@@ -139,6 +145,59 @@ describe('PageMonitorRequests', () => {
 
       expect(el.autoRefresh).toBe(true);
       expect(hub.start).toHaveBeenCalled();
+    });
+
+    it('waits for an in-flight stop before resuming', async () => {
+      const hub = (el as any).hubConnection;
+      let finishStop: (() => void) | undefined;
+      hub.stop.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            hub.state = 'Disconnecting';
+            finishStop = () => {
+              hub.state = 'Disconnected';
+              resolve();
+            };
+          })
+      );
+      hub.start.mockClear();
+
+      await (el as any).toggleAutoRefresh();
+      const resume = (el as any).toggleAutoRefresh();
+
+      expect(el.autoRefresh).toBe(true);
+      expect(hub.start).not.toHaveBeenCalled();
+
+      finishStop?.();
+      await resume;
+
+      expect(hub.start).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reconnect when paused again during an in-flight stop', async () => {
+      const hub = (el as any).hubConnection;
+      let finishStop: (() => void) | undefined;
+      hub.stop.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            hub.state = 'Disconnecting';
+            finishStop = () => {
+              hub.state = 'Disconnected';
+              resolve();
+            };
+          })
+      );
+      hub.start.mockClear();
+
+      await (el as any).toggleAutoRefresh();
+      const staleResume = (el as any).toggleAutoRefresh();
+      await (el as any).toggleAutoRefresh();
+
+      finishStop?.();
+      await staleResume;
+
+      expect(el.autoRefresh).toBe(false);
+      expect(hub.start).not.toHaveBeenCalled();
     });
   });
 
@@ -398,6 +457,40 @@ describe('PageMonitorRequests', () => {
     });
   });
 
+  describe('dataProvider errors', () => {
+    function callDataProviderWithError(error: unknown) {
+      mockSubscribe.mockImplementationOnce((handlers: any) => {
+        handlers.error?.(error);
+      });
+
+      const grid = el.shadowRoot?.querySelector('#grid') as any;
+      const callback = vi.fn();
+      grid.dataProvider(
+        {
+          page: 0,
+          pageSize: 50,
+          filters: [],
+          sortOrders: []
+        },
+        callback
+      );
+      return callback;
+    }
+
+    it.each([0, 401, 400])(
+      'keeps automatic refresh enabled after request status %s',
+      status => {
+        const hub = (el as any).hubConnection;
+        hub.stop.mockClear();
+
+        callDataProviderWithError({ status, message: `ajax error ${status}` });
+
+        expect(el.autoRefresh).toBe(true);
+        expect(hub.stop).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   // -------------------------------------------------------
   // Details header renderer
   // -------------------------------------------------------
@@ -475,6 +568,294 @@ describe('PageMonitorRequests', () => {
       expect(text).toContain('TestProject');
       expect(text).toContain('production');
       expect(text).toContain('3.1.4');
+    });
+  });
+
+  // -------------------------------------------------------
+  // Id, Status column layout and monitor toolbar
+  // -------------------------------------------------------
+  describe('Id, Status column layout and monitor toolbar', () => {
+    it('renders compact Id header without connection status indicator', () => {
+      const root = document.createElement('div');
+      render(el.idHeaderRenderer(), root);
+
+      expect(root.querySelector('connection-status-indicator')).toBeNull();
+      const sorter = root.querySelector('vaadin-grid-sorter');
+      expect(sorter?.getAttribute('path')).toBe('Id');
+      const input = root.querySelector('vaadin-text-field') as HTMLElement;
+      expect(input?.getAttribute('placeholder')).toBe('Id');
+      expect(input?.style.width).toBe('75px');
+    });
+
+    it('renders Status filter in statusHeaderRenderer without connection status indicator', () => {
+      const root = document.createElement('div');
+      render(el.statusHeaderRenderer(), root);
+
+      expect(root.querySelector('connection-status-indicator')).toBeNull();
+      const input = root.querySelector('vaadin-text-field');
+      expect(input?.getAttribute('placeholder')).toBe('Status');
+    });
+
+    it('renders connection-status-indicator strip above the grid', async () => {
+      el.autoRefresh = true;
+      await el.updateComplete;
+
+      const indicator = el.shadowRoot?.querySelector(
+        'connection-status-indicator'
+      ) as any;
+      expect(indicator).not.toBeNull();
+      expect(indicator?.autoRefresh).toBe(true);
+
+      el.autoRefresh = false;
+      await el.updateComplete;
+
+      expect(indicator?.autoRefresh).toBe(false);
+    });
+
+    it('pairs status text and request-controls inside statusRenderer and removes separate controls column', () => {
+      const root = document.createElement('div');
+      const item = {
+        Id: 2085274,
+        Status: 'Completed',
+        UserEditable: true
+      };
+
+      render((el as any).statusRenderer(item), root);
+
+      const statusCell = root.querySelector('.status-cell');
+      expect(statusCell).not.toBeNull();
+      expect(statusCell?.querySelector('.status-text')?.textContent).toBe(
+        'Completed'
+      );
+      const controls = statusCell?.querySelector('request-controls') as any;
+      expect(controls).not.toBeNull();
+      expect(controls.requestId).toBe(2085274);
+      expect(controls.canRestart).toBe(true);
+
+      const columns = el.shadowRoot?.querySelectorAll(
+        '#grid > vaadin-grid-column'
+      );
+      expect(columns?.length).toBe(6);
+    });
+
+    it('enforces a minimum width on .status-cell and recalculates column widths after loading so all 4 control buttons fit', async () => {
+      const cssText = PageMonitorRequests.styles
+        .map((s: any) => s.cssText ?? '')
+        .join('');
+      expect(cssText).toContain('min-width: 245px');
+
+      const grid = el.shadowRoot?.querySelector('#grid') as any;
+      grid.recalculateColumnWidths = vi.fn();
+
+      (el as any).monitorRequestsLoaded();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+
+      expect(grid.recalculateColumnWidths).toHaveBeenCalled();
+    });
+  });
+
+  describe('started time filter and searching state', () => {
+    let el: PageMonitorRequests;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-08T14:30:00.000Z'));
+
+      el = document.createElement(
+        'page-monitor-requests'
+      ) as PageMonitorRequests;
+      document.body.appendChild(el);
+      await el.updateComplete;
+      const grid = el.shadowRoot?.querySelector('#grid') as any;
+      if (grid) {
+        grid.recalculateColumnWidths = vi.fn();
+      }
+      mockRequestStatusesPut.mockClear();
+      mockSubscribe.mockClear();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      if (el && el.parentNode) {
+        el.parentNode.removeChild(el);
+      }
+    });
+
+    it('renders timingsHeaderRenderer with all six started-time presets', () => {
+      const root = document.createElement('div');
+      render(el.timingsHeaderRenderer(), root);
+
+      const combo = root.querySelector('vaadin-combo-box') as any;
+      expect(combo).not.toBeNull();
+      expect(combo.getAttribute('placeholder')).toBe('Timings');
+      expect(combo.items.map((item: { value: string }) => item.value)).toEqual([
+        'last15Minutes',
+        'last30Minutes',
+        'lastHour',
+        'last2Hours',
+        'today',
+        'yesterday'
+      ]);
+    });
+
+    it.each([
+      {
+        preset: 'last15Minutes',
+        expectedFrom: new Date('2026-12-08T14:15:00.000Z').toISOString(),
+        expectedBefore: undefined
+      },
+      {
+        preset: 'last30Minutes',
+        expectedFrom: new Date('2026-12-08T14:00:00.000Z').toISOString(),
+        expectedBefore: undefined
+      },
+      {
+        preset: 'lastHour',
+        expectedFrom: new Date('2026-12-08T13:30:00.000Z').toISOString(),
+        expectedBefore: undefined
+      },
+      {
+        preset: 'last2Hours',
+        expectedFrom: new Date('2026-12-08T12:30:00.000Z').toISOString(),
+        expectedBefore: undefined
+      },
+      {
+        preset: 'today',
+        expectedFrom: new Date(2026, 11, 8).toISOString(),
+        expectedBefore: undefined
+      },
+      {
+        preset: 'yesterday',
+        expectedFrom: new Date(2026, 11, 7).toISOString(),
+        expectedBefore: new Date(2026, 11, 8).toISOString()
+      }
+    ])(
+      'computes and sends StartedTime filters for preset "$preset"',
+      ({ preset, expectedFrom, expectedBefore }) => {
+        const grid = el.shadowRoot?.querySelector('#grid') as any;
+        grid.clearCache = vi.fn();
+
+        (el as any).startedTimeFilterChanged(
+          new CustomEvent('value-changed', { detail: { value: preset } })
+        );
+        expect(grid.clearCache).toHaveBeenCalledTimes(1);
+
+        const params = {
+          page: 0,
+          pageSize: 50,
+          filters: [] as Array<{ path: string; value: string }>,
+          sortOrders: []
+        };
+        (el as any).monitorDataProvider(params, vi.fn());
+
+        const sentFilters =
+          mockRequestStatusesPut.mock.calls[0][0].pagedDataOperators.Filters;
+        expect(sentFilters).toContainEqual({
+          Path: 'StartedTimeFrom',
+          FilterValue: expectedFrom
+        });
+        if (expectedBefore) {
+          expect(sentFilters).toContainEqual({
+            Path: 'StartedTimeBefore',
+            FilterValue: expectedBefore
+          });
+        } else {
+          expect(
+            sentFilters.find((f: { Path: string }) => f.Path === 'StartedTimeBefore')
+          ).toBeUndefined();
+        }
+      }
+    );
+
+    it('clears started time filters when preset is cleared and preserves range across pages', () => {
+      const grid = el.shadowRoot?.querySelector('#grid') as any;
+      grid.clearCache = vi.fn();
+
+      // Set preset and fetch page 0, then advance clock and fetch page 1 — range should stay frozen
+      (el as any).startedTimeFilterChanged(
+        new CustomEvent('value-changed', { detail: { value: 'last15Minutes' } })
+      );
+      const page0Params = {
+        page: 0,
+        pageSize: 50,
+        filters: [] as Array<{ path: string; value: string }>,
+        sortOrders: []
+      };
+      (el as any).monitorDataProvider(page0Params, vi.fn());
+      const firstFrom = mockRequestStatusesPut.mock.calls[0][0].pagedDataOperators.Filters.find(
+        (f: { Path: string }) => f.Path === 'StartedTimeFrom'
+      ).FilterValue;
+
+      vi.advanceTimersByTime(5 * 60 * 1000);
+      const page1Params = {
+        page: 1,
+        pageSize: 50,
+        filters: [] as Array<{ path: string; value: string }>,
+        sortOrders: []
+      };
+      (el as any).monitorDataProvider(page1Params, vi.fn());
+      const secondFrom = mockRequestStatusesPut.mock.calls[1][0].pagedDataOperators.Filters.find(
+        (f: { Path: string }) => f.Path === 'StartedTimeFrom'
+      ).FilterValue;
+      expect(secondFrom).toBe(firstFrom);
+
+      // Clearing the combo-box removes StartedTime filters
+      (el as any).startedTimeFilterChanged(
+        new CustomEvent('value-changed', { detail: { value: '' } })
+      );
+      const clearedParams = {
+        page: 0,
+        pageSize: 50,
+        filters: [] as Array<{ path: string; value: string }>,
+        sortOrders: []
+      };
+      (el as any).monitorDataProvider(clearedParams, vi.fn());
+      const clearedFilters =
+        mockRequestStatusesPut.mock.calls[2][0].pagedDataOperators.Filters;
+      expect(clearedFilters).toEqual([]);
+    });
+
+    it('tracks isSearching across concurrent foreground searches and resets on complete or error', () => {
+      const grid = el.shadowRoot?.querySelector('#grid') as any;
+      grid.clearCache = vi.fn();
+
+      const observers: Array<{
+        next?: (v: any) => void;
+        error?: (e: any) => void;
+        complete?: () => void;
+      }> = [];
+      mockSubscribe.mockImplementation((observer: any) => {
+        observers.push(observer);
+        return { unsubscribe: vi.fn() };
+      });
+
+      // Trigger first foreground search
+      (el as any).startedTimeFilterChanged(
+        new CustomEvent('value-changed', { detail: { value: 'lastHour' } })
+      );
+      (el as any).monitorDataProvider(
+        { page: 0, pageSize: 50, filters: [], sortOrders: [] },
+        vi.fn()
+      );
+      expect(el.isSearching).toBe(true);
+
+      // Trigger a second concurrent foreground search before first finishes
+      (el as any).startedTimeFilterChanged(
+        new CustomEvent('value-changed', { detail: { value: 'last2Hours' } })
+      );
+      (el as any).monitorDataProvider(
+        { page: 0, pageSize: 50, filters: [], sortOrders: [] },
+        vi.fn()
+      );
+      expect(el.isSearching).toBe(true);
+
+      // First request errors — isSearching must remain true while second is still in-flight
+      observers[0].error?.({ response: 'boom' });
+      expect(el.isSearching).toBe(true);
+
+      // Second request completes — isSearching must reset to false
+      observers[1].complete?.();
+      expect(el.isSearching).toBe(false);
     });
   });
 });

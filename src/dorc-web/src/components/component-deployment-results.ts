@@ -13,9 +13,11 @@ import './grid-button-groups/database-env-controls.ts';
 import '../components/server-tags';
 import './terraform-plan-dialog';
 import { DeploymentResultApiModel, ResultStatusesApi } from '../apis/dorc-api';
-import '@vaadin/icons/vaadin-icons';
+import '../icons/dorc-icons.js';
 import '@vaadin/icon';
+import { Notification } from '@vaadin/notification';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { renderCompactSourceEvidence, shaBadgeStyles } from './dorc-sha-badge';
 
 @customElement('component-deployment-results')
 export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
@@ -32,6 +34,9 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
   isLoadingLog = false;
 
   @state()
+  selectedResult: DeploymentResultApiModel | undefined;
+
+  @state()
   terraformDialogOpened = false;
 
   @state()
@@ -45,6 +50,11 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
     this.addEventListener(
       'log-dialog-closed',
       this.logDialogClosed as EventListener
+    );
+
+    this.addEventListener(
+      'refresh-log-dialog',
+      this.refreshLogDialog as EventListener
     );
 
     this.addEventListener(
@@ -70,6 +80,7 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
 
   static get styles() {
     return css`
+      ${shaBadgeStyles}
       :host {
         display: block;
         min-width: 0;
@@ -80,12 +91,14 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
         overflow: auto;
         width: calc(100% - 4px);
         flex: 1;
-        min-height: 150px;
         --divider-color: var(--dorc-border-color);
       }
+      vaadin-grid#grid::part(last-row) {
+        padding-bottom: 18px;
+      }
       vaadin-grid-cell-content {
-        padding-top: 0px;
-        padding-bottom: 0px;
+        padding-top: 4px;
+        padding-bottom: 4px;
         margin: 0px;
       }
 
@@ -149,6 +162,7 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
         .isOpened="${this.dialogOpened}"
         .selectedLog="${this.selectedLog}"
         .isLoading="${this.isLoadingLog}"
+        .refreshEnabled="${!!this.selectedResult?.RequestId}"
       >
       </log-dialog>
 
@@ -205,6 +219,22 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
 
   componentNameRenderer(item: DeploymentResultApiModel) {
     const result = item as DeploymentResultApiModel;
+    if (result.ProjectId && result.ComponentId)
+      return html`
+        <div>
+          <a
+            href="/project-ref-data/${result.ProjectId}?componentId=${result.ComponentId}&amp;tab=history"
+            >${result.ComponentName}</a
+          >
+        </div>
+        <div>
+          ${renderCompactSourceEvidence(
+            result.SourceRevisionLabel,
+            result.DefinitionRevision
+          )}
+        </div>
+      `;
+    if (result.IsTerraform) return html`${result.ComponentName}`;
     return html`
       <a href="scripts?search-name=${result.ComponentName}" target="_blank"
         >${result.ComponentName}</a
@@ -235,7 +265,7 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
               )}"
           >
             <vaadin-icon
-              icon="vaadin:file-text-o"
+              icon="dorc:file-log"
               style="color: var(--dorc-link-color)"
             ></vaadin-icon>
           </vaadin-button>
@@ -259,6 +289,7 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
   private async viewLog(e: Event) {
     const customEvent = e as CustomEvent;
     const result = customEvent.detail.result as DeploymentResultApiModel;
+    this.selectedResult = result;
 
     // Show dialog immediately with loading state
     this.isLoadingLog = true;
@@ -301,6 +332,38 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
   private logDialogClosed() {
     this.dialogOpened = false;
     this.isLoadingLog = false;
+    this.selectedResult = undefined;
+  }
+
+  private refreshLogDialog() {
+    if (!this.selectedResult?.RequestId) {
+      return;
+    }
+
+    this.isLoadingLog = true;
+
+    const api = new ResultStatusesApi(dorcApiConfiguration);
+    api
+      .resultStatusesLogGet({
+        requestId: this.selectedResult.RequestId,
+        resultId: this.selectedResult.Id
+      })
+      .subscribe({
+        next: (fullLog: string) => {
+          this.selectedLog = fullLog;
+          this.selectedResult!.Log = fullLog;
+          this.isLoadingLog = false;
+        },
+        error: error => {
+          console.error('Failed to refresh log:', error);
+          Notification.show('Failed to refresh deployment log', {
+            theme: 'error',
+            position: 'bottom-start',
+            duration: 5000
+          });
+          this.isLoadingLog = false;
+        }
+      });
   }
 
   private timingsRenderer = (item: DeploymentResultApiModel) => {
@@ -372,7 +435,9 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
     const result = item as DeploymentResultApiModel;
     const status = result.Status || '';
     const isTerraformStatus =
-      status === 'WaitingConfirmation' || status === 'Confirmed';
+      result.IsTerraform ||
+      status === 'WaitingConfirmation' ||
+      status === 'Confirmed';
 
     if (!isTerraformStatus) {
       return html`<span>-</span>`;
@@ -383,9 +448,10 @@ export class ComponentDeploymentResults extends ResponsiveMixin(LitElement) {
         <vaadin-button
           class="terraform-button"
           @click="${() => this.openTerraformPlan(result.Id!)}"
-          title="View Terraform Plan"
+          title="View retained Terraform plan and receipt"
+          aria-label="View retained Terraform plan and receipt"
         >
-          <vaadin-icon icon="vaadin:file-text"></vaadin-icon>
+          <vaadin-icon icon="dorc:terraform-plan"></vaadin-icon>
         </vaadin-button>
       </div>
     `;

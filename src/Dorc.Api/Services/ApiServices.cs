@@ -102,7 +102,8 @@ namespace Dorc.Api.Services
                             Id = db.Id,
                             Name = db.Name,
                             ServerName = db.ServerName,
-                            Type = db.Type,
+                            DatabaseType = db.DatabaseType,
+                            Tags = db.Tags,
                             AdGroup = db.AdGroup,
                             ArrayName = db.ArrayName
                         }
