@@ -231,9 +231,10 @@ To update the workflow:
 
 ## Auto-merge Maintenance PRs (`auto-merge-maintenance-prs.yml`)
 
-Enables GitHub native auto-merge (`--auto --squash --delete-branch`) for
-low-risk maintenance PRs targeting `main` so they merge automatically once all
-required checks pass, required approvals are met, and the merge is clean:
+Automatically approves eligible Dependabot minor/patch PRs and enables GitHub
+native auto-merge (`--auto --squash --delete-branch`) for low-risk maintenance
+PRs targeting `main` so they merge automatically once all required checks pass,
+required approvals are met, and the merge is clean:
 
 - **Dependabot minor and patch updates** (`version-update:semver-patch`,
   `version-update:semver-minor`, plus same-major fallback for grouped security
@@ -253,10 +254,9 @@ and leaves them open for manual conflict resolution.
 
 1. **Settings → General → Pull Requests → Allow auto-merge** — required so
    `gh pr merge --auto` can arm native auto-merge.
-
-Note: organization policy prevents `GITHUB_TOKEN` from approving pull requests,
-so the workflow arms auto-merge without attempting bot approval; once a
-reviewer approves and checks pass, GitHub merges the PR automatically.
+2. **Settings → Actions → General → Workflow permissions → Allow GitHub Actions
+   to create and approve pull requests** — required so the workflow can
+   auto-approve Dependabot minor/patch PRs.
 
 A manual **Actions → Auto-merge maintenance PRs → Run workflow** dispatch is
 also available to sweep already-open eligible PRs targeting `main` immediately

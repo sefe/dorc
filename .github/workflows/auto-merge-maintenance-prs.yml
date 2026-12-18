@@ -1,7 +1,7 @@
 name: Auto-merge maintenance PRs
 
-# Enables GitHub native auto-merge for low-risk maintenance pull requests
-# targeting main:
+# Automatically approves (Dependabot minor/patch) and enables GitHub native
+# auto-merge for low-risk maintenance pull requests targeting main:
 #   1. Dependabot minor/patch dependency bumps (major bumps stay manual)
 #   2. Automated Azure DevOps Build spec refresh PRs (chore/ado-build-spec-refresh)
 #
@@ -16,6 +16,8 @@ name: Auto-merge maintenance PRs
 #
 # Repository prerequisites:
 #   - Settings -> General -> Pull Requests -> Allow auto-merge
+#   - Settings -> Actions -> General -> Workflow permissions ->
+#     Allow GitHub Actions to create and approve pull requests
 
 on:
   schedule:
@@ -122,7 +124,7 @@ jobs:
 
           process_pr() {
             local pr="$1"
-            local num is_draft is_cross_repo author head_ref mergeable merge_state auto_merge
+            local num is_draft is_cross_repo author head_ref mergeable merge_state review_decision auto_merge
             num=$(printf '%s' "$pr" | jq -r '.number')
             is_draft=$(printf '%s' "$pr" | jq -r '.isDraft')
             is_cross_repo=$(printf '%s' "$pr" | jq -r '.isCrossRepository')
@@ -130,6 +132,7 @@ jobs:
             head_ref=$(printf '%s' "$pr" | jq -r '.headRefName')
             mergeable=$(printf '%s' "$pr" | jq -r '.mergeable // "UNKNOWN"')
             merge_state=$(printf '%s' "$pr" | jq -r '.mergeStateStatus // "UNKNOWN"')
+            review_decision=$(printf '%s' "$pr" | jq -r '.reviewDecision // ""')
             auto_merge=$(printf '%s' "$pr" | jq -r 'if .autoMergeRequest != null then "true" else "false" end')
 
             if [ "$is_draft" = "true" ] || [ "$is_cross_repo" = "true" ]; then
@@ -137,8 +140,10 @@ jobs:
             fi
 
             local eligible="false"
+            local is_dependabot="false"
 
             if [ "$author" = "app/dependabot" ] || [ "$author" = "dependabot[bot]" ]; then
+              is_dependabot="true"
               if is_minor_or_patch_dependabot_pr "$num"; then
                 eligible="true"
               fi
@@ -159,15 +164,28 @@ jobs:
                 break
               fi
               sleep 5
-              pr_json=$(gh pr view "$num" --json mergeable,mergeStateStatus,autoMergeRequest)
+              pr_json=$(gh pr view "$num" --json mergeable,mergeStateStatus,reviewDecision,autoMergeRequest)
               mergeable=$(printf '%s' "$pr_json" | jq -r '.mergeable // "UNKNOWN"')
               merge_state=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // "UNKNOWN"')
+              review_decision=$(printf '%s' "$pr_json" | jq -r '.reviewDecision // ""')
               auto_merge=$(printf '%s' "$pr_json" | jq -r 'if .autoMergeRequest != null then "true" else "false" end')
             done
 
             if [ "$mergeable" = "CONFLICTING" ] || [ "$merge_state" = "DIRTY" ]; then
               echo "::warning::PR #$num has merge conflicts (mergeable=$mergeable, mergeStateStatus=$merge_state). Skipping auto-merge; handle manually."
               return 0
+            fi
+
+            if [ "$is_dependabot" = "true" ] && [ "$review_decision" != "APPROVED" ]; then
+              local approve_out
+              if approve_out=$(gh pr review "$num" --approve --body "Automatically approved: Dependabot minor/patch update." 2>&1); then
+                echo "Approved PR #$num."
+                pr_json=$(gh pr view "$num" --json mergeStateStatus,autoMergeRequest)
+                merge_state=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // "UNKNOWN"')
+                auto_merge=$(printf '%s' "$pr_json" | jq -r 'if .autoMergeRequest != null then "true" else "false" end')
+              else
+                echo "::warning::Could not auto-approve PR #$num: $approve_out"
+              fi
             fi
 
             if [ "$merge_state" = "CLEAN" ]; then
