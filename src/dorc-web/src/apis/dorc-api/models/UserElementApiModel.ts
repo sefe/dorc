@@ -47,4 +47,9 @@ export interface UserElementApiModel {
      * @memberof UserElementApiModel
      */
     Email?: string | null;
+    /**
+     * @type {string}
+     * @memberof UserElementApiModel
+     */
+    SamAccountName?: string | null;
 }
