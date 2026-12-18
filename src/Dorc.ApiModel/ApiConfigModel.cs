@@ -8,5 +8,7 @@
         public string OAuthUiRequestedScopes { get; set; }
         public bool PauseDeploymentEnabled { get; set; }
         public bool IsProduction { get; set; }
+        public bool VariablePreviewEnabled { get; set; } = true;
+        public bool WhereUsedEnabled { get; set; } = true;
     }
 }

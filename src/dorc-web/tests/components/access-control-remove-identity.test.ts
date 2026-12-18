@@ -30,7 +30,7 @@ const { AddEditAccessControl } = await import(
   '../../src/components/add-edit-access-control'
 );
 await import('../../src/components/grid-button-groups/access-control-controls');
-await import('../../src/components/deploy/property-override-controls');
+await import('../../src/components/deploy/variable-override-controls');
 
 type Privilege = { Id?: number; Sid?: string; Pid?: string; Name?: string };
 
@@ -130,30 +130,30 @@ describe('access control removal identity', () => {
     );
   });
 
-  it('property-override removal reports its row too', async () => {
+  it('variable-override removal reports its row too', async () => {
     // Same shape, same two consumers (deploy-env and make-like-production),
     // whose renderers also identified the row from a rebindable closure.
     const control = document.createElement(
-      'property-override-controls'
+      'variable-override-controls'
     ) as HTMLElement & {
-      propertyOverride?: { PropertyName?: string };
+      variableOverride?: { PropertyName?: string };
       detailedResults(): Promise<void>;
     };
-    control.propertyOverride = { PropertyName: 'First' };
+    control.variableOverride = { PropertyName: 'First' };
     document.body.appendChild(control);
 
-    let detail: { propertyOverride?: { PropertyName?: string } } | undefined;
-    control.addEventListener('property-override-removed', (e: Event) => {
+    let detail: { variableOverride?: { PropertyName?: string } } | undefined;
+    control.addEventListener('variable-override-removed', (e: Event) => {
       detail = (e as CustomEvent).detail;
     });
 
     const pending = control.detailedResults();
     await settle();
-    control.propertyOverride = { PropertyName: 'Second' };
+    control.variableOverride = { PropertyName: 'Second' };
     resolveConfirm(true);
     await pending;
 
     control.remove();
-    expect(detail?.propertyOverride?.PropertyName).toBe('First');
+    expect(detail?.variableOverride?.PropertyName).toBe('First');
   });
 });

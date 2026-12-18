@@ -613,11 +613,11 @@ namespace Dorc.Monitor.RequestProcessors
         {
             var commonProperties = _variableResolver.LoadProperties();
 
-            commonProperties.Add("IsProd", new VariableValue
+            commonProperties["IsProd"] = new VariableValue
             {
                 Value = environmentIsProd.ToString(),
                 Type = environmentIsProd.ToString().GetType()
-            });
+            };
 
             return commonProperties;
         }

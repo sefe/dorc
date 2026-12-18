@@ -53,5 +53,7 @@ namespace Dorc.Core.Configuration
         string? GetDotNetFrameworkDeploymentRunnerPath();
         string? GetDotNetCoreDeploymentRunnerPath();
         string? GetTerraformDeploymentRunnerPath();
+        bool GetVariablePreviewEnabled();
+        bool GetWhereUsedEnabled();
     }
 }

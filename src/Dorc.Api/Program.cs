@@ -385,6 +385,7 @@ builder.Services
     .AddControllers(opts =>
     {
         opts.OutputFormatters.RemoveType<StringOutputFormatter>(); // never return plain text
+        opts.Filters.Add<Dorc.Api.Properties.PreviewSnapshotInvalidationFilter>();
         //opts.Filters.Add(new RequireHttpsAttribute());
     })
     .AddJsonOptions(opts =>

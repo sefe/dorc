@@ -1,5 +1,8 @@
 import { expect, settle } from '../_helpers';
+import { of, throwError } from 'rxjs';
+import { vi } from 'vitest';
 import '../../src/components/grid-button-groups/variable-value-controls';
+import { PropertyValuesApi } from '../../src/apis/dorc-api';
 
 // `variable-value-controls` is the editable Value cell of three grids (the
 // Variables page, the environment Variables tab, and the value lookup). Its
@@ -64,5 +67,123 @@ describe('variable value cell', () => {
     await settle();
 
     expect(fieldIn(el).value).to.equal('orig');
+  });
+
+  it('inspects Where Used references, surfaces IsIncomplete decryption warnings, and converts/escapes inline dollar syntax', async () => {
+    const whereUsedSpy = vi.spyOn(
+      PropertyValuesApi.prototype,
+      'propertyValuesWhereUsedGet'
+    );
+
+    const ctrl = document.createElement('variable-value-controls') as any;
+    ctrl.value = {
+      Id: 101,
+      Value: '${My_Token}',
+      UserEditable: true,
+      Property: { Name: 'BaseHost', Secure: false, IsArray: false }
+    };
+    ctrl.editing = true;
+    document.body.appendChild(ctrl);
+    await settle();
+
+    // 1. Brace syntax conversion button ("Use $Variable$")
+    const convertBtn = ctrl.shadowRoot?.querySelector(
+      'vaadin-button[aria-label="Convert to $Variable$"]'
+    ) as HTMLElement | null;
+    expect(convertBtn).not.to.equal(null);
+    convertBtn!.click();
+    await settle();
+    expect(ctrl.value.Value).to.equal('$My_Token$');
+
+    // 2. Unclosed dollar escape button ("Escape $ → $$")
+    ctrl.value = {
+      ...ctrl.value,
+      Value: '\\\\$BaseHost$\\E$\\Apps'
+    };
+    await settle();
+    const escapeBtn = ctrl.shadowRoot?.querySelector(
+      'vaadin-button[aria-label="Escape literal $ as $$"]'
+    ) as HTMLElement | null;
+    expect(escapeBtn).not.to.equal(null);
+    escapeBtn!.click();
+    await settle();
+    expect(ctrl.value.Value).to.equal('\\\\$BaseHost$\\E$$\\Apps');
+
+    // 3. Where Used with dependents + IsComplete = false
+    whereUsedSpy.mockReturnValueOnce(
+      of({
+        Items: [
+          {
+            PropertyName: 'ConsumerUrl',
+            Scope: 'Endur-UT1',
+            PropertyValueFilter: 'Endur-UT1',
+            RawValueSnippet: 'https://$BaseHost$/api'
+          }
+        ],
+        IsComplete: false
+      }) as any
+    );
+
+    const whereUsedBtn = ctrl.shadowRoot?.querySelector(
+      '#where-used'
+    ) as HTMLElement;
+    expect(whereUsedBtn).not.to.equal(null);
+    whereUsedBtn.click();
+    await settle();
+
+    let badge = ctrl.shadowRoot?.querySelector(
+      '.where-used-badge'
+    ) as HTMLElement | null;
+    expect(badge).not.to.equal(null);
+    expect(badge!.classList.contains('has-dependents')).to.equal(true);
+    expect(badge!.textContent).to.contain(
+      'Referenced by 1 variable(s) (deployment definitions not scanned): $ConsumerUrl$ (Endur-UT1) (partial: scan limit or unreadable rows)'
+    );
+
+    // Clicking Where Used again toggles the badge closed
+    whereUsedBtn.click();
+    await settle();
+    expect(ctrl.shadowRoot?.querySelector('.where-used-badge')).to.equal(null);
+
+    // 4. Where Used with zero valid dependents + IsComplete = false
+    whereUsedSpy.mockReturnValueOnce(
+      of({
+        Items: [],
+        IsComplete: false
+      }) as any
+    );
+    whereUsedBtn.click();
+    await settle();
+    badge = ctrl.shadowRoot?.querySelector(
+      '.where-used-badge'
+    ) as HTMLElement | null;
+    expect(badge).not.to.equal(null);
+    expect(badge!.classList.contains('has-dependents')).to.equal(false);
+    expect(badge!.textContent).to.equal(
+      'No other variables reference $BaseHost$ (deployment definitions not scanned) (partial: scan limit or unreadable rows)'
+    );
+
+    // 5. Changing row resets Where Used state; error path clears loading cleanly
+    ctrl.value = {
+      Id: 102,
+      Value: 'plain',
+      UserEditable: true,
+      Property: { Name: 'OtherVar', Secure: false, IsArray: false }
+    };
+    await settle();
+    expect(ctrl.shadowRoot?.querySelector('.where-used-badge')).to.equal(null);
+
+    whereUsedSpy.mockReturnValueOnce(
+      throwError(() => new Error('WhereUsed endpoint unavailable'))
+    );
+    const otherWhereUsedBtn = ctrl.shadowRoot?.querySelector(
+      '#where-used'
+    ) as HTMLElement;
+    otherWhereUsedBtn.click();
+    await settle();
+    expect(ctrl.shadowRoot?.querySelector('.where-used-badge')).to.equal(null);
+
+    whereUsedSpy.mockRestore();
+    ctrl.remove();
   });
 });

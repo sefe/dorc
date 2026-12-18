@@ -116,14 +116,14 @@ export class PageVariablesAudit extends ResponsiveMixin(PageElement) {
         column-reordering-allowed
         multi-sort
         theme="compact row-stripes no-row-borders no-border"
-        .dataProvider="${this.getPropertyValuesAudit}"
+        .dataProvider="${this.getVariableValuesAudit}"
         .cellPartNameGenerator="${this.cellPartNameGenerator}"
         style="width: 100%; z-index: 1"
         ?hidden="${this.loading}"
       >
         <vaadin-grid-column
           path="PropertyName"
-          header="Property Name"
+          header="Variable Name"
           resizable
           ${columnHeaderRenderer(this.nameHeaderRenderer, [])}
           auto-width
@@ -379,7 +379,7 @@ export class PageVariablesAudit extends ResponsiveMixin(PageElement) {
     this.shadowRoot?.querySelector('vaadin-grid')?.clearCache();
   }
 
-  getPropertyValuesAudit = (
+  getVariableValuesAudit = (
     params: GridDataProviderParams<PropertyValueAuditApiModel>,
     callback: GridDataProviderCallback<PropertyValueAuditApiModel>
   ) => {

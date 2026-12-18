@@ -1,6 +1,8 @@
 using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
+using Dorc.Core.Interfaces;
 using Dorc.Core.VariableResolution;
+using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 
 namespace Dorc.Core
@@ -15,6 +17,9 @@ namespace Dorc.Core
         private readonly IContainersPersistentSource _containersPersistentSource;
         private readonly ICloudResourcesPersistentSource _cloudResourcesPersistentSource;
         private readonly IApiRegistrationsPersistentSource _apiRegistrationsPersistentSource;
+        private readonly IEnvironmentsPersistentSource? _environmentsPersistentSource;
+        private readonly ISecurityPrivilegesChecker? _securityPrivilegesChecker;
+        private readonly IRolePrivilegesChecker? _rolePrivilegesChecker;
 
         public VariableScopeOptionsResolver(IPropertiesPersistentSource propertiesPersistentSource,
             IServersPersistentSource serversPersistentSource,
@@ -23,7 +28,10 @@ namespace Dorc.Core
             IUserPermsPersistentSource userPermsPersistentSource,
             IContainersPersistentSource containersPersistentSource,
             ICloudResourcesPersistentSource cloudResourcesPersistentSource,
-            IApiRegistrationsPersistentSource apiRegistrationsPersistentSource)
+            IApiRegistrationsPersistentSource apiRegistrationsPersistentSource,
+            IEnvironmentsPersistentSource? environmentsPersistentSource = null,
+            ISecurityPrivilegesChecker? securityPrivilegesChecker = null,
+            IRolePrivilegesChecker? rolePrivilegesChecker = null)
         {
             _userPermsPersistentSource = userPermsPersistentSource;
             _databasesPersistentSource = databasesPersistentSource;
@@ -33,6 +41,9 @@ namespace Dorc.Core
             _containersPersistentSource = containersPersistentSource;
             _cloudResourcesPersistentSource = cloudResourcesPersistentSource;
             _apiRegistrationsPersistentSource = apiRegistrationsPersistentSource;
+            _environmentsPersistentSource = environmentsPersistentSource;
+            _securityPrivilegesChecker = securityPrivilegesChecker;
+            _rolePrivilegesChecker = rolePrivilegesChecker;
         }
 
         public void SetPropertyValues(IVariableResolver variableResolver, EnvironmentApiModel environment)
@@ -135,46 +146,42 @@ namespace Dorc.Core
             var databasePermissions = databaseApiModels
                 .Select(GetDbPermission).ToArray();
 
-            // Per-tag grouping: a database carrying several tags contributes to each
-            // tag's variables; one carrying none contributes nothing (it used to throw
-            // here).
-            var dbTags = databaseApiModels
-                .SelectMany(d => d.Tags ?? System.Array.Empty<string>())
-                .Distinct(TagString.Comparer);
-
-            foreach (var dbTag in dbTags)
+            // Per-tag grouping with unified TagTokenNamer collision checking.
+            foreach (var group in TagTokenNamer.GroupByNormalizedTag(
+                         PropertyValueScopeOptionsFixed.DbServer,
+                         databaseApiModels.Select(d => ((string?)d.ServerName, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>()))),
+                         throwOnCollision: true))
             {
-                var dbs = databaseApiModels.Where(d => TagString.HasTag(d.Tags, dbTag)).ToList();
-                var propertyName = dbTag.Replace(" ", "_");
-
-                if (dbs.Count == 1)
+                if (group.Values.Count == 1)
                 {
-                    var dbServerName = dbs.First().ServerName;
-                    variableResolver.SetPropertyValue($"{PropertyValueScopeOptionsFixed.DbServer}{propertyName}",
-                        new VariableValue { Value = dbServerName, Type = dbServerName.GetType() }
-                    );
+                    var dbServerName = group.Values[0];
+                    variableResolver.SetPropertyValue(group.TokenName,
+                        new VariableValue { Value = dbServerName, Type = dbServerName.GetType() });
                 }
                 else
                 {
-                    var serverNames = dbs.Select(d => d.ServerName).ToArray();
-                    variableResolver.SetPropertyValue($"{PropertyValueScopeOptionsFixed.DbServer}{propertyName}",
-                        new VariableValue { Value = serverNames, Type = serverNames.GetType() }
-                    );
+                    var serverNames = group.Values.ToArray();
+                    variableResolver.SetPropertyValue(group.TokenName,
+                        new VariableValue { Value = serverNames, Type = serverNames.GetType() });
                 }
+            }
 
-                if (dbs.Count == 1)
+            foreach (var group in TagTokenNamer.GroupByNormalizedTag(
+                         PropertyValueScopeOptionsFixed.DbName,
+                         databaseApiModels.Select(d => ((string?)d.Name, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>()))),
+                         throwOnCollision: true))
+            {
+                if (group.Values.Count == 1)
                 {
-                    var dbName = dbs.First().Name;
-                    variableResolver.SetPropertyValue($"{PropertyValueScopeOptionsFixed.DbName}{propertyName}",
-                        new VariableValue { Value = dbName, Type = dbName.GetType() }
-                    );
+                    var dbName = group.Values[0];
+                    variableResolver.SetPropertyValue(group.TokenName,
+                        new VariableValue { Value = dbName, Type = dbName.GetType() });
                 }
                 else
                 {
-                    var dbNames = dbs.Select(d => d.Name).ToArray();
-                    variableResolver.SetPropertyValue($"{PropertyValueScopeOptionsFixed.DbName}{propertyName}",
-                        new VariableValue { Value = dbNames, Type = dbNames.GetType() }
-                    );
+                    var dbNames = group.Values.ToArray();
+                    variableResolver.SetPropertyValue(group.TokenName,
+                        new VariableValue { Value = dbNames, Type = dbNames.GetType() });
                 }
             }
 
@@ -314,32 +321,21 @@ namespace Dorc.Core
         private static void AddPropertiesForNamesByTag(IVariableResolver variableResolver, string prefix,
             IEnumerable<(string Name, IEnumerable<string> Tags)> taggedItems)
         {
-            var tagWithNames = new Dictionary<string, List<string>>(TagString.Comparer);
-            foreach (var item in taggedItems)
+            foreach (var group in TagTokenNamer.GroupByNormalizedTag(
+                         prefix,
+                         taggedItems.Select(i => ((string?)i.Name, i.Tags)),
+                         throwOnCollision: true))
             {
-                foreach (var tag in item.Tags)
-                    if (tagWithNames.TryGetValue(tag, out var names))
-                        names.Add(item.Name);
-                    else
-                        tagWithNames.Add(tag, new List<string> { item.Name });
-            }
-
-            var emittedKeys = new Dictionary<string, string>(TagString.Comparer);
-            foreach (var tag in tagWithNames)
-            {
-                var tagName = tag.Key.Replace(" ", "_");
-                if (emittedKeys.TryGetValue(tagName, out var conflictingTag))
-                    throw new InvalidOperationException(
-                        $"Tags '{conflictingTag}' and '{tag.Key}' both produce deployment variable '{prefix}{tagName}'. Rename one tag before deployment.");
-                emittedKeys.Add(tagName, tag.Key);
-                if (tag.Value.Count > 1)
+                if (group.Values.Count > 1)
                 {
-                    var names = tag.Value.ToArray();
-                    variableResolver.SetPropertyValue($"{prefix}{tagName}",
+                    var names = group.Values.ToArray();
+                    variableResolver.SetPropertyValue(group.TokenName,
                         new VariableValue { Value = names, Type = names.GetType() });
                 }
                 else
-                    variableResolver.SetPropertyValue($"{prefix}{tagName}", tag.Value.Single());
+                {
+                    variableResolver.SetPropertyValue(group.TokenName, group.Values[0]);
+                }
             }
         }
 
@@ -354,6 +350,229 @@ namespace Dorc.Core
                 return parts[^2] + parts[^1];
 
             return environmentName;
+        }
+
+        public IReadOnlyList<ScopeOptionDescriptorApiModel> GetGlobalScopeOptionDescriptors(System.Security.Principal.IPrincipal user)
+        {
+            return GetGlobalScopeOptionDescriptors(user, CancellationToken.None);
+        }
+
+        public IReadOnlyList<ScopeOptionDescriptorApiModel> GetGlobalScopeOptionDescriptors(
+            System.Security.Principal.IPrincipal user,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var descriptors = new List<ScopeOptionDescriptorApiModel>
+            {
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentName, "Environment", "Target environment name (select a Scope to preview)"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentShortName, "Environment", "Short environment code (e.g. DV01, QA02)"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.AllServers, "Servers", "Array of server names attached to the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentServers, "Servers", "Server details & Windows services attached to the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EndurFileShare, "Environment", "Environment file share path (from environment details)"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EndurConfigurationFile, "Environment", "Endur configuration file path for the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EndurDatabaseName, "Databases", "Database name tagged 'Endur' on the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EndurDatabaseServer, "Databases", "Database server tagged 'Endur' on the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.ReportingDatabaseName, "Databases", "Database name tagged 'Endur Reporting' on the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.ReportingDatabaseServer, "Databases", "Database server tagged 'Endur Reporting' on the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.SsisPackageServer, "Databases", "SSIS package server (database server tagged 'Endur Reporting')"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.ExternalDatabaseName, "Databases", "Database name tagged 'Endur External' on the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.ExternalDatabaseServer, "Databases", "Database server tagged 'Endur External' on the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.DatabasePermissions, "Databases", "Database user & role permissions for the target environment"),
+                BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvOwnerEmails, "Environment", "Environment owner email addresses (semicolon-delimited)")
+            };
+
+            var claimsPrincipal = user as System.Security.Claims.ClaimsPrincipal;
+            var isAdmin = claimsPrincipal != null && (_rolePrivilegesChecker?.IsAdmin(claimsPrincipal) ?? false);
+            var accessibleEnvironments = (_environmentsPersistentSource?.GetEnvironments(user) ?? Enumerable.Empty<EnvironmentApiModel>())
+                .Where(env =>
+                    isAdmin ||
+                    env.UserEditable ||
+                    env.IsOwner ||
+                    (_securityPrivilegesChecker != null &&
+                     claimsPrincipal != null &&
+                     !string.IsNullOrWhiteSpace(env.EnvironmentName) &&
+                     (_securityPrivilegesChecker.CanModifyEnvironment(claimsPrincipal, env.EnvironmentName) ||
+                      _securityPrivilegesChecker.CanReadSecrets(claimsPrincipal, env.EnvironmentName))))
+                .ToArray();
+
+            if (_environmentsPersistentSource != null)
+            {
+                var serversByEnv = new List<ServerApiModel[]>(accessibleEnvironments.Length);
+                foreach (var env in accessibleEnvironments)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    serversByEnv.Add((_serversPersistentSource.GetServersForEnvId(env.EnvironmentId) ?? Array.Empty<ServerApiModel>()).ToArray());
+                }
+
+                AddEnvScopedTagDescriptors(
+                    descriptors,
+                    PropertyValueScopeOptionsFixed.ServerNames,
+                    "Servers",
+                    serversByEnv.Select(srvs => srvs.Select(s => ((string?)s.Name, (IEnumerable<string>)(s.Tags ?? Array.Empty<string>())))));
+            }
+            else
+            {
+                var servers = (_serversPersistentSource.GetServers(user) ?? Array.Empty<ServerApiModel>()).ToArray();
+                AddTagDescriptors(
+                    descriptors,
+                    PropertyValueScopeOptionsFixed.ServerNames,
+                    "Servers",
+                    servers.Select(s => ((string?)s.Name, (IEnumerable<string>)(s.Tags ?? Array.Empty<string>()))));
+            }
+
+            var databasesByEnv = new List<DatabaseApiModel[]>(accessibleEnvironments.Length);
+            var containersByEnv = new List<ContainerApiModel[]>(accessibleEnvironments.Length);
+            var cloudResourcesByEnv = new List<CloudResourceApiModel[]>(accessibleEnvironments.Length);
+            var apiRegistrationsByEnv = new List<ApiRegistrationApiModel[]>(accessibleEnvironments.Length);
+
+            foreach (var env in accessibleEnvironments)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                databasesByEnv.Add((_databasesPersistentSource.GetDatabasesForEnvId(env.EnvironmentId) ?? Array.Empty<DatabaseApiModel>()).ToArray());
+                containersByEnv.Add((_containersPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ContainerApiModel>()).ToArray());
+                cloudResourcesByEnv.Add((_cloudResourcesPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<CloudResourceApiModel>()).ToArray());
+                apiRegistrationsByEnv.Add((_apiRegistrationsPersistentSource.GetForEnvironmentId(env.EnvironmentId) ?? Array.Empty<ApiRegistrationApiModel>()).ToArray());
+            }
+
+            AddEnvScopedTagDescriptors(
+                descriptors,
+                PropertyValueScopeOptionsFixed.DbServer,
+                "Databases",
+                databasesByEnv.Select(dbs => dbs.Select(d => ((string?)d.ServerName, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>())))));
+            AddEnvScopedTagDescriptors(
+                descriptors,
+                PropertyValueScopeOptionsFixed.DbName,
+                "Databases",
+                databasesByEnv.Select(dbs => dbs.Select(d => ((string?)d.Name, (IEnumerable<string>)(d.Tags ?? Array.Empty<string>())))));
+
+            if (containersByEnv.Any(c => c.Length > 0))
+            {
+                descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentContainers, "Containers", "Container details attached to the target environment"));
+                AddEnvScopedTagDescriptors(
+                    descriptors,
+                    PropertyValueScopeOptionsFixed.ContainerNames,
+                    "Containers",
+                    containersByEnv.Select(cs => cs.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags)))));
+            }
+
+            if (cloudResourcesByEnv.Any(c => c.Length > 0))
+            {
+                descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentCloudResources, "CloudResources", "Cloud resource details attached to the target environment"));
+                AddEnvScopedTagDescriptors(
+                    descriptors,
+                    PropertyValueScopeOptionsFixed.CloudResourceNames,
+                    "CloudResources",
+                    cloudResourcesByEnv.Select(cs => cs.Select(c => ((string?)c.Name, (IEnumerable<string>)TagString.Split(c.Tags)))));
+            }
+
+            if (apiRegistrationsByEnv.Any(a => a.Length > 0))
+            {
+                descriptors.Add(BuiltInDescriptor(PropertyValueScopeOptionsFixed.EnvironmentApiRegistrations, "ApiRegistrations", "API registration details attached to the target environment"));
+                AddEnvScopedTagDescriptors(
+                    descriptors,
+                    PropertyValueScopeOptionsFixed.ApiRegistrationNames,
+                    "ApiRegistrations",
+                    apiRegistrationsByEnv.Select(apis => apis.Select(a => ((string?)a.Name, (IEnumerable<string>)TagString.Split(a.Tags)))));
+            }
+
+            return descriptors;
+        }
+
+        private static ScopeOptionDescriptorApiModel BuiltInDescriptor(string tokenName, string category, string description)
+        {
+            return new ScopeOptionDescriptorApiModel
+            {
+                TokenName = tokenName,
+                ValueOption = $"${tokenName}$",
+                Kind = ScopeOptionDescriptorKind.BuiltIn,
+                Category = category,
+                Description = description
+            };
+        }
+
+        private static void AddTagDescriptors(
+            List<ScopeOptionDescriptorApiModel> descriptors,
+            string prefix,
+            string category,
+            IEnumerable<(string? Name, IEnumerable<string> Tags)> taggedItems)
+        {
+            foreach (var group in TagTokenNamer.GroupByNormalizedTag(prefix, taggedItems, throwOnCollision: false))
+            {
+                object? sampleValue = group.Values.Count switch
+                {
+                    0 => null,
+                    1 => group.Values[0],
+                    _ => group.Values.ToArray()
+                };
+
+                descriptors.Add(new ScopeOptionDescriptorApiModel
+                {
+                    TokenName = group.TokenName,
+                    ValueOption = $"${group.TokenName}$",
+                    Kind = ScopeOptionDescriptorKind.ComponentTag,
+                    Category = category,
+                    Description = group.CollisionDiagnostic ?? $"{category} tagged '{group.NormalizedTag}'",
+                    SampleValue = sampleValue,
+                    HasCollision = group.CollisionDiagnostic != null,
+                    CollisionDiagnostic = group.CollisionDiagnostic
+                });
+            }
+        }
+
+        private static void AddEnvScopedTagDescriptors(
+            List<ScopeOptionDescriptorApiModel> descriptors,
+            string prefix,
+            string category,
+            IEnumerable<IEnumerable<(string? Name, IEnumerable<string> Tags)>> perEnvironmentItems)
+        {
+            var merged = new Dictionary<string, (string TokenName, string NormalizedTag, HashSet<string> Values, string? CollisionDiagnostic)>(
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var envItems in perEnvironmentItems)
+            {
+                foreach (var group in TagTokenNamer.GroupByNormalizedTag(prefix, envItems, throwOnCollision: false))
+                {
+                    if (!merged.TryGetValue(group.TokenName, out var existing))
+                    {
+                        var values = new HashSet<string>(group.Values, StringComparer.OrdinalIgnoreCase);
+                        merged[group.TokenName] = (group.TokenName, group.NormalizedTag, values, group.CollisionDiagnostic);
+                        continue;
+                    }
+
+                    foreach (var v in group.Values)
+                    {
+                        existing.Values.Add(v);
+                    }
+
+                    if (existing.CollisionDiagnostic == null && group.CollisionDiagnostic != null)
+                    {
+                        merged[group.TokenName] = (existing.TokenName, existing.NormalizedTag, existing.Values, group.CollisionDiagnostic);
+                    }
+                }
+            }
+
+            foreach (var item in merged.Values)
+            {
+                object? sampleValue = item.Values.Count switch
+                {
+                    0 => null,
+                    1 => item.Values.First(),
+                    _ => item.Values.ToArray()
+                };
+
+                descriptors.Add(new ScopeOptionDescriptorApiModel
+                {
+                    TokenName = item.TokenName,
+                    ValueOption = $"${item.TokenName}$",
+                    Kind = ScopeOptionDescriptorKind.ComponentTag,
+                    Category = category,
+                    Description = item.CollisionDiagnostic ?? $"{category} tagged '{item.NormalizedTag}'",
+                    SampleValue = sampleValue,
+                    HasCollision = item.CollisionDiagnostic != null,
+                    CollisionDiagnostic = item.CollisionDiagnostic
+                });
+            }
         }
     }
 
