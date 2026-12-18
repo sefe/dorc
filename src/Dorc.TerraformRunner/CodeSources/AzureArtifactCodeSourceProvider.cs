@@ -2,9 +2,7 @@ using Dorc.ApiModel;
 using Dorc.AzureDevOps.Client;
 using Dorc.Runner.Logger;
 using Microsoft.Extensions.Logging;
-using Org.OpenAPITools.Api;
-using Org.OpenAPITools.Client;
-using Org.OpenAPITools.Model;
+using Microsoft.TeamFoundation.Build.WebApi;
 using System.IO.Compression;
 using System.Net.Http.Headers;
 
@@ -73,16 +71,10 @@ namespace Dorc.TerraformRunner.CodeSources
                 .Select(t => t.Trim())
                 .ToList();
             
-            // Configure the Azure DevOps API client
-            var config = new Configuration
-            {
-                BasePath = azureBaseUrl,
-                AccessToken = scriptGroup.AzureBearerToken
-            };
-
-            var apiClient = AzureDevOpsApiClientFactory.Create(config.BasePath);
-            var artifactsApi = new ArtifactsApi(apiClient, apiClient, config);
-            var apiVersion = "6.0";
+            // Configure the Azure DevOps Build API client
+            var collectionUrl = $"{azureBaseUrl.TrimEnd('/')}/{scriptGroup.AzureOrganization.Trim('/')}";
+            using var connection = AzureDevOpsConnectionFactory.CreateConnection(collectionUrl, scriptGroup.AzureBearerToken);
+            using var buildClient = connection.GetClient<BuildHttpClient>();
 
             foreach (var projName in projectNames)
             {
@@ -90,11 +82,9 @@ namespace Dorc.TerraformRunner.CodeSources
                 try
                 {
                     // Get the list of artifacts for the build
-                    var artifacts = await artifactsApi.ArtifactsListAsync(
-                        scriptGroup.AzureOrganization,
-                        projName,
-                        int.Parse(scriptGroup.AzureBuildId),
-                        apiVersion,
+                    var artifacts = await buildClient.GetArtifactsAsync(
+                        project: projName,
+                        buildId: int.Parse(scriptGroup.AzureBuildId),
                         cancellationToken: cancellationToken
                     );
 
