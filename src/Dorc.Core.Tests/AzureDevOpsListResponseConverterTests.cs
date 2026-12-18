@@ -16,7 +16,12 @@ namespace Dorc.Core.Tests
         /// </summary>
         private static JsonSerializerSettings ProductionSettings(bool withConverter = true)
         {
-            var settings = new JsonSerializerSettings
+            if (withConverter)
+            {
+                return AzureDevOpsApiClientFactory.Create("https://dev.azure.com/").SerializerSettings;
+            }
+
+            return new JsonSerializerSettings
             {
                 ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor,
                 ContractResolver = new DefaultContractResolver
@@ -24,11 +29,6 @@ namespace Dorc.Core.Tests
                     NamingStrategy = new CamelCaseNamingStrategy { OverrideSpecifiedNames = false }
                 }
             };
-            if (withConverter)
-            {
-                settings.Converters.Add(new AzureDevOpsListResponseConverter());
-            }
-            return settings;
         }
 
         /// <summary>
@@ -181,6 +181,104 @@ namespace Dorc.Core.Tests
                 () => JsonConvert.DeserializeObject<List<Build>>(json, ProductionSettings()));
 
             StringAssert.Contains(exception.Message, "but the payload was");
+        }
+
+        [TestMethod]
+        public void ToleratesUnknownAzureDevOpsBuildStatusEnumValuesSuchAsAbandoned()
+        {
+            var definitionsJson = @"{""count"":2,""value"":[{""id"":8730,""name"":""trading-analytics-lng-global-balance"",""latestBuild"":{""id"":1031047,""status"":""abandoned""}},{""id"":8731,""name"":""amp-basebuild"",""latestBuild"":{""id"":1031048,""status"":""completed"",""result"":""succeeded""}}]}";
+
+            var definitions = JsonConvert.DeserializeObject<List<BuildDefinitionReference>>(definitionsJson, ProductionSettings());
+
+            Assert.IsNotNull(definitions);
+            Assert.AreEqual(2, definitions.Count);
+            Assert.IsNull(definitions[0].LatestBuild.Status);
+            Assert.AreEqual(Build.StatusEnum.Completed, definitions[1].LatestBuild.Status);
+            Assert.AreEqual(Build.ResultEnum.Succeeded, definitions[1].LatestBuild.Result);
+
+            var buildsJson = @"{""count"":2,""value"":[{""id"":1031047,""buildNumber"":""20261119.1"",""status"":""abandoned""},{""id"":1031048,""buildNumber"":""20261119.2"",""status"":""completed""}]}";
+
+            var builds = JsonConvert.DeserializeObject<List<Build>>(buildsJson, ProductionSettings());
+
+            Assert.IsNotNull(builds);
+            Assert.AreEqual(2, builds.Count);
+            Assert.IsNull(builds[0].Status);
+            Assert.AreEqual(Build.StatusEnum.Completed, builds[1].Status);
+        }
+
+        private sealed class NonNullableEnumContainer
+        {
+            [JsonConverter(typeof(Newtonsoft.Json.Converters.StringEnumConverter))]
+            public Build.StatusEnum Status { get; set; }
+        }
+
+        [TestMethod]
+        public void TolerantStringEnumConverter_FallsBackToDefaultForNonNullableEnumAndPreservesKnownValues()
+        {
+            var fromUnknownString = JsonConvert.DeserializeObject<NonNullableEnumContainer>(
+                @"{""status"":""abandoned""}",
+                ProductionSettings());
+            Assert.IsNotNull(fromUnknownString);
+            Assert.AreEqual(default(Build.StatusEnum), fromUnknownString.Status);
+
+            var fromKnownString = JsonConvert.DeserializeObject<NonNullableEnumContainer>(
+                @"{""status"":""completed""}",
+                ProductionSettings());
+            Assert.IsNotNull(fromKnownString);
+            Assert.AreEqual(Build.StatusEnum.Completed, fromKnownString.Status);
+        }
+
+        [TestMethod]
+        public void TolerantStringEnumConverter_ThrowsOnUnexpectedStructuralToken()
+        {
+            Assert.ThrowsExactly<JsonSerializationException>(() =>
+                JsonConvert.DeserializeObject<NonNullableEnumContainer>(
+                    @"{""status"":{""nested"":true}}",
+                    ProductionSettings()));
+        }
+
+        [TestMethod]
+        public void ExtractContinuationToken_ReturnsTokenOnlyWhenHeaderPresent()
+        {
+            Assert.IsNull(Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient.ExtractContinuationToken(null));
+
+            var page1Headers = new Org.OpenAPITools.Client.Multimap<string, string>
+            {
+                { "Content-Type", "application/json" },
+                { "x-ms-continuationtoken", "token-page-2" }
+            };
+            Assert.AreEqual(
+                "token-page-2",
+                Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient.ExtractContinuationToken(page1Headers));
+
+            var page2Headers = new Org.OpenAPITools.Client.Multimap<string, string>
+            {
+                { "Content-Type", "application/json" }
+            };
+            Assert.IsNull(
+                Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient.ExtractContinuationToken(page2Headers));
+        }
+
+        [TestMethod]
+        public void FilterDefinitionsByRegex_HandlesBlankRegexAndNullNames()
+        {
+            var definitions = new List<BuildDefinitionReference>
+            {
+                new BuildDefinitionReference(name: "alpha-build"),
+                new BuildDefinitionReference(name: "beta-build"),
+                new BuildDefinitionReference(name: null)
+            };
+
+            var all = Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient
+                .FilterDefinitionsByRegex(definitions, "   ")
+                .ToList();
+            Assert.HasCount(3, all);
+
+            var filtered = Dorc.Core.AzureDevOpsServer.AzureDevOpsServerWebClient
+                .FilterDefinitionsByRegex(definitions, "^ALPHA")
+                .ToList();
+            Assert.HasCount(1, filtered);
+            Assert.AreEqual("alpha-build", filtered[0].Name);
         }
     }
 }
