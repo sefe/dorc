@@ -66,4 +66,9 @@
   <ItemGroup>
     <RefactorLog Include="Dorc.Database.refactorlog" />
   </ItemGroup>
+  <Target Name="ClampDacpacToolTargetFramework" BeforeTargets="ValidateEnvironment">
+    <PropertyGroup>
+      <BundledNETCoreAppTargetFrameworkVersion Condition="'$(BundledNETCoreAppTargetFrameworkVersion)' != '' And $([MSBuild]::VersionGreaterThan('$(BundledNETCoreAppTargetFrameworkVersion)', '10.0'))">8.0</BundledNETCoreAppTargetFrameworkVersion>
+    </PropertyGroup>
+  </Target>
 </Project>
