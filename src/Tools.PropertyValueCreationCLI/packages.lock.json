@@ -300,10 +300,10 @@
       },
       "Microsoft.Bcl.Cryptography": {
         "type": "Transitive",
-        "resolved": "10.0.2",
-        "contentHash": "LG9Yll3B5aNpxv0+D47g6LiOiKBIlodhcHdQwcYzo8VeexFLGqx5ymetmA2aBRyo9cCcWsQWrFsdbsr8LvmWDw==",
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA==",
         "dependencies": {
-          "System.Formats.Asn1": "10.0.2"
+          "System.Formats.Asn1": "10.0.16"
         }
       },
       "Microsoft.Bcl.TimeProvider": {
@@ -1577,8 +1577,8 @@
       },
       "System.Formats.Asn1": {
         "type": "Transitive",
-        "resolved": "10.0.2",
-        "contentHash": "9Hee6iQ74pDgdRNIL6lO8Vlx2onVWd5aDnqwk4Pvo0h5FklBd7QwcQDKgxeLuhiy0o3ibzUVO0KFQe0/hPXU+Q=="
+        "resolved": "10.0.16",
+        "contentHash": "FZ6x92fgHOP4GqR057MnW0iIJUUwPhgCnjZ098JMeZHkQKRTEJlsVTjcLzYpbI8AYbQuJjrb6OT9nNnwGvLKCQ=="
       },
       "System.Globalization": {
         "type": "Transitive",
@@ -2349,12 +2349,14 @@
         "dependencies": {
           "Azure.Core": "[1.59.0, )",
           "Azure.Identity": "[1.21.0, )",
+          "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "Microsoft.Data.SqlClient": "[6.1.7, )",
           "Microsoft.Identity.Client": "[4.84.2, )",
           "Microsoft.TeamFoundationServer.Client": "[20.256.2, )",
           "System.Configuration.ConfigurationManager": "[9.0.10, )",
           "System.Drawing.Common": "[9.0.10, )",
-          "System.Formats.Asn1": "[9.0.22, )",
+          "System.Formats.Asn1": "[10.0.16, )",
+          "System.IdentityModel.Tokens.Jwt": "[8.19.0, )",
           "System.Net.Http": "[4.3.4, )",
           "System.Security.Cryptography.Xml": "[9.0.22, )",
           "System.Text.Json": "[10.0.16, )",
