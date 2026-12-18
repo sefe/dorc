@@ -98,8 +98,9 @@ namespace Dorc.Monitor.RequestProcessors
                 string? resolvedDropFolder = null;
                 try
                 {
-                    var scriptRoot = _configValuesPersistentSource.GetConfigValue("ScriptRoot");
-                    SetUpScriptRootAsProperty(scriptRoot);
+                    var allConfigValues = (_configValuesPersistentSource.GetAllConfigValues(true) ?? Enumerable.Empty<ConfigValueApiModel>()).ToList();
+
+                    var scriptRoot = ResolveAndSetUpScriptRootAsProperty(allConfigValues);
 
                     if (string.IsNullOrEmpty(requestToExecute.Request.RequestDetails))
                     {
@@ -128,13 +129,13 @@ namespace Dorc.Monitor.RequestProcessors
 
                         resolvedDropFolder = SetUpDropFolderAsProperty(requestDetail.BuildDetail.DropLocation);
 
-                        SetUpDeploymentLogDirAsProperty();
+                        SetUpDeploymentLogDirAsProperty(allConfigValues);
 
                         SetUpBuildNumberAsProperty(requestToExecute.Request.BuildNumber);
 
                         SetUpRefDataApiUrlAsProperty();
 
-                        SetUpConfigValuesAsProperties(environment);
+                        SetUpConfigValuesAsProperties(environment, allConfigValues);
 
                         SetUpEnvironmentAsProperty(environment);
 
@@ -684,22 +685,21 @@ namespace Dorc.Monitor.RequestProcessors
             _variableScopeOptionsResolver.SetPropertyValues(_variableResolver, environment);
         }
 
-        private void SetUpConfigValuesAsProperties(EnvironmentApiModel environment)
+        private void SetUpConfigValuesAsProperties(EnvironmentApiModel environment, IReadOnlyList<ConfigValueApiModel> configValues)
         {
-            var configValues = _configValuesPersistentSource.GetAllConfigValues(true).ToList();
-
             ReportSecureConfigValuesStillReachingScripts(
                 configValues.Where(cv => AppliesToEnvironment(cv, environment)));
 
             // attempt to add any other properties that don't need defaults
             foreach (var configValue in configValues)
             {
-                if (_scriptScopeConfigValues.IsWithheld(configValue.Key))
+                if (_scriptScopeConfigValues.IsWithheld(configValue))
                 {
-                    // DOrc's own operating credentials. Every secure value was previously
-                    // decrypted and injected subject only to a coarse production flag, so these
-                    // were delivered in cleartext, as ordinary PowerShell variables, to the
-                    // deployment scripts of every environment the flag admitted.
+                    // Withheld either by the reserved-key list or by the value's own
+                    // classification. Every secure value was previously decrypted and injected
+                    // subject only to a coarse production flag, so DOrc's own operating
+                    // credentials were delivered in cleartext, as ordinary PowerShell variables,
+                    // to the deployment scripts of every environment the flag admitted.
                     continue;
                 }
 
@@ -755,23 +755,47 @@ namespace Dorc.Monitor.RequestProcessors
             _variableResolver.SetPropertyValue(PropertyValueScopeOptionsFixed.BuildNumber, buildNumber);
         }
 
-        private void SetUpDeploymentLogDirAsProperty()
+        private void SetUpDeploymentLogDirAsProperty(IReadOnlyList<ConfigValueApiModel> allConfigValues)
         {
-            var deploymentLogDir = _configValuesPersistentSource.GetConfigValue(
-                "DeploymentLogDir",
-                Environment.CurrentDirectory);
+            var configValue = allConfigValues.SingleOrDefault(
+                c => string.Equals(c.Key?.TrimEnd(' '), "DeploymentLogDir", StringComparison.OrdinalIgnoreCase));
+            if ((configValue != null && _scriptScopeConfigValues.IsWithheld(configValue))
+                || _scriptScopeConfigValues.IsWithheld(PropertyValueScopeOptionsFixed.DeploymentLogDir))
+            {
+                return;
+            }
+
+            var deploymentLogDir = configValue != null
+                ? configValue.Value
+                : _configValuesPersistentSource.GetConfigValue(
+                    "DeploymentLogDir",
+                    Environment.CurrentDirectory);
 
             _variableResolver.SetPropertyValue(PropertyValueScopeOptionsFixed.DeploymentLogDir, deploymentLogDir);
         }
 
-        private void SetUpScriptRootAsProperty(string scriptRoot)
+        private string ResolveAndSetUpScriptRootAsProperty(IReadOnlyList<ConfigValueApiModel> allConfigValues)
         {
+            var configValue = allConfigValues.SingleOrDefault(
+                c => string.Equals(c.Key?.TrimEnd(' '), "ScriptRoot", StringComparison.OrdinalIgnoreCase));
+            if ((configValue != null && _scriptScopeConfigValues.IsWithheld(configValue))
+                || _scriptScopeConfigValues.IsWithheld(PropertyValueScopeOptionsFixed.ScriptRoot))
+            {
+                throw new InvalidOperationException(
+                    "ScriptRoot config value is withheld from script execution; refusing to serialize it to the runner.");
+            }
+
+            var scriptRoot = configValue != null
+                ? configValue.Value
+                : _configValuesPersistentSource.GetConfigValue("ScriptRoot");
+
             if (string.IsNullOrEmpty(scriptRoot))
             {
                 throw new InvalidOperationException("ScriptRoot config value is not defined.");
             }
 
             _variableResolver.SetPropertyValue(PropertyValueScopeOptionsFixed.ScriptRoot, scriptRoot);
+            return scriptRoot;
         }
 
         private string SetUpDropFolderAsProperty(string dropFolder)
