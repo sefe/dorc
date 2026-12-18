@@ -163,7 +163,7 @@ Write-Output ""PlainJoin=$($PlainArray -join '|') SecretLeak=$($SecretArray[0]) 
                 ["ScalarSecret"] = new() { Value = "ScalarSecretVal", Type = typeof(string) }
             };
 
-            var exitCode = runner.Run(tempDir, scriptPath, scriptProps, new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>());
+            var exitCode = runner.Run(tempDir, scriptPath, scriptProps, new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>(), ScriptContentVerificationMode.Off);
             Directory.Delete(contract1.PowerShellEvidenceDirectory, true);
 
             Assert.AreEqual(0, exitCode);
@@ -189,7 +189,7 @@ Write-Output ""PlainJoin=$($PlainArray -join '|') SecretLeak=$($SecretArray[0]) 
                 ["ExplicitSecretArray"] = new() { Value = new[] { "ExplicitSecretElem" }, Type = typeof(string[]) }
             };
             loggedMessages.Clear();
-            Assert.AreEqual(0, explicitRunner.Run(tempDir, scriptPath, explicitProps, new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>()));
+            Assert.AreEqual(0, explicitRunner.Run(tempDir, scriptPath, explicitProps, new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>(), ScriptContentVerificationMode.Off));
             var explicitOutput = string.Join("\n", loggedMessages);
             Assert.IsFalse(explicitOutput.Contains("ExplicitSecretElem", StringComparison.Ordinal));
             StringAssert.Contains(explicitOutput, "Explicit=[REDACTED]");
