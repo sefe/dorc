@@ -92,13 +92,13 @@ export function addHegsTreeNodeTemplate(this: HegsTreeNode) {
                   .indeterminate="${this.indeterminate}"
                   ?disabled="${this.isCheckboxDisabled()}"
                   type="checkbox"
-                  id="deployment"
+                  id="${this.deploymentInputId}"
                   data-componentId="${this.data?.id}"
                   @click="${this.selectComponentForDeployment}"
                 />
 
                 <label
-                  for="deployment"
+                  for="${this.deploymentInputId}"
                   class="${this.data?.disabled ? 'disabled-label' : ''}"
                 >
                   <span class="component-name">${this.data?.name}</span>
