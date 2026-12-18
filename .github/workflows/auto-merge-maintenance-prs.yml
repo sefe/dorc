@@ -1,0 +1,320 @@
+name: Auto-merge maintenance PRs
+
+# Automatically approves (where permitted) and enables GitHub auto-merge for
+# low-risk maintenance pull requests targeting main:
+#   1. Dependabot minor/patch dependency bumps (major bumps stay manual)
+#   2. Automated Azure DevOps Build spec refresh PRs (chore/ado-build-spec-refresh)
+#
+# Pull requests with merge conflicts are never auto-merged and are left open
+# for manual resolution. GitHub's native auto-merge only merges once all
+# required status checks pass, required approvals are satisfied, and the branch
+# merges cleanly into main.
+#
+# Repository prerequisites:
+#   - Settings -> General -> Pull Requests -> Allow auto-merge
+#   - (Recommended) Settings -> Actions -> General -> Workflow permissions ->
+#     Allow GitHub Actions to create and approve pull requests
+
+on:
+  pull_request_target:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+  pull_request_review:
+    types:
+      - submitted
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: auto-merge-maintenance-prs-${{ github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge-pr:
+    if: >-
+      (github.event_name == 'pull_request_target' ||
+        (github.event_name == 'pull_request_review' && github.event.review.state == 'approved')) &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (
+        github.event.pull_request.user.login == 'dependabot[bot]' ||
+        (github.event.pull_request.user.login == 'github-actions[bot]' &&
+          github.event.pull_request.head.ref == 'chore/ado-build-spec-refresh')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Fetch Dependabot metadata
+        id: dependabot-metadata
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Evaluate eligibility and enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          DEPENDABOT_UPDATE_TYPE: ${{ steps.dependabot-metadata.outputs.update-type }}
+          ADO_SPEC_COMMIT_SUBJECT: 'Refresh Azure DevOps Build spec and regenerate client'
+        run: |
+          set -euo pipefail
+
+          # 1. Verify eligibility
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
+            case "$DEPENDABOT_UPDATE_TYPE" in
+              version-update:semver-patch|version-update:semver-minor)
+                echo "Eligible Dependabot PR #$PR_NUMBER ($DEPENDABOT_UPDATE_TYPE)."
+                ;;
+              version-update:semver-major)
+                echo "::notice::Skipping auto-merge for Dependabot PR #$PR_NUMBER ($DEPENDABOT_UPDATE_TYPE). Major version bumps stay manual."
+                exit 0
+                ;;
+              *)
+                # Grouped security updates (e.g. NuGet) can omit update-type in commit YAML.
+                # Fall back to verifying every 'from X... to Y...' bump keeps the same major version.
+                commit_msgs=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits" --paginate --jq '.[].commit.message')
+                if printf '%s' "$commit_msgs" | grep -qiE 'update-type:\s*version-update:semver-major'; then
+                  echo "::notice::Skipping auto-merge for Dependabot PR #$PR_NUMBER (contains major version update)."
+                  exit 0
+                fi
+                bumps=$(printf '%s' "$commit_msgs" | grep -oE 'from v?[0-9]+[^ ]* to v?[0-9]+[^ )]*' || true)
+                if [ -z "$bumps" ]; then
+                  echo "::notice::Skipping auto-merge for Dependabot PR #$PR_NUMBER (update-type='${DEPENDABOT_UPDATE_TYPE:-unknown}' and no semver bump lines found)."
+                  exit 0
+                fi
+                has_major="false"
+                while IFS= read -r bump; do
+                  from_major=$(printf '%s' "$bump" | sed -E 's/^from v?([0-9]+).*$/\1/')
+                  to_major=$(printf '%s' "$bump" | sed -E 's/^.* to v?([0-9]+).*$/\1/')
+                  if [ "$from_major" != "$to_major" ]; then
+                    has_major="true"
+                    break
+                  fi
+                done <<< "$bumps"
+                if [ "$has_major" = "true" ]; then
+                  echo "::notice::Skipping auto-merge for Dependabot PR #$PR_NUMBER (detected major version bump)."
+                  exit 0
+                fi
+                echo "Eligible Dependabot PR #$PR_NUMBER (verified same-major bump from commit metadata)."
+                ;;
+            esac
+          elif [ "$PR_AUTHOR" = "github-actions[bot]" ] && [ "$PR_HEAD_REF" = "chore/ado-build-spec-refresh" ]; then
+            # Confirm every commit on this PR was produced by ado-build-spec-refresh
+            # and only touches generated API client paths.
+            bad_commits=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/commits" --paginate \
+              --jq --arg subj "$ADO_SPEC_COMMIT_SUBJECT" \
+              '.[] | select(.commit.author.name != "github-actions[bot]" or (.commit.message | split("\n")[0]) != $subj) | .sha')
+            if [ -n "$bad_commits" ]; then
+              echo "::notice::Skipping auto-merge for PR #$PR_NUMBER: branch carries commits not authored by ado-build-spec-refresh."
+              exit 0
+            fi
+
+            bad_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate \
+              --jq '.[] | select((.filename | startswith("src/dorc-web/src/apis/") | not) and (.filename | startswith("src/Dorc.AzureDevOps/") | not)) | .filename')
+            if [ -n "$bad_files" ]; then
+              echo "::notice::Skipping auto-merge for PR #$PR_NUMBER: touches files outside generated API client paths."
+              exit 0
+            fi
+            echo "Eligible ADO Build spec refresh PR #$PR_NUMBER."
+          else
+            echo "PR #$PR_NUMBER is not eligible for auto-merge."
+            exit 0
+          fi
+
+          # 2. Check mergeability (retry briefly while GitHub computes merge status)
+          mergeable="UNKNOWN"
+          merge_state="UNKNOWN"
+          review_decision=""
+          auto_merge_enabled="false"
+          for attempt in 1 2 3 4; do
+            pr_json=$(gh pr view "$PR_NUMBER" --json mergeable,mergeStateStatus,reviewDecision,autoMergeRequest)
+            mergeable=$(printf '%s' "$pr_json" | jq -r '.mergeable // "UNKNOWN"')
+            merge_state=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // "UNKNOWN"')
+            review_decision=$(printf '%s' "$pr_json" | jq -r '.reviewDecision // ""')
+            auto_merge_enabled=$(printf '%s' "$pr_json" | jq -r 'if .autoMergeRequest != null then "true" else "false" end')
+            if [ "$mergeable" != "UNKNOWN" ]; then
+              break
+            fi
+            sleep 5
+          done
+
+          if [ "$mergeable" = "CONFLICTING" ] || [ "$merge_state" = "DIRTY" ]; then
+            echo "::warning::PR #$PR_NUMBER has merge conflicts (mergeable=$mergeable, mergeStateStatus=$merge_state). Skipping auto-merge; handle manually."
+            exit 0
+          fi
+
+          # 3. Auto-approve eligible Dependabot minor/patch PRs when permitted
+          if [ "$PR_AUTHOR" = "dependabot[bot]" ] && [ "$review_decision" != "APPROVED" ]; then
+            if approve_out=$(gh pr review "$PR_NUMBER" --approve \
+              --body "Automatically approved: Dependabot ${DEPENDABOT_UPDATE_TYPE} update." 2>&1); then
+              echo "Approved PR #$PR_NUMBER."
+              # Refresh merge state after approval
+              pr_json=$(gh pr view "$PR_NUMBER" --json mergeStateStatus,autoMergeRequest)
+              merge_state=$(printf '%s' "$pr_json" | jq -r '.mergeStateStatus // "UNKNOWN"')
+              auto_merge_enabled=$(printf '%s' "$pr_json" | jq -r 'if .autoMergeRequest != null then "true" else "false" end')
+            elif printf '%s' "$approve_out" | grep -qi 'not permitted to approve'; then
+              echo "::warning::GitHub Actions is not permitted to approve pull requests. Enable 'Allow GitHub Actions to create and approve pull requests' in Settings -> Actions -> General, or approve PR #$PR_NUMBER manually."
+            else
+              echo "::warning::Could not auto-approve PR #$PR_NUMBER: $approve_out"
+            fi
+          fi
+
+          # 4. Merge immediately if already CLEAN, otherwise arm GitHub auto-merge
+          if [ "$merge_state" = "CLEAN" ]; then
+            echo "PR #$PR_NUMBER is already CLEAN; merging now."
+            gh pr merge "$PR_NUMBER" --squash --delete-branch
+            exit 0
+          fi
+
+          if [ "$auto_merge_enabled" = "true" ]; then
+            echo "Auto-merge is already enabled on PR #$PR_NUMBER (mergeStateStatus=$merge_state)."
+            exit 0
+          fi
+
+          if merge_out=$(gh pr merge "$PR_NUMBER" --auto --squash --delete-branch 2>&1); then
+            echo "Enabled auto-merge on PR #$PR_NUMBER."
+          elif printf '%s' "$merge_out" | grep -qi 'clean status'; then
+            echo "PR #$PR_NUMBER transitioned to CLEAN; merging now."
+            gh pr merge "$PR_NUMBER" --squash --delete-branch
+          elif printf '%s' "$merge_out" | grep -qi 'Auto merge is not allowed'; then
+            echo "::error::Auto-merge is disabled on ${GITHUB_REPOSITORY}. Enable 'Allow auto-merge' in Settings -> General -> Pull Requests."
+            exit 1
+          else
+            echo "::error::Failed to enable auto-merge on PR #$PR_NUMBER: $merge_out"
+            exit 1
+          fi
+
+  sweep-open-prs:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Sweep open maintenance PRs targeting main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADO_SPEC_COMMIT_SUBJECT: 'Refresh Azure DevOps Build spec and regenerate client'
+        run: |
+          set -euo pipefail
+
+          prs=$(gh pr list --base main --state open --limit 50 \
+            --json number,isDraft,isCrossRepository,headRefName,author,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest)
+
+          count=$(printf '%s' "$prs" | jq 'length')
+          echo "Inspecting $count open PR(s) targeting main."
+
+          printf '%s' "$prs" | jq -c '.[]' | while IFS= read -r pr; do
+            num=$(printf '%s' "$pr" | jq -r '.number')
+            is_draft=$(printf '%s' "$pr" | jq -r '.isDraft')
+            is_cross_repo=$(printf '%s' "$pr" | jq -r '.isCrossRepository')
+            author=$(printf '%s' "$pr" | jq -r '.author.login')
+            head_ref=$(printf '%s' "$pr" | jq -r '.headRefName')
+            mergeable=$(printf '%s' "$pr" | jq -r '.mergeable // "UNKNOWN"')
+            merge_state=$(printf '%s' "$pr" | jq -r '.mergeStateStatus // "UNKNOWN"')
+            review_decision=$(printf '%s' "$pr" | jq -r '.reviewDecision // ""')
+            auto_merge=$(printf '%s' "$pr" | jq -r 'if .autoMergeRequest != null then "true" else "false" end')
+
+            if [ "$is_draft" = "true" ] || [ "$is_cross_repo" = "true" ]; then
+              continue
+            fi
+
+            eligible="false"
+            is_dependabot="false"
+
+            if [ "$author" = "app/dependabot" ] || [ "$author" = "dependabot[bot]" ]; then
+              is_dependabot="true"
+              # Check Dependabot commit metadata for any major update; only allow minor/patch.
+              commit_msgs=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${num}/commits" --paginate --jq '.[].commit.message')
+              if printf '%s' "$commit_msgs" | grep -qiE 'update-type:\s*version-update:semver-major'; then
+                echo "::notice::Skipping Dependabot PR #$num (contains major version update)."
+                continue
+              fi
+              if printf '%s' "$commit_msgs" | grep -qiE 'update-type:\s*version-update:semver-(minor|patch)'; then
+                eligible="true"
+              else
+                bumps=$(printf '%s' "$commit_msgs" | grep -oE 'from v?[0-9]+[^ ]* to v?[0-9]+[^ )]*' || true)
+                if [ -n "$bumps" ]; then
+                  has_major="false"
+                  while IFS= read -r bump; do
+                    from_major=$(printf '%s' "$bump" | sed -E 's/^from v?([0-9]+).*$/\1/')
+                    to_major=$(printf '%s' "$bump" | sed -E 's/^.* to v?([0-9]+).*$/\1/')
+                    if [ "$from_major" != "$to_major" ]; then
+                      has_major="true"
+                      break
+                    fi
+                  done <<< "$bumps"
+                  if [ "$has_major" = "false" ]; then
+                    eligible="true"
+                  else
+                    echo "::notice::Skipping Dependabot PR #$num (detected major version bump)."
+                    continue
+                  fi
+                else
+                  echo "::notice::Skipping Dependabot PR #$num (could not confirm minor/patch update-type from commit metadata)."
+                  continue
+                fi
+              fi
+            elif { [ "$author" = "app/github-actions" ] || [ "$author" = "github-actions[bot]" ]; } && [ "$head_ref" = "chore/ado-build-spec-refresh" ]; then
+              bad_commits=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${num}/commits" --paginate \
+                --jq --arg subj "$ADO_SPEC_COMMIT_SUBJECT" \
+                '.[] | select(.commit.author.name != "github-actions[bot]" or (.commit.message | split("\n")[0]) != $subj) | .sha')
+              bad_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${num}/files" --paginate \
+                --jq '.[] | select((.filename | startswith("src/dorc-web/src/apis/") | not) and (.filename | startswith("src/Dorc.AzureDevOps/") | not)) | .filename')
+              if [ -z "$bad_commits" ] && [ -z "$bad_files" ]; then
+                eligible="true"
+              fi
+            fi
+
+            if [ "$eligible" != "true" ]; then
+              continue
+            fi
+
+            if [ "$mergeable" = "CONFLICTING" ] || [ "$merge_state" = "DIRTY" ]; then
+              echo "::warning::PR #$num has merge conflicts; skipping auto-merge."
+              continue
+            fi
+
+            if [ "$is_dependabot" = "true" ] && [ "$review_decision" != "APPROVED" ]; then
+              if approve_out=$(gh pr review "$num" --approve --body "Automatically approved: Dependabot minor/patch update." 2>&1); then
+                echo "Approved PR #$num."
+                merge_state=$(gh pr view "$num" --json mergeStateStatus --jq '.mergeStateStatus // "UNKNOWN"')
+              elif printf '%s' "$approve_out" | grep -qi 'not permitted to approve'; then
+                echo "::warning::GitHub Actions is not permitted to approve pull requests (PR #$num)."
+              else
+                echo "::warning::Could not auto-approve PR #$num: $approve_out"
+              fi
+            fi
+
+            if [ "$merge_state" = "CLEAN" ]; then
+              echo "PR #$num is CLEAN; merging now."
+              gh pr merge "$num" --squash --delete-branch
+            elif [ "$auto_merge" = "true" ]; then
+              echo "Auto-merge already enabled on PR #$num."
+            else
+              if merge_out=$(gh pr merge "$num" --auto --squash --delete-branch 2>&1); then
+                echo "Enabled auto-merge on PR #$num."
+              elif printf '%s' "$merge_out" | grep -qi 'clean status'; then
+                gh pr merge "$num" --squash --delete-branch
+              elif printf '%s' "$merge_out" | grep -qi 'Auto merge is not allowed'; then
+                echo "::error::Auto-merge is disabled on ${GITHUB_REPOSITORY}. Enable 'Allow auto-merge' in Settings -> General -> Pull Requests."
+                exit 1
+              else
+                echo "::warning::Failed to enable auto-merge on PR #$num: $merge_out"
+              fi
+            fi
+          done
