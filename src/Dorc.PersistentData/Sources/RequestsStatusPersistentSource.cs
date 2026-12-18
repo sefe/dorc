@@ -1,6 +1,7 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using System.Linq.Expressions;
 using System.Security.Principal;
+using System.Globalization;
 using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Extensions;
@@ -66,6 +67,16 @@ namespace Dorc.PersistentData.Sources
                             var environmentName = pagedDataFilter.FilterValue;
                             if (!string.IsNullOrEmpty(environmentName))
                                 reqStatusesQueryable = reqStatusesQueryable.Where(req => req.EnvironmentName == environmentName);
+                            continue;
+                        }
+
+                        if (pagedDataFilter.Path == "StartedTimeFrom" ||
+                            pagedDataFilter.Path == "StartedTimeBefore")
+                        {
+                            reqStatusesQueryable = ApplyStartedTimeFilter(
+                                reqStatusesQueryable,
+                                pagedDataFilter.Path,
+                                pagedDataFilter.FilterValue);
                             continue;
                         }
 
@@ -248,6 +259,33 @@ namespace Dorc.PersistentData.Sources
                 }
 
             return orderedQuery;
+        }
+
+        internal static IQueryable<DeploymentRequestApiModel> ApplyStartedTimeFilter(
+            IQueryable<DeploymentRequestApiModel> query,
+            string filterPath,
+            string? filterValue)
+        {
+            if (string.IsNullOrWhiteSpace(filterValue))
+            {
+                return query;
+            }
+
+            if (!DateTimeOffset.TryParse(
+                    filterValue,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out var startedTime))
+            {
+                return query.Where(_ => false);
+            }
+
+            Expression<Func<DeploymentRequestApiModel, bool>> startedTimePredicate =
+                filterPath == "StartedTimeFrom"
+                    ? req => req.StartedTime.HasValue && req.StartedTime.Value >= startedTime
+                    : req => req.StartedTime.HasValue && req.StartedTime.Value < startedTime;
+
+            return query.Where(startedTimePredicate);
         }
 
         private static Expression<Func<DeploymentRequestApiModel, R>> GetExpressionForOrdering<R>(MemberExpression prop, ParameterExpression param)
