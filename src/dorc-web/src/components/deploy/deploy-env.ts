@@ -417,9 +417,9 @@ export class DeployEnv extends LitElement {
         display: inline-flex;
         align-items: center;
       }
-        :host{
-            overflow-y: scroll;
-        }
+      :host {
+        overflow-y: scroll;
+      }
       [hidden] {
         display: none !important;
       }
@@ -1589,7 +1589,8 @@ export class DeployEnv extends LitElement {
 
     this.variableOverrides.push({
       PropertyName: find.Name,
-      PropertyValue: this.variableValue
+      PropertyValue: this.variableValue,
+      IsSensitive: Boolean(find.Secure)
     });
     this.variableOverrides = JSON.parse(JSON.stringify(this.variableOverrides));
   }

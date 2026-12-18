@@ -8,7 +8,11 @@ import {
   computePreflightResolutionSummary,
   DeployEnv
 } from '../../../src/components/deploy/deploy-env.js';
-import { defaultVariableResolutionClientCache } from '../../../src/variable-resolution/variable-resolution-client-cache';
+import {
+  computeResolutionContextKey,
+  defaultVariableResolutionClientCache,
+  sanitizeRequestOverridesForPreview
+} from '../../../src/variable-resolution/variable-resolution-client-cache';
 import type { PropertyResolutionTraceApiModel } from '../../../src/apis/dorc-api';
 
 describe('DeployEnv responsive layout', () => {
@@ -336,7 +340,60 @@ describe('DeployEnv responsive layout', () => {
     await el.updateComplete;
     expect(el.variableOverrides).to.deep.include({
       PropertyName: 'DeployEndpoint',
-      PropertyValue: '$ServerNames_Web$'
+      PropertyValue: '$ServerNames_Web$',
+      IsSensitive: false
     });
+  });
+
+  it('sets IsSensitive from Secure metadata on added overrides so preview and cache keys redact secrets', async () => {
+    const el = await fixture<DeployEnv>(html`<deploy-env></deploy-env>`);
+    el.envName = 'Endur DEV 1';
+    el.variables = [
+      { Id: 1, Name: 'DbPassword', Secure: true, IsArray: false },
+      { Id: 2, Name: 'DeployEndpoint', Secure: false, IsArray: false }
+    ];
+
+    (el as any).variableName = 'DbPassword';
+    (el as any).variableValue = 'SuperSecretPassword123!';
+    (el as any).AddOverrideVariable();
+
+    (el as any).variableName = 'DeployEndpoint';
+    (el as any).variableValue = 'https://$ServerNames_Web$';
+    (el as any).AddOverrideVariable();
+    await el.updateComplete;
+
+    expect(el.variableOverrides).to.deep.equal([
+      {
+        PropertyName: 'DbPassword',
+        PropertyValue: 'SuperSecretPassword123!',
+        IsSensitive: true
+      },
+      {
+        PropertyName: 'DeployEndpoint',
+        PropertyValue: 'https://$ServerNames_Web$',
+        IsSensitive: false
+      }
+    ]);
+
+    const sanitized = sanitizeRequestOverridesForPreview(el.variableOverrides);
+    expect(sanitized).to.deep.equal([
+      {
+        PropertyName: 'DbPassword',
+        PropertyValue: '',
+        IsSensitive: true
+      },
+      {
+        PropertyName: 'DeployEndpoint',
+        PropertyValue: 'https://$ServerNames_Web$',
+        IsSensitive: false
+      }
+    ]);
+
+    const cacheKey = computeResolutionContextKey({
+      environmentName: el.envName,
+      requestOverrides: el.variableOverrides
+    });
+    expect(cacheKey).to.not.include('SuperSecretPassword123!');
+    expect(cacheKey).to.include('[REDACTED]');
   });
 });

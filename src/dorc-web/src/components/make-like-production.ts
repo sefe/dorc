@@ -1283,7 +1283,8 @@ export class MakeLikeProduction extends LitElement {
 
     const variable: RequestProperty = {
       PropertyName: find.Name,
-      PropertyValue: this.variableValue
+      PropertyValue: this.variableValue,
+      IsSensitive: Boolean(find.Secure)
     };
     this.variableOverrides.push(variable);
     this.variableOverrides = JSON.parse(JSON.stringify(this.variableOverrides));

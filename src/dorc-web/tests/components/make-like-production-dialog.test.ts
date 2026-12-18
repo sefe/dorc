@@ -10,6 +10,10 @@ import '../../src/components/make-like-production-dialog.js';
 import '../../src/components/make-like-production.js';
 import type { MakeLikeProductionDialog } from '../../src/components/make-like-production-dialog.js';
 import type { MakeLikeProduction } from '../../src/components/make-like-production.js';
+import {
+  computeResolutionContextKey,
+  sanitizeRequestOverridesForPreview
+} from '../../src/variable-resolution/variable-resolution-client-cache';
 
 describe('MakeLikeProductionDialog reset', () => {
   beforeEach(() => {
@@ -170,7 +174,9 @@ describe('MakeLikeProductionDialog reset', () => {
 
   it('supports $Token$ and fn: IntelliSense and dollar lint helper in MakeLikeProduction overrides', async () => {
     const el = await fixture<MakeLikeProduction>(
-      html`<make-like-production .targetEnv=${'Endur DV 10'}></make-like-production>`
+      html`<make-like-production
+        .targetEnv=${'Endur DV 10'}
+      ></make-like-production>`
     );
     (el as any).variables = [
       { Id: 1, Name: 'DbName_Core', Secure: false, IsArray: false },
@@ -224,7 +230,9 @@ describe('MakeLikeProductionDialog reset', () => {
     expect(escapeBtn).to.not.equal(null);
     escapeBtn!.click();
     await el.updateComplete;
-    expect((el as any).variableValue).to.equal('\\\\$DbName_Core$\\E$$\\Backups');
+    expect((el as any).variableValue).to.equal(
+      '\\\\$DbName_Core$\\E$$\\Backups'
+    );
 
     // AddOverrideVariable
     (el as any).AddOverrideVariable();
@@ -232,8 +240,72 @@ describe('MakeLikeProductionDialog reset', () => {
     expect(el.variableOverrides).to.deep.equal([
       {
         PropertyName: 'OverrideTargetDb',
-        PropertyValue: '\\\\$DbName_Core$\\E$$\\Backups'
+        PropertyValue: '\\\\$DbName_Core$\\E$$\\Backups',
+        IsSensitive: false
       }
     ]);
+  });
+
+  it('propagates Secure metadata into IsSensitive when adding overrides so preview and cache keys redact secrets', async () => {
+    const dialog = await fixture<MakeLikeProductionDialog>(
+      html`<make-like-production-dialog
+        .targetEnv=${'Endur DV 10'}
+      ></make-like-production-dialog>`
+    );
+    const el = await fixture<MakeLikeProduction>(
+      html`<make-like-production
+        .targetEnv=${'Endur DV 10'}
+        .dialog=${dialog}
+      ></make-like-production>`
+    );
+    (el as any).variables = [
+      { Id: 1, Name: 'RestorePassword', Secure: true, IsArray: false },
+      { Id: 2, Name: 'OverrideTargetDb', Secure: false, IsArray: false }
+    ];
+
+    (el as any).variableName = 'RestorePassword';
+    (el as any).variableValue = 'TopSecretMlpValue!';
+    (el as any).AddOverrideVariable();
+
+    (el as any).variableName = 'OverrideTargetDb';
+    (el as any).variableValue = '$DbName_Core$';
+    (el as any).AddOverrideVariable();
+    await el.updateComplete;
+
+    const expectedOverrides = [
+      {
+        PropertyName: 'RestorePassword',
+        PropertyValue: 'TopSecretMlpValue!',
+        IsSensitive: true
+      },
+      {
+        PropertyName: 'OverrideTargetDb',
+        PropertyValue: '$DbName_Core$',
+        IsSensitive: false
+      }
+    ];
+    expect(el.variableOverrides).to.deep.equal(expectedOverrides);
+    expect(dialog.variableOverrides).to.deep.equal(expectedOverrides);
+
+    const sanitized = sanitizeRequestOverridesForPreview(el.variableOverrides);
+    expect(sanitized).to.deep.equal([
+      {
+        PropertyName: 'RestorePassword',
+        PropertyValue: '',
+        IsSensitive: true
+      },
+      {
+        PropertyName: 'OverrideTargetDb',
+        PropertyValue: '$DbName_Core$',
+        IsSensitive: false
+      }
+    ]);
+
+    const cacheKey = computeResolutionContextKey({
+      environmentName: 'Endur DV 10',
+      requestOverrides: el.variableOverrides
+    });
+    expect(cacheKey).to.not.include('TopSecretMlpValue!');
+    expect(cacheKey).to.include('[REDACTED]');
   });
 });
