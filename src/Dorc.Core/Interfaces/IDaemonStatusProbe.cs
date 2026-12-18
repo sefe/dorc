@@ -6,7 +6,7 @@ namespace Dorc.Core.Interfaces
     public interface IDaemonStatusProbe
     {
         List<DaemonStatus> GetDaemonStatuses(string envName, ClaimsPrincipal principal);
-        List<DaemonStatus> GetDaemonStatuses(int envId);
+        List<DaemonStatus> GetDaemonStatuses(int envId, ClaimsPrincipal principal);
 
         /// <summary>
         /// Act on a daemon. Actions may be: start, stop, restart. Returns the new daemon status.
