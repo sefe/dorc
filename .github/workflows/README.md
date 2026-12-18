@@ -258,4 +258,5 @@ and leaves them open for manual conflict resolution.
    auto-merge is still armed and merges automatically once a reviewer approves.
 
 A manual **Actions → Auto-merge maintenance PRs → Run workflow** dispatch is
-also available to sweep already-open eligible PRs targeting `main`.
+also available to sweep already-open eligible PRs targeting `main` immediately
+(in addition to the twice-hourly schedule and `pull_request_review` trigger).
