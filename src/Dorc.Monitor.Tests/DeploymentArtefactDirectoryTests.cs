@@ -880,6 +880,11 @@ namespace Dorc.Monitor.Tests
             RestrictedDirectory.EnsureProgramDataRoot(programDataDorc);
 
             var monitorASid = WindowsIdentity.GetCurrent().User!;
+            // Under an elevated runner token (e.g. GitHub Actions runneradmin), Windows assigns
+            // BUILTIN\Administrators as the default owner of newly created directories rather than
+            // the user SID. Use the actual directory owner so the untrusted/trusted assertions test
+            // the real owner SID on both elevated and non-elevated hosts.
+            var rootOwnerSid = ReadActualOwner(programDataDorc);
             var monitorBSid = new SecurityIdentifier(WellKnownSidType.NetworkServiceSid, null);
             var acl = new DirectoryInfo(programDataDorc).GetAccessControl();
             acl.AddAccessRule(new FileSystemAccessRule(
@@ -892,21 +897,21 @@ namespace Dorc.Monitor.Tests
 
             try
             {
-                // Provision co-hosted trust set with Monitor A plus broad SIDs that must be rejected.
+                // Provision co-hosted trust set with Monitor A's actual root owner plus broad SIDs that must be rejected.
                 Dorc.Core.DorcProgramData.ConfigureTrustedMonitorSids(
-                    $"{monitorASid.Value}; S-1-1-0; S-1-5-11; S-1-5-32-545; S-1-3-4");
+                    $"{rootOwnerSid.Value}; S-1-1-0; S-1-5-11; S-1-5-32-545; S-1-3-4");
 
                 var trustedSids = Dorc.Core.DorcProgramData.GetTrustedMonitorSids();
-                Assert.IsTrue(trustedSids.Contains(monitorASid));
+                Assert.IsTrue(trustedSids.Contains(rootOwnerSid));
                 Assert.IsFalse(trustedSids.Any(s => s.Value is "S-1-1-0" or "S-1-5-11" or "S-1-5-32-545" or "S-1-3-4"));
 
-                // Monitor B without Monitor A in privilegedOwners must refuse Monitor A's root.
+                // Monitor B without Monitor A's root owner in privilegedOwners must refuse Monitor A's root.
                 var untrustedMonitorBOwners = new[]
                 {
                     monitorBSid,
                     new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
                     new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)
-                };
+                }.Where(s => !s.Equals(rootOwnerSid)).ToArray();
                 Assert.ThrowsExactly<IOException>(() =>
                 {
                     RestrictedDirectory.EnsureProgramDataRootWithOwners(
@@ -917,7 +922,7 @@ namespace Dorc.Monitor.Tests
                     h.Dispose();
                 });
 
-                // Monitor B with Monitor A in its validated trusted Monitor set succeeds and preserves both identities.
+                // Monitor B with Monitor A's root owner in its validated trusted Monitor set succeeds and preserves both identities.
                 var trustedMonitorBOwners = untrustedMonitorBOwners.Concat(trustedSids).Distinct().ToArray();
                 RestrictedDirectory.EnsureProgramDataRootWithOwners(
                     programDataDorc,
