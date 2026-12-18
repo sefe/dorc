@@ -279,3 +279,45 @@ describe('permission checkboxes re-apply the row value', () => {
     expect(await recycles(item => page.acCanOwner(item))).to.equal(false);
   });
 });
+
+describe('add-edit-access-control adding directory search results', () => {
+  it('maps PrincipalId and OnPremisesSid onto Pid and Sid for both Entra and SID-only AD results', async () => {
+    const el = (await mount([])) as Host & {
+      addUser(): void;
+      Privileges?: Array<{
+        Name?: string;
+        Pid?: string;
+        Sid?: string;
+        Allow?: number;
+        Deny?: number;
+      }>;
+    };
+    const combo = el.shadowRoot?.getElementById('searchResults') as
+      | (HTMLElement & { selectedItem: unknown })
+      | null;
+    expect(combo, 'searchResults combo-box').to.not.equal(null);
+
+    combo!.selectedItem = {
+      DisplayName: 'Alice Example',
+      Username: 'alice',
+      PrincipalId: 'entra-oid-1',
+      OnPremisesSid: 'S-1-5-21-1001'
+    };
+    el.addUser();
+
+    combo!.selectedItem = {
+      DisplayName: 'Windows AD Only',
+      Username: 'aduser',
+      OnPremisesSid: 'S-1-5-21-2002'
+    };
+    el.addUser();
+
+    expect(el.Privileges).to.have.lengthOf(2);
+    expect(el.Privileges![0].Name).to.equal('Alice Example');
+    expect(el.Privileges![0].Pid).to.equal('entra-oid-1');
+    expect(el.Privileges![0].Sid).to.equal('S-1-5-21-1001');
+    expect(el.Privileges![1].Name).to.equal('Windows AD Only');
+    expect(el.Privileges![1].Pid).to.equal(undefined);
+    expect(el.Privileges![1].Sid).to.equal('S-1-5-21-2002');
+  });
+});
