@@ -231,13 +231,14 @@ To update the workflow:
 
 ## Auto-merge Maintenance PRs (`auto-merge-maintenance-prs.yml`)
 
-Automatically approves (where repository permissions allow) and enables GitHub
-native auto-merge (`--auto --squash --delete-branch`) for low-risk maintenance
-PRs targeting `main`:
+Enables GitHub native auto-merge (`--auto --squash --delete-branch`) for
+low-risk maintenance PRs targeting `main` so they merge automatically once all
+required checks pass, required approvals are met, and the merge is clean:
 
 - **Dependabot minor and patch updates** (`version-update:semver-patch`,
-  `version-update:semver-minor`). Major version updates (`semver-major`) are
-  intentionally skipped and remain manual.
+  `version-update:semver-minor`, plus same-major fallback for grouped security
+  updates). Major version updates (`semver-major`) are intentionally skipped
+  and remain manual.
 - **Azure DevOps Build spec refresh PRs** (`chore/ado-build-spec-refresh`
   authored by `github-actions[bot]`), verified to contain only refresh commits
   touching `src/dorc-web/src/apis/` or `src/Dorc.AzureDevOps/`.
@@ -252,10 +253,10 @@ and leaves them open for manual conflict resolution.
 
 1. **Settings → General → Pull Requests → Allow auto-merge** — required so
    `gh pr merge --auto` can arm native auto-merge.
-2. **Settings → Actions → General → Workflow permissions → Allow GitHub Actions
-   to create and approve pull requests** — recommended so Dependabot
-   minor/patch PRs can be auto-approved without manual review. Without this,
-   auto-merge is still armed and merges automatically once a reviewer approves.
+
+Note: organization policy prevents `GITHUB_TOKEN` from approving pull requests,
+so the workflow arms auto-merge without attempting bot approval; once a
+reviewer approves and checks pass, GitHub merges the PR automatically.
 
 A manual **Actions → Auto-merge maintenance PRs → Run workflow** dispatch is
 also available to sweep already-open eligible PRs targeting `main` immediately
