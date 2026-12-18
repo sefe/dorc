@@ -163,6 +163,13 @@ jobs:
         Note: pull requests opened with `GITHUB_TOKEN` do not start further
         workflow runs. Close and reopen this pull request to run the build
         against it.'
+
+          # Arm GitHub auto-merge so the PR merges automatically once checks pass
+          # and a reviewer approves it. Best-effort: do not fail the refresh job
+          # if repository auto-merge is not yet enabled.
+          if ! gh pr merge "$BRANCH" --auto --squash --delete-branch; then
+            echo "::warning::Could not arm auto-merge on $BRANCH (verify 'Allow auto-merge' is enabled in repository settings)."
+          fi
         else
           echo "An open pull request for $BRANCH already exists; pushed the update to it."
         fi
