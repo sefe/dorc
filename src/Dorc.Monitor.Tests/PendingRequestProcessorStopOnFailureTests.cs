@@ -94,6 +94,7 @@ namespace Dorc.Monitor.Tests
                 mockEventsPublisher,
                 mockNotificationSink,
                 mockGitHubArtifactDownloader,
+                Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>(),
                 componentsPersistentSource: mockComponentsPersistentSource);
         }
 
@@ -687,6 +688,7 @@ namespace Dorc.Monitor.Tests
                 mockEventsPublisher,
                 mockNotificationSink,
                 mockGitHubArtifactDownloader,
+                Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>(),
                 componentsPersistentSource: null);
 
             mockRequestsPersistentSource.GetDeploymentResultsForRequest(100)
