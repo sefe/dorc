@@ -12,11 +12,11 @@ namespace Dorc.Core.Tests
         private static string GetRepoRoot()
         {
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
-            while (dir != null && !Directory.Exists(Path.Join(dir.FullName, "src", "Setup.Dorc")))
+            while (dir != null && !Directory.Exists(Path.Join(dir.FullName, "src", "Setup.Dorc.Api")))
             {
                 dir = dir.Parent;
             }
-            Assert.IsNotNull(dir, "Could not locate repository root containing src\\Setup.Dorc");
+            Assert.IsNotNull(dir, "Could not locate repository root containing src\\Setup.Dorc.Api");
             return dir.FullName;
         }
 
@@ -32,7 +32,7 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void RequestApiWxs_ProdAndNonProd_HaveSymmetricJsonTransformsAndProdUserAccount()
         {
-            var path = JoinUnderRoot(GetRepoRoot(), "src", "Setup.Dorc", "Web", "RequestApi", "RequestApi.wxs");
+            var path = JoinUnderRoot(GetRepoRoot(), "src", "Setup.Dorc.Api", "RequestApi.wxs");
             var doc = XDocument.Load(path);
 
             var prodPool = doc.Descendants(IisNs + "WebAppPool")
@@ -61,7 +61,7 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void DOrcWebWxs_ProdAppPool_ReferencesDOrcWebServiceUserProd()
         {
-            var path = JoinUnderRoot(GetRepoRoot(), "src", "Setup.Dorc", "Web", "Orchestrator", "DOrcWeb.wxs");
+            var path = JoinUnderRoot(GetRepoRoot(), "src", "Setup.Dorc.Web", "Web", "Orchestrator", "DOrcWeb.wxs");
             var doc = XDocument.Load(path);
 
             var prodPool = doc.Descendants(IisNs + "WebAppPool")
@@ -77,7 +77,7 @@ namespace Dorc.Core.Tests
         [DataRow("DeployCopyEnvBuild.wxs")]
         public void CliToolsWxs_StampAllFourDorcApiOAuthProperties(string wxsFileName)
         {
-            var path = JoinUnderRoot(GetRepoRoot(), "src", "Setup.Dorc", "Tools", wxsFileName);
+            var path = JoinUnderRoot(GetRepoRoot(), "src", "Setup.Dorc.Cli", wxsFileName);
             var doc = XDocument.Load(path);
 
             var elementPaths = doc.Descendants(JsonNs + "JsonFile")
@@ -117,8 +117,10 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public void SetupDorcWxs_JsonFileIds_AreGloballyUniqueAcrossAllFragments()
         {
-            var setupDorcRoot = JoinUnderRoot(GetRepoRoot(), "src", "Setup.Dorc");
-            var wxsFiles = Directory.GetFiles(setupDorcRoot, "*.wxs", SearchOption.AllDirectories);
+            var srcRoot = JoinUnderRoot(GetRepoRoot(), "src");
+            var wxsFiles = Directory.GetDirectories(srcRoot, "Setup.Dorc.*")
+                .SelectMany(dir => Directory.GetFiles(dir, "*.wxs", SearchOption.AllDirectories))
+                .ToArray();
 
             var allIds = new List<(string Id, string File)>();
             foreach (var wxsFile in wxsFiles)
@@ -128,7 +130,7 @@ namespace Dorc.Core.Tests
                     .Select(jsonFile => (string?)jsonFile.Attribute("Id"))
                     .Where(id => !string.IsNullOrWhiteSpace(id)))
                 {
-                    allIds.Add((id!, Path.GetRelativePath(setupDorcRoot, wxsFile)));
+                    allIds.Add((id!, Path.GetRelativePath(srcRoot, wxsFile)));
                 }
             }
 

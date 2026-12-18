@@ -3,6 +3,7 @@
     "DOrc Acceptance Testing"
   ],
   "ServerType": "WebServer",
+  "Services": [],
   "Parameters": [
     {
       "MSIParameter": "SERVICE.PASSWORD",
