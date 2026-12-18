@@ -58,6 +58,7 @@ jobs:
       - name: Evaluate and auto-merge eligible maintenance PRs
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           TARGET_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
           ADO_SPEC_COMMIT_SUBJECT: 'Refresh Azure DevOps Build spec and regenerate client'
