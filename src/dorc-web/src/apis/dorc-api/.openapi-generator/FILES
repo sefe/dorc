@@ -6,6 +6,7 @@ apis/ApiConfigApi.ts
 apis/ApiRegistrationAuditApi.ts
 apis/ApiRootApi.ts
 apis/BundledRequestsApi.ts
+apis/ChangeRequestApi.ts
 apis/CloudResourceAuditApi.ts
 apis/ConfigValuesApi.ts
 apis/ContainerAuditApi.ts
@@ -90,6 +91,7 @@ models/BundledRequestsApiModel.ts
 models/CatalogEnvironmentInputsApiModel.ts
 models/CatalogUpgradePreviewApiModel.ts
 models/CatalogUpgradeRequestApiModel.ts
+models/ChangeRequestValidationResult.ts
 models/CloneEnvironmentRequest.ts
 models/CloudResourceApiModel.ts
 models/ComponentApiModel.ts
@@ -100,6 +102,8 @@ models/ConfigValueApiModel.ts
 models/ContainerApiModel.ts
 models/CopyEnvBuildDto.ts
 models/CopyEnvBuildResponseDto.ts
+models/CreateChangeRequestInput.ts
+models/CreateChangeRequestResult.ts
 models/DaemonApiModel.ts
 models/DaemonAuditApiModel.ts
 models/DaemonObservationApiModel.ts
