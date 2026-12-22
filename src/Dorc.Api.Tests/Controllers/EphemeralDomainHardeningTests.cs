@@ -348,19 +348,10 @@ namespace Dorc.Api.Tests.Controllers
             _security.CanModifyEnvironment(_user, "eph-cancelling").Returns(true);
 
             var applyDetails = "<DeploymentRequestDetail><Components><string>Postgres</string></Components><Properties /></DeploymentRequestDetail>";
-            _requests.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false).Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requests.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                false).Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requests.GetRequestsWithStatus(
-                DeploymentRequestStatus.Cancelling,
-                false).Returns(new[]
+            _requests.GetRequestsForEnvironmentWithStatuses(
+                "eph-cancelling",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true).Returns(new[]
             {
                 new DeploymentRequestApiModel { Id = 777, EnvironmentName = "eph-cancelling", Status = "Cancelling", RequestDetails = applyDetails }
             });
@@ -394,6 +385,8 @@ namespace Dorc.Api.Tests.Controllers
 
             Assert.Contains(typeof(IEphemeralTeardownPlanner), serviceTypes);
             Assert.Contains(typeof(IEphemeralRequestActivityReader), serviceTypes);
+            var activityReaderDescriptor = registry.Single(d => d.ServiceType == typeof(IEphemeralRequestActivityReader));
+            Assert.AreEqual(Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, activityReaderDescriptor.Lifetime);
             Assert.Contains(typeof(IParameterValidator), serviceTypes);
             Assert.Contains(typeof(IDeploymentRequestDetailSerializer), serviceTypes);
             Assert.Contains(typeof(IEphemeralAccessAuthorizer), serviceTypes);
@@ -955,7 +948,10 @@ namespace Dorc.Api.Tests.Controllers
             _environments.GetEnvironment("eph-failed-active").Returns(failedEnv);
             _security.CanModifyEnvironment(_user, "eph-failed-active").Returns(true);
             var serializer = new DeploymentRequestDetailSerializer();
-            _requests.GetRequestsWithStatus(DeploymentRequestStatus.Running, false).Returns(new[]
+            _requests.GetRequestsForEnvironmentWithStatuses(
+                "eph-failed-active",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true).Returns(new[]
             {
                 new DeploymentRequestApiModel
                 {
@@ -1113,6 +1109,292 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsNotNull(inheritedHostsProp);
             StringAssert.Contains(inheritedHostsProp.PropertyValue, "comp-a-shared-host");
             StringAssert.Contains(inheritedHostsProp.PropertyValue, "raw-base-shared-cluster");
+        }
+
+        [TestMethod]
+        public void CollectInheritedSharedHostNames_IncludesSiblingProjectsOnBaseEnvironment_AndFailsClosedOnCorruptInputsJson()
+        {
+            var baseEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "Shared-Dev",
+                IsEphemeral = false,
+                EnvironmentIsProd = false
+            };
+            var targetComp = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "AlphaDb",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog
+            };
+            var siblingComp = new ComponentApiModel
+            {
+                ComponentId = 201,
+                ComponentName = "BetaBus",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog
+            };
+
+            _environments.GetEnvironment(20, _user).Returns(baseEnv);
+            _environments.GetMappedProjects("Shared-Dev").Returns(new[]
+            {
+                new ProjectApiModel { ProjectId = 10, ProjectName = "Alpha" },
+                new ProjectApiModel { ProjectId = 20, ProjectName = "Beta" }
+            });
+            _projects.GetComponentsForProject(10).Returns(new[] { targetComp });
+            _projects.GetComponentsForProject(20).Returns(new[] { siblingComp });
+            _requests.GetCatalogEnvironmentInputs(101, 20).Returns(new CatalogEnvironmentInputs
+            {
+                ComponentId = 101,
+                EnvironmentId = 20,
+                InputsJson = "{\"service_name\":\"alpha-host\"}"
+            });
+            _requests.GetCatalogEnvironmentInputs(201, 20).Returns(new CatalogEnvironmentInputs
+            {
+                ComponentId = 201,
+                EnvironmentId = 20,
+                InputsJson = "{\"service_name\":\"beta-sibling-host\"}"
+            });
+
+            var resolver = new EphemeralParameterResolver(
+                _projects,
+                _environments,
+                _requests,
+                new ParameterValidator());
+
+            var hosts = resolver.CollectInheritedSharedHostNames(20, new[] { targetComp }, _user);
+            Assert.Contains("alpha-host", hosts);
+            Assert.Contains("beta-sibling-host", hosts);
+
+            // Corrupt InputsJson must fail closed with InvalidOperationException naming component ID and base env
+            _requests.GetCatalogEnvironmentInputs(201, 20).Returns(new CatalogEnvironmentInputs
+            {
+                ComponentId = 201,
+                EnvironmentId = 20,
+                InputsJson = "{corrupt-json"
+            });
+
+            var ex = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                resolver.CollectInheritedSharedHostNames(20, new[] { targetComp }, _user));
+            StringAssert.Contains(ex.Message, "201");
+            StringAssert.Contains(ex.Message, "Shared-Dev");
+        }
+
+        [TestMethod]
+        public async Task ProvisionPlanBuilder_ComputesInheritedSharedHostNamesOncePerProvisionPlan()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "Postgres",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-service-bus",
+                TerraformTemplateVersion = "1.0.0",
+                IsEnabled = true
+            };
+            var baseEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "Traveler-Dev",
+                IsEphemeral = false,
+                EnvironmentIsProd = false
+            };
+
+            _projects.GetProject(10).Returns(project);
+            _security.CanModifyProject(_user, "Traveler").Returns(true);
+            _environments.GetEnvironment(20, _user).Returns(baseEnv);
+            _security.CanModifyEnvironment(_user, "Traveler-Dev").Returns(true);
+            _security.IsEnvironmentOwnerOrAdmin(_user, "Traveler-Dev").Returns(true);
+            _environments.GetEphemeralEnvironments(user: null).Returns(Array.Empty<EnvironmentApiModel>());
+            _catalog.GetAsync("azure-service-bus", "1.0.0", Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<TerraformTemplateManifest?>(CreateServiceBusManifest()));
+
+            var authorizer = new EphemeralAccessAuthorizer(_security, _environments, _projects, _roles, null, _claimsReader);
+            var paramResolver = Substitute.For<IEphemeralParameterResolver>();
+            paramResolver.GetProjectComponentsById(10).Returns(new Dictionary<int, ComponentApiModel> { [101] = component });
+            paramResolver.GetTargetComponents(10, null, true).Returns(new List<ComponentApiModel> { component });
+            paramResolver.CollectInheritedSharedHostNames(20, Arg.Any<IEnumerable<ComponentApiModel>>(), _user)
+                .Returns(new[] { "shared-host-once" });
+            paramResolver.GetBaseEnvironmentParameterValues(101, 20, _user, out Arg.Any<HashSet<string>>())
+                .Returns(ci =>
+                {
+                    ci[3] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+                });
+            paramResolver.BuildComponentPreview(
+                    component,
+                    Arg.Any<TerraformTemplateManifest>(),
+                    "eph-once",
+                    project,
+                    "ephemeral",
+                    Arg.Any<IReadOnlyDictionary<string, string?>>(),
+                    Arg.Any<IReadOnlyDictionary<string, string?>>(),
+                    Arg.Any<HashSet<string>>())
+                .Returns(new EphemeralComponentParameterPreviewApiModel
+                {
+                    ComponentId = 101,
+                    ComponentName = "Postgres",
+                    TemplateName = "azure-service-bus",
+                    ResolvedParameters = new Dictionary<string, string> { ["create_service"] = "false", ["service_name"] = "shared-host-once" }
+                });
+            paramResolver.ValidateResolvedComponentParameters(
+                    component,
+                    Arg.Any<TerraformTemplateManifest>(),
+                    Arg.Any<IReadOnlyDictionary<string, string>>(),
+                    Arg.Any<IReadOnlyCollection<string>?>())
+                .Returns((string?)null);
+
+            var builder = new EphemeralProvisionPlanBuilder(
+                _environments,
+                _templates,
+                _projects,
+                _catalog,
+                authorizer,
+                paramResolver);
+
+            var outcome = await builder.BuildProvisionPlanAsync(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    EnvironmentName = "eph-once",
+                    BaseEnvironmentId = 20
+                },
+                _user,
+                CancellationToken.None);
+
+            Assert.AreEqual(EphemeralOutcomeKind.Ok, outcome.Kind);
+            paramResolver.Received(1).CollectInheritedSharedHostNames(20, Arg.Any<IEnumerable<ComponentApiModel>>(), _user);
+            CollectionAssert.AreEqual(new[] { "shared-host-once" }, outcome.Value!.InheritedSharedHostNames.ToList());
+        }
+
+        [TestMethod]
+        public async Task Teardown_WhenCancelled_DoesNotMarkTeardownFailed_AndPersistsRetainWithForceDeleteSentinel()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 81,
+                EnvironmentName = "eph-cancel-policy",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            string? previousState;
+            _environments.GetEnvironment("eph-cancel-policy").Returns(env);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(81, false, Arg.Any<DateTime>(), out previousState, false)
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-cancel-policy").Returns(true);
+            _environments.GetMappedProjects("eph-cancel-policy").Returns(new[]
+            {
+                new ProjectApiModel { ProjectId = 10, ProjectName = "Alpha" }
+            });
+            _projects.GetComponentsForProject(10).Returns(new[]
+            {
+                new ComponentApiModel
+                {
+                    ComponentId = 101,
+                    ComponentName = "AlphaDb",
+                    ComponentType = ComponentType.Terraform,
+                    TerraformSourceType = TerraformSourceType.Catalog,
+                    IsEnabled = true
+                }
+            });
+            _requests.GetProvisionedComponentIdsForEnvironment(81).Returns(new[] { 101 });
+            _requests.GetProvisionedProjectsForComponent(81, 101).Returns(new[] { "Alpha" });
+
+            using var cts = new CancellationTokenSource();
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>())
+                .Returns<Task<RequestStatusDto>>(_ =>
+                {
+                    cts.Cancel();
+                    throw new OperationCanceledException(cts.Token);
+                });
+
+            var controller = CreateController(_roles);
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
+                controller.Teardown(
+                    "eph-cancel-policy",
+                    new EphemeralEnvironmentTeardownRequestApiModel
+                    {
+                        RetainMetadataAfterTeardown = true,
+                        ForceDeleteMetadataOnNoComponents = true
+                    },
+                    cts.Token));
+
+            _environments.Received(1).UpdateEphemeralState(
+                81,
+                EphemeralEnvironmentStates.TearingDown,
+                EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc);
+            _environments.DidNotReceive().UpdateEphemeralState(81, EphemeralEnvironmentStates.TeardownFailed);
+            _environments.DidNotReceive().UpdateEphemeralState("eph-cancel-policy", EphemeralEnvironmentStates.TeardownFailed);
+        }
+
+        [TestMethod]
+        [DataRow("[]")]
+        [DataRow("null")]
+        [DataRow("{\"sku_name\":null}")]
+        [DataRow("{\"ephemeral\":{\"sku_name\":null}}")]
+        [DataRow("{\"ephemeral\":{\"sku_name\":[\"a\"]}}")]
+        [DataRow("{\"sku_name\":[\"a\"]}")]
+        public async Task BlueprintOverrides_RejectNonObjectRootNullValuesAndNonScalarEntries(string invalidJson)
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => EphemeralParameterResolver.ExtractOverrideKeys(invalidJson));
+            Assert.ThrowsExactly<ArgumentException>(() => EphemeralParameterResolver.MergeParameterOverrides(invalidJson, null, "ephemeral"));
+
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" };
+            _projects.GetProject(10).Returns(project);
+            _security.CanModifyProject(_user, "Traveler").Returns(true);
+            var controller = CreateController(_roles);
+
+            var badRequest = await controller.CreateTemplate(
+                new EnvironmentTemplateApiModel
+                {
+                    ProjectId = 10,
+                    Name = "InvalidOverridesTpl",
+                    TierParameterOverridesJson = invalidJson
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(badRequest);
+        }
+
+        [TestMethod]
+        public async Task RequestSubmitter_DestroyInProjectGraph_ChecksGraphOnceAndDoesNotSwallowInvalidOperationException()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "Alpha" };
+            var comp = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "AlphaDb",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                IsEnabled = true
+            };
+            _projects.GetComponentsForProject(10).Returns(new[] { comp });
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>())
+                .Returns<Task<RequestStatusDto>>(_ => throw new InvalidOperationException("Transient API error"));
+
+            var submitter = new EphemeralRequestSubmitter(
+                _requestService,
+                _requests,
+                _projects,
+                _claimsReader,
+                new DeploymentRequestDetailSerializer());
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                submitter.SubmitAsync(
+                    new EphemeralComponentSubmission(
+                        project,
+                        "eph-submit-test",
+                        new[] { comp },
+                        new List<RequestProperty>(),
+                        EnvironmentId: 88,
+                        IsDestroy: true),
+                    _user,
+                    CancellationToken.None));
+
+            _projects.Received(1).GetComponentsForProject(10);
+            _requests.DidNotReceiveWithAnyArgs().SubmitRequest(default!);
         }
     }
 }

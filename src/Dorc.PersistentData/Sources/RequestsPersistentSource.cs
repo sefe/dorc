@@ -108,6 +108,59 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
+        public IEnumerable<DeploymentRequestApiModel> GetRequestsForEnvironmentWithStatuses(
+            string environmentName,
+            IReadOnlyCollection<DeploymentRequestStatus> statuses,
+            bool nonProdOnly = true)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName) || statuses is null || statuses.Count == 0)
+            {
+                return Array.Empty<DeploymentRequestApiModel>();
+            }
+
+            var statusNames = statuses
+                .Select(s => s.ToString())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            using var context = _contextFactory.GetContext();
+            return context.DeploymentRequests.AsNoTracking()
+                .Where(r => r.Environment == environmentName
+                    && (!nonProdOnly || !r.IsProd)
+                    && r.Status != null
+                    && statusNames.Contains(r.Status))
+                .ToList()
+                .Select(MapToDeploymentRequestApiModel)
+                .Where(r => r != null)
+                .ToList();
+        }
+
+        public bool HasRequestWithProperty(string environmentName, string propertyName, string propertyValue)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName)
+                || string.IsNullOrWhiteSpace(propertyName)
+                || string.IsNullOrWhiteSpace(propertyValue))
+            {
+                return false;
+            }
+
+            var trimmedName = propertyName.Trim();
+            var trimmedValue = propertyValue.Trim();
+
+            using var context = _contextFactory.GetContext();
+            var candidates = context.DeploymentRequests
+                .AsNoTracking()
+                .Where(r => r.Environment == environmentName
+                    && r.RequestDetails != null
+                    && r.RequestDetails.Contains(trimmedName)
+                    && r.RequestDetails.Contains(trimmedValue))
+                .Select(r => r.RequestDetails)
+                .ToList();
+
+            return candidates.Any(xml =>
+                TerraformRequestXmlInspector.HasExactPropertyValue(xml, trimmedName, trimmedValue));
+        }
+
         public IEnumerable<DeploymentResultApiModel> GetDeploymentResultsForRequest(int requestId)
         {
             using (var context = _contextFactory.GetContext())

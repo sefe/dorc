@@ -134,12 +134,35 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken = default)
         {
-            var prepared = new List<PreparedCatalogInput>();
             var projectComponents = _parameterResolver.GetProjectComponentsById(project.ProjectId).Values;
             var inheritedSharedHosts = _parameterResolver.CollectInheritedSharedHostNames(
                 baseEnvironmentId,
                 projectComponents,
                 user);
+            return await PrepareCatalogInputsCoreAsync(
+                project,
+                environmentName,
+                resolvedTier,
+                baseEnvironmentId,
+                overrides,
+                activeComponents,
+                inheritedSharedHosts,
+                user,
+                cancellationToken);
+        }
+
+        private async Task<EphemeralOutcome<List<PreparedCatalogInput>>> PrepareCatalogInputsCoreAsync(
+            ProjectApiModel project,
+            string environmentName,
+            string resolvedTier,
+            int? baseEnvironmentId,
+            ValidatedOverrides overrides,
+            IEnumerable<ComponentApiModel> activeComponents,
+            IReadOnlyCollection<string> inheritedSharedHosts,
+            ClaimsPrincipal user,
+            CancellationToken cancellationToken)
+        {
+            var prepared = new List<PreparedCatalogInput>();
             foreach (var component in activeComponents.Where(EphemeralParameterResolver.IsCatalogTerraformComponent))
             {
                 var manifest = await _templateCatalog.GetAsync(
@@ -268,8 +291,20 @@ namespace Dorc.Api.Ephemeral
             var activeComponents = provisionComponents
                 .Concat(validationComponents)
                 .DistinctBy(c => c.ComponentId ?? -1);
-            var catalogInputsOutcome = await PrepareCatalogInputsAsync(
-                project, envName, resolvedTier, baseEnvironmentId, overridesOutcome.Value!, activeComponents, user, cancellationToken);
+            var inheritedSharedHostNames = _parameterResolver.CollectInheritedSharedHostNames(
+                baseEnvironmentId,
+                _parameterResolver.GetProjectComponentsById(project.ProjectId).Values,
+                user);
+            var catalogInputsOutcome = await PrepareCatalogInputsCoreAsync(
+                project,
+                envName,
+                resolvedTier,
+                baseEnvironmentId,
+                overridesOutcome.Value!,
+                activeComponents,
+                inheritedSharedHostNames,
+                user,
+                cancellationToken);
             if (catalogInputsOutcome.Kind != EphemeralOutcomeKind.Ok)
             {
                 return new EphemeralOutcome<EphemeralProvisionPlan>(
@@ -282,11 +317,6 @@ namespace Dorc.Api.Ephemeral
             {
                 return EphemeralOutcome<EphemeralProvisionPlan>.BadRequest(unmatchedError);
             }
-
-            var inheritedSharedHostNames = _parameterResolver.CollectInheritedSharedHostNames(
-                baseEnvironmentId,
-                _parameterResolver.GetProjectComponentsById(project.ProjectId).Values,
-                user);
 
             return EphemeralOutcome<EphemeralProvisionPlan>.Ok(new EphemeralProvisionPlan(
                 request, project, template, envName, resolvedTier, baseEnvironmentId, ttlMinutes,

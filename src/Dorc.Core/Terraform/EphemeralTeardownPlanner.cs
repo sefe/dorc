@@ -1,17 +1,15 @@
 using System.Globalization;
 using System.Xml.Linq;
 using Dorc.ApiModel;
-using Dorc.PersistentData.Sources;
 using Dorc.PersistentData.Sources.Interfaces;
 
 namespace Dorc.Core.Terraform
 {
-    public sealed class EphemeralTeardownPlanner : IEphemeralTeardownPlanner, IEphemeralRequestActivityReader
+    public sealed class EphemeralTeardownPlanner : IEphemeralTeardownPlanner
     {
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
-        private readonly IEphemeralRequestActivityReader _requestActivityReader;
 
         public EphemeralTeardownPlanner(
             IProjectsPersistentSource projectsPersistentSource,
@@ -21,7 +19,6 @@ namespace Dorc.Core.Terraform
             _projectsPersistentSource = projectsPersistentSource;
             _environmentsPersistentSource = environmentsPersistentSource;
             _requestsPersistentSource = requestsPersistentSource;
-            _requestActivityReader = new EphemeralRequestActivityReader(requestsPersistentSource);
         }
 
         public EphemeralTeardownPlan ResolveTeardownPlan(
@@ -60,29 +57,6 @@ namespace Dorc.Core.Terraform
             var batches = BuildReverseOrderBatches(environment.EnvironmentName, selected);
             return new EphemeralTeardownPlan(batches, false);
         }
-
-        public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests() =>
-            _requestActivityReader.GetNonTerminalNonProdRequests();
-
-        public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalRequestsForEnvironment(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
-            _requestActivityReader.GetNonTerminalRequestsForEnvironment(environmentName, nonTerminalRequests);
-
-        public bool HasActiveDestroyRequest(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
-            _requestActivityReader.HasActiveDestroyRequest(environmentName, nonTerminalRequests);
-
-        public IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
-            _requestActivityReader.SelectInFlightNonDestroyRequests(environmentName, nonTerminalRequests);
-
-        public bool HasInFlightCancellingNonDestroyRequests(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
-            _requestActivityReader.HasInFlightCancellingNonDestroyRequests(environmentName, nonTerminalRequests);
 
         List<RequestProperty> IEphemeralTeardownPlanner.BuildDestroyBatchProperties(
             int environmentId,

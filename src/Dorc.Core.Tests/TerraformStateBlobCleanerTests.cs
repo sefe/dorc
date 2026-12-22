@@ -927,6 +927,50 @@ namespace Dorc.Core.Tests
                 }
                 """;
             Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(managedMissingInstancesState));
+
+            const string missingModeWithEmptyInstancesState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "type": "azurerm_resource_group",
+                      "name": "rg",
+                      "instances": []
+                    }
+                  ]
+                }
+                """;
+            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(missingModeWithEmptyInstancesState));
+
+            const string unknownModeWithEmptyInstancesState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "mode": "ephemeral",
+                      "type": "azurerm_key_vault_secret",
+                      "name": "ephemeral_secret",
+                      "instances": []
+                    }
+                  ]
+                }
+                """;
+            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(unknownModeWithEmptyInstancesState));
+
+            const string nonStringModeWithEmptyInstancesState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "mode": 123,
+                      "type": "azurerm_resource_group",
+                      "name": "rg",
+                      "instances": []
+                    }
+                  ]
+                }
+                """;
+            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(nonStringModeWithEmptyInstancesState));
         }
     }
 }

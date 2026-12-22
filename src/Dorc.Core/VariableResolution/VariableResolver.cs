@@ -12,6 +12,7 @@ namespace Dorc.Core.VariableResolution
         private readonly PropertyExpressionEvaluator _expressionEvaluator;
 
         private readonly ConcurrentDictionary<string, VariableValue?> localProperties = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, VariableValue?> _requestSuppliedValues = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, bool> _arrayProperties = new(StringComparer.OrdinalIgnoreCase);
         private readonly ThreadLocal<HashSet<string>> _activeResolutionPath =
             new(() => new HashSet<string>(StringComparer.OrdinalIgnoreCase));
@@ -32,13 +33,16 @@ namespace Dorc.Core.VariableResolution
 
         public bool PropertiesLoaded()
         {
-            return localProperties.Any();
+            return localProperties.Any() || _requestSuppliedValues.Any();
         }
 
         public IDictionary<string, VariableValue> LocalProperties()
         {
-            return localProperties.Keys.AsParallel()
-                .ToDictionary(x => x, GetPropertyValue);
+            return localProperties.Keys
+                .Concat(_requestSuppliedValues.Keys)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .AsParallel()
+                .ToDictionary(x => x, x => GetPropertyValue(x)!);
         }
 
         public IDictionary<string, VariableValue> LoadProperties()
@@ -50,13 +54,17 @@ namespace Dorc.Core.VariableResolution
                     _arrayProperties[propertyValuePair.Key] = true;
                 }
 
-                if (!localProperties.ContainsKey(propertyValuePair.Key))
+                if (!localProperties.ContainsKey(propertyValuePair.Key)
+                    && !_requestSuppliedValues.ContainsKey(propertyValuePair.Key))
                 {
                     SetPropertyValue(propertyValuePair.Key, propertyValuePair.Value.Value);
                 }
             }
 
-            var dictionary = localProperties.Keys.AsParallel()
+            var dictionary = localProperties.Keys
+                .Concat(_requestSuppliedValues.Keys)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .AsParallel()
                 .Select(x => new { Key = x, Value = GetPropertyValue(x) })
                 .Where(x => x.Value != null)
                 .ToDictionary(x => x.Key, x => x.Value!);
@@ -80,13 +88,29 @@ namespace Dorc.Core.VariableResolution
 
             try
             {
+                if (_requestSuppliedValues.TryGetValue(property, out var requestSuppliedValue))
+                {
+                    var isSecureRequest = _propertyValuesPersistentSource.IsCachedPropertySecure(property);
+                    if (IsArrayProperty(property))
+                    {
+                        return ResolveArrayPropertyValue(property, requestSuppliedValue!, isSecureRequest, allowExpressionEvaluation: false);
+                    }
+
+                    if (isSecureRequest)
+                    {
+                        return requestSuppliedValue;
+                    }
+
+                    return EvaluatePropertyValue(requestSuppliedValue);
+                }
+
                 VariableValue? propertyValue;
                 if (localProperties.ContainsKey(property))
                 {
                     var isSecureLocal = _propertyValuesPersistentSource.IsCachedPropertySecure(property);
                     if (IsArrayProperty(property))
                     {
-                        return ResolveArrayPropertyValue(property, localProperties[property], isSecureLocal);
+                        return ResolveArrayPropertyValue(property, localProperties[property]!, isSecureLocal, allowExpressionEvaluation: true);
                     }
 
                     if (isSecureLocal)
@@ -104,7 +128,7 @@ namespace Dorc.Core.VariableResolution
                     var isSecureRepo = repositoryValue.Property?.Secure ?? false;
                     if (repositoryValue.Property is { IsArray: true } || IsArrayProperty(property))
                     {
-                        return ResolveArrayPropertyValue(property, variableValue, isSecureRepo);
+                        return ResolveArrayPropertyValue(property, variableValue, isSecureRepo, allowExpressionEvaluation: true);
                     }
 
                     if (isSecureRepo)
@@ -127,7 +151,11 @@ namespace Dorc.Core.VariableResolution
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to evaluate property '{Property}': {ErrorMessage}", property, ex.Message);
+                _logger.LogError(
+                    ex,
+                    "Failed to evaluate property '{Property}': {ErrorMessage}",
+                    SanitizeForLog(property),
+                    SanitizeForLog(ex.Message));
                 return null;
             }
             finally
@@ -136,13 +164,29 @@ namespace Dorc.Core.VariableResolution
             }
         }
 
+        private static string SanitizeForLog(string? value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return string.Empty;
+            }
+
+            return value
+                .Replace("\r", string.Empty, StringComparison.Ordinal)
+                .Replace("\n", string.Empty, StringComparison.Ordinal);
+        }
+
         private bool IsArrayProperty(string property)
         {
             return _arrayProperties.ContainsKey(property)
                 || _propertyValuesPersistentSource.IsCachedPropertyArray(property);
         }
 
-        private VariableValue ResolveArrayPropertyValue(string property, VariableValue rawVariableValue, bool isSecure)
+        private VariableValue ResolveArrayPropertyValue(
+            string property,
+            VariableValue rawVariableValue,
+            bool isSecure,
+            bool allowExpressionEvaluation)
         {
             if (rawVariableValue.Value is string[] existingStringArray)
             {
@@ -158,11 +202,12 @@ namespace Dorc.Core.VariableResolution
                 }
 
                 var resolvedElements = new List<string>(parsedElements.Length);
-                var isInfluenced = _requestSuppliedProperties.IsInfluenced(property, RawValueOf);
+                var canEvaluateExpression = allowExpressionEvaluation
+                    && !_requestSuppliedProperties.IsInfluenced(property, RawValueOf);
                 foreach (var element in parsedElements)
                 {
                     var evaluatedElement = EvaluatePropertyValue(new VariableValue { Value = element, Type = typeof(string) })!;
-                    var elementObject = !isInfluenced
+                    var elementObject = canEvaluateExpression
                         ? _expressionEvaluator.Evaluate(evaluatedElement.Value)
                         : evaluatedElement.Value;
 
@@ -186,7 +231,7 @@ namespace Dorc.Core.VariableResolution
             }
 
             var evaluated = EvaluatePropertyValue(rawVariableValue)!;
-            var evaluatedObject = !_requestSuppliedProperties.IsInfluenced(property, RawValueOf)
+            var evaluatedObject = allowExpressionEvaluation && !_requestSuppliedProperties.IsInfluenced(property, RawValueOf)
                 ? _expressionEvaluator.Evaluate(evaluated.Value)
                 : evaluated.Value;
 
@@ -220,6 +265,12 @@ namespace Dorc.Core.VariableResolution
 
         public void SetPropertyValue(string property, VariableValue? value)
         {
+            if (_requestSuppliedValues.ContainsKey(property))
+            {
+                _requestSuppliedValues[property] = value;
+                return;
+            }
+
             if (localProperties.TryAdd(property, value))
             {
                 return;
@@ -241,7 +292,10 @@ namespace Dorc.Core.VariableResolution
             // The mark is applied before the value is stored, so a concurrent reader can see
             // the property marked but not yet set, never set but not yet marked.
             _requestSuppliedProperties.Mark(property);
-            SetPropertyValue(property, value);
+            value ??= string.Empty;
+            var variableValue = new VariableValue { Value = value, Type = value.GetType() };
+            localProperties.TryRemove(property, out _);
+            _requestSuppliedValues[property] = variableValue;
         }
 
         /// <summary>
@@ -251,6 +305,11 @@ namespace Dorc.Core.VariableResolution
         /// </summary>
         private string? RawValueOf(string property)
         {
+            if (_requestSuppliedValues.TryGetValue(property, out var requestStored) && requestStored?.Value is string reqRaw)
+            {
+                return reqRaw;
+            }
+
             if (localProperties.TryGetValue(property, out var stored) && stored?.Value is string raw)
             {
                 return raw;

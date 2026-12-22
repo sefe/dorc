@@ -12,6 +12,7 @@ namespace Dorc.Core.Tests
         private IEnvironmentsPersistentSource _environmentsSource = null!;
         private IRequestsPersistentSource _requestsSource = null!;
         private EphemeralTeardownPlanner _planner = null!;
+        private EphemeralRequestActivityReader _activityReader = null!;
 
         [TestInitialize]
         public void Initialize()
@@ -28,30 +29,14 @@ namespace Dorc.Core.Tests
                 .Returns(Array.Empty<int>());
             _requestsSource.GetProvisionedProjectsForComponent(Arg.Any<int>(), Arg.Any<int>())
                 .Returns(Array.Empty<string>());
-            _requestsSource.GetRequestsWithStatus(
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<bool>())
-                .Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requestsSource.GetRequestsWithStatus(
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<bool>())
-                .Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requestsSource.GetRequestsWithStatus(
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<DeploymentRequestStatus>(),
-                    Arg.Any<bool>())
-                .Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requestsSource.GetRequestsWithStatus(
-                    Arg.Any<DeploymentRequestStatus>(),
+            _requestsSource.GetRequestsForEnvironmentWithStatuses(
+                    Arg.Any<string>(),
+                    Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
                     Arg.Any<bool>())
                 .Returns(Array.Empty<DeploymentRequestApiModel>());
 
             _planner = new EphemeralTeardownPlanner(_projectsSource, _environmentsSource, _requestsSource);
+            _activityReader = new EphemeralRequestActivityReader(_requestsSource);
         }
 
         [TestMethod]
@@ -343,56 +328,60 @@ namespace Dorc.Core.Tests
             const string destroyXml = "<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair></Properties></DeploymentRequestDetail>";
             const string applyXml = "<DeploymentRequestDetail><Properties /></DeploymentRequestDetail>";
 
-            _requestsSource.GetRequestsWithStatus(
-                    DeploymentRequestStatus.Pending,
-                    DeploymentRequestStatus.Running,
-                    DeploymentRequestStatus.Requesting,
-                    DeploymentRequestStatus.WaitingConfirmation,
-                    isProd: false)
+            _requestsSource.GetRequestsForEnvironmentWithStatuses(
+                    "eph-50",
+                    Arg.Is<IReadOnlyCollection<DeploymentRequestStatus>>(s =>
+                        s.Contains(DeploymentRequestStatus.Pending)
+                        && s.Contains(DeploymentRequestStatus.Running)
+                        && s.Contains(DeploymentRequestStatus.Requesting)
+                        && s.Contains(DeploymentRequestStatus.WaitingConfirmation)
+                        && s.Contains(DeploymentRequestStatus.Confirmed)
+                        && s.Contains(DeploymentRequestStatus.Paused)
+                        && s.Contains(DeploymentRequestStatus.Restarting)
+                        && s.Contains(DeploymentRequestStatus.Cancelling)),
+                    nonProdOnly: true)
                 .Returns(new[]
                 {
                     new DeploymentRequestApiModel { Id = 1, EnvironmentName = "eph-50", Status = "Pending", RequestDetails = applyXml },
                     new DeploymentRequestApiModel { Id = 2, EnvironmentName = "eph-50", Status = "Running", RequestDetails = applyXml },
                     new DeploymentRequestApiModel { Id = 3, EnvironmentName = "eph-50", Status = "Requesting", RequestDetails = applyXml },
-                    new DeploymentRequestApiModel { Id = 4, EnvironmentName = "other-env", Status = "Running", RequestDetails = applyXml },
-                    new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-50", Status = "Running", RequestDetails = destroyXml }
-                });
-            _requestsSource.GetRequestsWithStatus(
-                    DeploymentRequestStatus.Confirmed,
-                    DeploymentRequestStatus.Paused,
-                    DeploymentRequestStatus.Restarting,
-                    isProd: false)
-                .Returns(new[]
-                {
+                    new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-50", Status = "Running", RequestDetails = destroyXml },
                     new DeploymentRequestApiModel { Id = 6, EnvironmentName = "eph-50", Status = "Paused", RequestDetails = applyXml },
+                    new DeploymentRequestApiModel { Id = 7, EnvironmentName = "eph-50", Status = "Cancelling", RequestDetails = applyXml },
                     new DeploymentRequestApiModel { Id = 8, EnvironmentName = "eph-50", Status = "Restarting", RequestDetails = applyXml }
                 });
-            _requestsSource.GetRequestsWithStatus(
-                    DeploymentRequestStatus.Cancelling,
-                    isProd: false)
+            _requestsSource.GetRequestsForEnvironmentWithStatuses(
+                    "other-env",
+                    Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                    nonProdOnly: true)
                 .Returns(new[]
                 {
-                    new DeploymentRequestApiModel { Id = 7, EnvironmentName = "eph-50", Status = "Cancelling", RequestDetails = applyXml }
+                    new DeploymentRequestApiModel { Id = 4, EnvironmentName = "other-env", Status = "Running", RequestDetails = applyXml }
                 });
 
-            Assert.HasCount(8, _planner.GetNonTerminalNonProdRequests());
+            Assert.HasCount(7, _activityReader.GetNonTerminalNonProdRequests("eph-50"));
+            Assert.IsEmpty(_activityReader.GetNonTerminalNonProdRequests(" "));
+            _requestsSource.Received(1).GetRequestsForEnvironmentWithStatuses(
+                "eph-50",
+                EphemeralRequestActivityReader.NonTerminalRequestStatuses,
+                nonProdOnly: true);
 
-            // Snapshot overload avoids repeated full status scans
-            var envSnapshot = _planner.GetNonTerminalRequestsForEnvironment("eph-50");
+            // Snapshot overload avoids repeated SQL queries
+            var envSnapshot = _activityReader.GetNonTerminalRequestsForEnvironment("eph-50");
             Assert.HasCount(7, envSnapshot);
-            Assert.IsTrue(_planner.HasActiveDestroyRequest("eph-50", envSnapshot));
-            Assert.IsFalse(_planner.HasActiveDestroyRequest("other-env", envSnapshot));
-            Assert.IsTrue(_planner.HasInFlightCancellingNonDestroyRequests("eph-50", envSnapshot));
-            Assert.IsFalse(_planner.HasInFlightCancellingNonDestroyRequests("other-env", envSnapshot));
+            Assert.IsTrue(_activityReader.HasActiveDestroyRequest("eph-50", envSnapshot));
+            Assert.IsFalse(_activityReader.HasActiveDestroyRequest("other-env", envSnapshot));
+            Assert.IsTrue(_activityReader.HasInFlightCancellingNonDestroyRequests("eph-50", envSnapshot));
+            Assert.IsFalse(_activityReader.HasInFlightCancellingNonDestroyRequests("other-env", envSnapshot));
 
-            Assert.IsTrue(_planner.HasActiveDestroyRequest("eph-50"));
-            Assert.IsFalse(_planner.HasActiveDestroyRequest("other-env"));
-            Assert.IsTrue(_planner.HasInFlightCancellingNonDestroyRequests("eph-50"));
-            Assert.IsFalse(_planner.HasInFlightCancellingNonDestroyRequests("other-env"));
+            Assert.IsTrue(_activityReader.HasActiveDestroyRequest("eph-50"));
+            Assert.IsFalse(_activityReader.HasActiveDestroyRequest("other-env"));
+            Assert.IsTrue(_activityReader.HasInFlightCancellingNonDestroyRequests("eph-50"));
+            Assert.IsFalse(_activityReader.HasInFlightCancellingNonDestroyRequests("other-env"));
 
-            var decisions = _planner.SelectInFlightNonDestroyRequests("eph-50", envSnapshot);
+            var decisions = _activityReader.SelectInFlightNonDestroyRequests("eph-50", envSnapshot);
             Assert.HasCount(6, decisions);
-            Assert.HasCount(6, _planner.SelectInFlightNonDestroyRequests("eph-50"));
+            Assert.HasCount(6, _activityReader.SelectInFlightNonDestroyRequests("eph-50"));
 
             var pending = decisions.Single(d => d.Request.Id == 1);
             Assert.AreEqual(DeploymentRequestStatus.Cancelled, pending.NextStatus);

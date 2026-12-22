@@ -232,7 +232,7 @@ namespace Dorc.Terraform.Catalog
                 errors.Add(new ParameterValidationError(
                     "create_service",
                     ParameterValidationErrorKind.NotAllowed,
-                    "Cannot set create_service = true for ephemeral or low-tier environments without an ephemeral-scoped service_name."));
+                    "Cannot set create_service = true for ephemeral environments without an ephemeral-scoped service_name."));
                 return;
             }
 
@@ -244,7 +244,7 @@ namespace Dorc.Terraform.Catalog
                 errors.Add(new ParameterValidationError(
                     "create_service",
                     ParameterValidationErrorKind.NotAllowed,
-                    $"Cannot set create_service = true for ephemeral or low-tier environments with non-ephemeral or shared service_name '{serviceName}'."));
+                    $"Cannot set create_service = true for ephemeral environments with non-ephemeral or shared service_name '{serviceName}'."));
             }
         }
 

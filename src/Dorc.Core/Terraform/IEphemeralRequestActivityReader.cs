@@ -4,7 +4,7 @@ namespace Dorc.Core.Terraform
 {
     public interface IEphemeralRequestActivityReader
     {
-        IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests();
+        IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests(string environmentName);
 
         IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalRequestsForEnvironment(
             string environmentName,

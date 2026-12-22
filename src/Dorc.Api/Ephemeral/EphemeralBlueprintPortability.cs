@@ -427,9 +427,10 @@ namespace Dorc.Api.Ephemeral
                             target.TierParameterOverrides[prop.Name] = tierMap;
                         }
                     }
-                    else if (EphemeralParameterResolver.ReadPrimitiveJsonValue(prop.Value) is { } val)
+                    else
                     {
-                        target.GlobalParameterOverrides[prop.Name] = val;
+                        target.GlobalParameterOverrides[prop.Name] =
+                            EphemeralParameterResolver.ReadPrimitiveJsonValue(prop.Value);
                     }
                 }
 
@@ -451,11 +452,7 @@ namespace Dorc.Api.Ephemeral
             var tierMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var nested in tierElement.EnumerateObject())
             {
-                var val = EphemeralParameterResolver.ReadPrimitiveJsonValue(nested.Value);
-                if (val is not null)
-                {
-                    tierMap[nested.Name] = val;
-                }
+                tierMap[nested.Name] = EphemeralParameterResolver.ReadPrimitiveJsonValue(nested.Value);
             }
 
             return tierMap;

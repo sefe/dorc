@@ -105,6 +105,7 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var requestProperties = CopyRequestPropertiesWithEnvironmentId(
                 submission.RequestProperties,
                 submission.EnvironmentId);
@@ -237,49 +238,37 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
-            if (submission.IsDestroy && HasRetiredComponentsInKnownProjectGraph(submission))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (submission.IsDestroy && HasComponentsOutsideProjectGraph(submission))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 return SubmitPinnedDestroyFallback(requestDto, submission, requestProperties, user);
             }
 
-            try
-            {
-                return await _requestService.CreateRequestAsync(requestDto, user, cancellationToken);
-            }
-            catch (InvalidOperationException) when (submission.IsDestroy && IsMissingFromProjectComponentGraph(submission))
-            {
-                return SubmitPinnedDestroyFallback(requestDto, submission, requestProperties, user);
-            }
+            return await _requestService.CreateRequestAsync(requestDto, user, cancellationToken);
         }
 
-        private bool HasRetiredComponentsInKnownProjectGraph(EphemeralComponentSubmission submission)
+        private bool HasComponentsOutsideProjectGraph(EphemeralComponentSubmission submission)
         {
-            var currentNames = GetCurrentProjectComponentNames(submission.Project);
-            return currentNames.Count > 0 && submission.Components.Any(c =>
-                !string.IsNullOrWhiteSpace(c.ComponentName) && !currentNames.Contains(c.ComponentName));
-        }
+            var components = submission.Project.ProjectId > 0
+                ? _projectsPersistentSource.GetComponentsForProject(submission.Project.ProjectId)
+                : _projectsPersistentSource.GetComponentsForProject(submission.Project.ProjectName);
+            var flattened = components is null
+                ? new List<ComponentApiModel>()
+                : EphemeralParameterResolver.FlattenComponents(components).ToList();
 
-        private bool IsMissingFromProjectComponentGraph(EphemeralComponentSubmission submission)
-        {
-            var currentNames = GetCurrentProjectComponentNames(submission.Project);
-            return submission.Components.Any(c =>
-                !string.IsNullOrWhiteSpace(c.ComponentName) && !currentNames.Contains(c.ComponentName));
-        }
-
-        private HashSet<string> GetCurrentProjectComponentNames(ProjectApiModel project)
-        {
-            var components = project.ProjectId > 0
-                ? _projectsPersistentSource.GetComponentsForProject(project.ProjectId)
-                : _projectsPersistentSource.GetComponentsForProject(project.ProjectName);
-            if (components is null)
-            {
-                return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            }
-
-            return EphemeralParameterResolver.FlattenComponents(components)
+            var currentIds = flattened
+                .Where(c => c.ComponentId.HasValue)
+                .Select(c => c.ComponentId!.Value)
+                .ToHashSet();
+            var currentNames = flattened
                 .Where(c => !string.IsNullOrWhiteSpace(c.ComponentName))
                 .Select(c => c.ComponentName)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            return submission.Components.Any(c =>
+                (c.ComponentId.HasValue && !currentIds.Contains(c.ComponentId.Value)) ||
+                (!string.IsNullOrWhiteSpace(c.ComponentName) && !currentNames.Contains(c.ComponentName)));
         }
 
         private RequestStatusDto SubmitPinnedDestroyFallback(

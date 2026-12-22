@@ -32,7 +32,20 @@ internal static class TerraformCatalogRequestSnapshot
         if (!string.IsNullOrWhiteSpace(requestDetails))
         {
             foreach (var prop in new DeploymentRequestDetailSerializer().Deserialize(requestDetails).Properties)
+            {
+                if (string.Equals(prop.Name, TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    properties[TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName] = new VariableValue
+                    {
+                        Value = prop.Value,
+                        Type = typeof(string)
+                    };
+                    explicitNames.Add(TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName);
+                    continue;
+                }
+
                 ApplyRequestProperty(component.ComponentName, prop.Name, prop.Value, properties, explicitNames, setUnqualifiedValue: false, markExplicit: fallbackRequestProperties is null);
+            }
         }
 
         if (fallbackRequestProperties is not null)
@@ -48,7 +61,8 @@ internal static class TerraformCatalogRequestSnapshot
             {
                 foreach (var input in snapshotInputs)
                 {
-                    if (explicitNames.Contains(input.Key))
+                    if (explicitNames.Contains(input.Key) ||
+                        TerraformDestroyOperationConstants.IsReservedLifecycleProperty(input.Key))
                         continue;
 
                     ApplyJsonElementInput(input.Key, input.Value, properties);

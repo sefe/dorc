@@ -803,8 +803,13 @@ namespace Dorc.Monitor.RequestProcessors
 
             foreach (var propertyPair in properties)
             {
-                if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(propertyPair.Name) ||
-                    string.Equals(propertyPair.Name, EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, StringComparison.OrdinalIgnoreCase) ||
+                var isInheritedSharedHosts = string.Equals(
+                    propertyPair.Name,
+                    TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                    StringComparison.OrdinalIgnoreCase);
+
+                if ((!isInheritedSharedHosts && TerraformDestroyOperationConstants.IsReservedLifecycleProperty(propertyPair.Name)) ||
+                    string.Equals(propertyPair.Name, TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName, StringComparison.OrdinalIgnoreCase) ||
                     IsComponentScopedPropertyOverride(propertyPair.Name, componentNames))
                 {
                     continue;

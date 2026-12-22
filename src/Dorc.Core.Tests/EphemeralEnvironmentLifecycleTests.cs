@@ -2771,10 +2771,12 @@ namespace Dorc.Core.Tests
             Assert.IsFalse(dbSource.DetachAndDeleteDatabaseIfOrphaned(50, 910, 100));
             Assert.AreEqual(1, sharedDb.Environments.Count);
 
-            // FilterInventoryByDeploymentResult null-DbSet branches when DeploymentResults / Receipts are null
+            // FilterInventoryByDeploymentResult with empty DeploymentResults / Receipts DbSets
             bareContext.TerraformInventoryProvenance.Returns(_ => provenanceSet);
-            bareContext.DeploymentResults.Returns(_ => (DbSet<DeploymentResult>)null!);
-            bareContext.TerraformDeploymentReceipts.Returns(_ => (DbSet<TerraformDeploymentReceipt>)null!);
+            var emptyResultsSet = CreateMockDbSet(new List<DeploymentResult>());
+            var emptyReceiptsSet = CreateMockDbSet(new List<TerraformDeploymentReceipt>());
+            bareContext.DeploymentResults.Returns(_ => emptyResultsSet);
+            bareContext.TerraformDeploymentReceipts.Returns(_ => emptyReceiptsSet);
             Assert.IsTrue(SharedResourceMutation.HasRemainingSameEnvironmentProvenance(
                 bareContext, 50, 100, p => p.CloudResourceId == 810));
 
@@ -3028,7 +3030,9 @@ namespace Dorc.Core.Tests
             };
             var provenance = new List<TerraformInventoryProvenance>
             {
+                new() { EnvironmentId = 400, ComponentId = 501, CloudResourceId = 10, FirstSeenResultId = 201, LastSeenResultId = 201, ResourceIdentifier = "r-proja", ReconciliationState = "Observed", Revision = 1 },
                 new() { EnvironmentId = 400, ComponentId = 501, CloudResourceId = 1, FirstSeenResultId = 202, LastSeenResultId = 202, ResourceIdentifier = "r-projb", ReconciliationState = "Observed", Revision = 1 },
+                new() { EnvironmentId = 400, ComponentId = 501, CloudResourceId = 11, FirstSeenResultId = 999, LastSeenResultId = 999, ResourceIdentifier = "r-unattributed", ReconciliationState = "Observed", Revision = 1 },
                 new() { EnvironmentId = 400, ComponentId = 502, CloudResourceId = 2, FirstSeenResultId = 203, LastSeenResultId = 203, ResourceIdentifier = "r-other", ReconciliationState = "Observed", Revision = 1 }
             };
 
@@ -3044,19 +3048,32 @@ namespace Dorc.Core.Tests
 
             var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
 
-            // Project A has no provenance for SharedComp -> querying and deleting for ProjectA leaves ProjectB untouched
-            Assert.IsEmpty(sut.GetTerraformInventoryProvenanceForComponent(400, 501, "ProjectA"));
-            sut.DeleteTerraformInventoryProvenanceForComponent(400, 501, "ProjectA");
-            Assert.HasCount(2, provenance);
+            // Null/whitespace projectName fails closed: returns 0 rows and deletes nothing
+            Assert.IsEmpty(sut.GetTerraformInventoryProvenanceForComponent(400, 501, null));
+            Assert.IsEmpty(sut.GetTerraformInventoryProvenanceForComponent(400, 501, "   "));
+            sut.DeleteTerraformInventoryProvenanceForComponent(400, 501, null);
+            sut.DeleteTerraformInventoryProvenanceForComponent(400, 501, "   ");
+            Assert.HasCount(4, provenance);
 
-            // Project B's provenance is visible and deletable under ProjectB scope without touching OtherComp
+            // ProjectA sees and deletes ONLY its positively attributed row; unattributed and ProjectB rows survive
+            var projARows = sut.GetTerraformInventoryProvenanceForComponent(400, 501, "ProjectA");
+            Assert.HasCount(1, projARows);
+            Assert.AreEqual(10, projARows[0].CloudResourceId);
+            sut.DeleteTerraformInventoryProvenanceForComponent(400, 501, "ProjectA");
+            Assert.HasCount(3, provenance);
+            Assert.IsTrue(provenance.Any(p => p.CloudResourceId == 1));
+            Assert.IsTrue(provenance.Any(p => p.CloudResourceId == 11));
+            Assert.IsTrue(provenance.Any(p => p.CloudResourceId == 2));
+
+            // ProjectB's provenance is visible and deletable under ProjectB scope without touching unattributed or OtherComp
             Assert.HasCount(1, sut.GetTerraformInventoryProvenanceForComponent(400, 501, "ProjectB"));
-            sut.DeleteTerraformInventoryProvenanceForComponent(0, 501);
-            sut.DeleteTerraformInventoryProvenanceForComponent(400, 0);
-            Assert.HasCount(2, provenance);
+            sut.DeleteTerraformInventoryProvenanceForComponent(0, 501, "ProjectB");
+            sut.DeleteTerraformInventoryProvenanceForComponent(400, 0, "ProjectB");
+            Assert.HasCount(3, provenance);
             sut.DeleteTerraformInventoryProvenanceForComponent(400, 501, "ProjectB");
-            Assert.HasCount(1, provenance);
-            Assert.AreEqual(502, provenance[0].ComponentId);
+            Assert.HasCount(2, provenance);
+            Assert.IsTrue(provenance.Any(p => p.CloudResourceId == 11));
+            Assert.IsTrue(provenance.Any(p => p.ComponentId == 502));
         }
 
         [TestMethod]
@@ -3222,6 +3239,85 @@ namespace Dorc.Core.Tests
             projectsSource.DeleteProject(88);
 
             Assert.IsEmpty(projects);
+        }
+
+        [TestMethod]
+        public void EphemeralTeardownSentinels_AndRequestsEnvironmentQueries_CoverAllThreeSentinelsAndExactPropertyLookup()
+        {
+            Assert.AreEqual(
+                EphemeralTeardownSentinels.DeleteMetadataExpiryUtc,
+                EphemeralTeardownSentinels.GetDeferredTeardownSentinel(retainMetadata: false, forceDeleteOnNoComponents: false));
+            Assert.AreEqual(
+                EphemeralTeardownSentinels.DeleteMetadataExpiryUtc,
+                EphemeralTeardownSentinels.GetDeferredTeardownSentinel(retainMetadata: false, forceDeleteOnNoComponents: true));
+            Assert.AreEqual(
+                EphemeralTeardownSentinels.RetainMetadataExpiryUtc,
+                EphemeralTeardownSentinels.GetDeferredTeardownSentinel(retainMetadata: true, forceDeleteOnNoComponents: false));
+            Assert.AreEqual(
+                EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc,
+                EphemeralTeardownSentinels.GetDeferredTeardownSentinel(retainMetadata: true, forceDeleteOnNoComponents: true));
+
+            Assert.IsTrue(EphemeralTeardownSentinels.IsDeferredTeardownSentinel(EphemeralTeardownSentinels.RetainMetadataExpiryUtc));
+            Assert.IsTrue(EphemeralTeardownSentinels.IsDeferredTeardownSentinel(EphemeralTeardownSentinels.DeleteMetadataExpiryUtc));
+            Assert.IsTrue(EphemeralTeardownSentinels.IsDeferredTeardownSentinel(EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc));
+            Assert.IsFalse(EphemeralTeardownSentinels.IsDeferredTeardownSentinel(DateTime.UtcNow));
+
+            Assert.IsTrue(EphemeralTeardownSentinels.ShouldRetainMetadataForDeferredTeardown(EphemeralTeardownSentinels.RetainMetadataExpiryUtc));
+            Assert.IsTrue(EphemeralTeardownSentinels.ShouldRetainMetadataForDeferredTeardown(EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc));
+            Assert.IsFalse(EphemeralTeardownSentinels.ShouldRetainMetadataForDeferredTeardown(EphemeralTeardownSentinels.DeleteMetadataExpiryUtc));
+
+            Assert.IsTrue(EphemeralTeardownSentinels.ShouldForceDeleteOnNoComponentsForDeferredTeardown(EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc));
+            Assert.IsFalse(EphemeralTeardownSentinels.ShouldForceDeleteOnNoComponentsForDeferredTeardown(EphemeralTeardownSentinels.RetainMetadataExpiryUtc));
+            Assert.IsFalse(EphemeralTeardownSentinels.ShouldForceDeleteOnNoComponentsForDeferredTeardown(EphemeralTeardownSentinels.DeleteMetadataExpiryUtc));
+
+            Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty(
+                TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName));
+            Assert.AreEqual("TeardownPolicy", TerraformDestroyOperationConstants.TeardownPolicyPropertyName);
+            Assert.AreEqual("KeepRecord", TerraformDestroyOperationConstants.TeardownPolicyKeepRecordValue);
+
+            var childXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName}</Name><Value>42</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            var substringXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName}</Name><Value>420</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+
+            Assert.IsTrue(TerraformRequestXmlInspector.TryGetPropertyValue(
+                childXml,
+                TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
+                out var extracted));
+            Assert.AreEqual("42", extracted);
+            Assert.IsFalse(TerraformRequestXmlInspector.TryGetPropertyValue("<broken", "X", out _));
+
+            var requests = new List<DeploymentRequest>
+            {
+                new() { Id = 1, Environment = "eph-q", IsProd = false, Status = DeploymentRequestStatus.Restarting.ToString(), RequestDetails = childXml },
+                new() { Id = 2, Environment = "eph-q", IsProd = true, Status = DeploymentRequestStatus.Running.ToString(), RequestDetails = childXml },
+                new() { Id = 3, Environment = "eph-q", IsProd = false, Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = childXml },
+                new() { Id = 4, Environment = "eph-q", IsProd = false, Status = DeploymentRequestStatus.Failed.ToString(), RequestDetails = substringXml },
+                new() { Id = 5, Environment = "other", IsProd = false, Status = DeploymentRequestStatus.Running.ToString(), RequestDetails = childXml }
+            };
+            var requestsSet = CreateMockDbSet(requests);
+            var context = Substitute.For<IDeploymentContext>();
+            context.DeploymentRequests.Returns(requestsSet);
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+
+            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
+
+            var nonProdActive = sut.GetRequestsForEnvironmentWithStatuses(
+                "eph-q",
+                Dorc.Core.Terraform.EphemeralRequestActivityReader.NonTerminalRequestStatuses,
+                nonProdOnly: true).ToList();
+            Assert.HasCount(1, nonProdActive);
+            Assert.AreEqual(1, nonProdActive[0].Id);
+
+            var allActive = sut.GetRequestsForEnvironmentWithStatuses(
+                "eph-q",
+                Dorc.Core.Terraform.EphemeralRequestActivityReader.NonTerminalRequestStatuses,
+                nonProdOnly: false).ToList();
+            Assert.HasCount(2, allActive);
+
+            Assert.IsTrue(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "42"));
+            Assert.IsTrue(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "420"));
+            Assert.IsFalse(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "4"));
+            Assert.IsFalse(sut.HasRequestWithProperty(" ", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "42"));
         }
     }
 }

@@ -161,31 +161,22 @@ namespace Dorc.Monitor.Tests
             });
             var partialDestroyXml = "<PropertyName>TerraformOperation</PropertyName>";
 
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false)
-                .Returns(new[]
-                {
-                    new DeploymentRequestApiModel { Id = 101, EnvironmentName = "other-env", Status = "Pending", RequestDetails = applyDetails },
-                    new DeploymentRequestApiModel { Id = 102, EnvironmentName = "eph-with-template", Status = "Running", RequestDetails = destroyDetails },
-                    new DeploymentRequestApiModel { Id = 103, EnvironmentName = "eph-with-template", Status = "Running", RequestDetails = applyDetails },
-                    new DeploymentRequestApiModel { Id = 104, EnvironmentName = "eph-with-template", Status = "Requesting", RequestDetails = partialDestroyXml },
-                    new DeploymentRequestApiModel { Id = 105, EnvironmentName = "eph-with-template", Status = "Pending", RequestDetails = "" },
-                    new DeploymentRequestApiModel { Id = 106, EnvironmentName = "eph-active-destroy", Status = "Running", RequestDetails = destroyDetails }
-                });
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                DeploymentRequestStatus.Restarting,
-                false)
-                .Returns(new[]
-                {
-                    new DeploymentRequestApiModel { Id = 107, EnvironmentName = "eph-with-template", Status = "Confirmed", RequestDetails = applyDetails },
-                    new DeploymentRequestApiModel { Id = 108, EnvironmentName = "eph-with-template", Status = "Paused", RequestDetails = applyDetails }
-                });
+            var tick1Requests = new[]
+            {
+                new DeploymentRequestApiModel { Id = 101, EnvironmentName = "other-env", Status = "Pending", RequestDetails = applyDetails },
+                new DeploymentRequestApiModel { Id = 102, EnvironmentName = "eph-with-template", Status = "Running", RequestDetails = destroyDetails },
+                new DeploymentRequestApiModel { Id = 103, EnvironmentName = "eph-with-template", Status = "Running", RequestDetails = applyDetails },
+                new DeploymentRequestApiModel { Id = 104, EnvironmentName = "eph-with-template", Status = "Requesting", RequestDetails = partialDestroyXml },
+                new DeploymentRequestApiModel { Id = 105, EnvironmentName = "eph-with-template", Status = "Pending", RequestDetails = "" },
+                new DeploymentRequestApiModel { Id = 106, EnvironmentName = "eph-active-destroy", Status = "Running", RequestDetails = destroyDetails },
+                new DeploymentRequestApiModel { Id = 107, EnvironmentName = "eph-with-template", Status = "Confirmed", RequestDetails = applyDetails },
+                new DeploymentRequestApiModel { Id = 108, EnvironmentName = "eph-with-template", Status = "Paused", RequestDetails = applyDetails }
+            };
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                Arg.Any<string>(),
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true)
+                .Returns(ci => tick1Requests.Where(r => string.Equals(r.EnvironmentName, ci.ArgAt<string>(0), StringComparison.OrdinalIgnoreCase)).ToList());
 
             _environmentTemplatesPersistentSource.GetTemplateById(3).Returns(new EnvironmentTemplateApiModel
             {
@@ -257,18 +248,10 @@ namespace Dorc.Monitor.Tests
             _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(10, EphemeralEnvironmentStates.TeardownFailed);
 
             // Once 103/104 have settled on the next tick, reverse-order destroy IS submitted for eph-with-template
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false)
-                .Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                DeploymentRequestStatus.Restarting,
-                false)
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                Arg.Any<string>(),
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true)
                 .Returns(Array.Empty<DeploymentRequestApiModel>());
             _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
                 .Returns(new[] { new EnvironmentApiModel { EnvironmentId = 10, EnvironmentName = "eph-with-template", IsEphemeral = true, EnvironmentIsProd = false, TemplateId = 3, EphemeralState = EphemeralEnvironmentStates.TearingDown } });
@@ -895,8 +878,8 @@ namespace Dorc.Monitor.Tests
             using var sut = CreateSut(requestActivityReader: activityReader);
             await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
-            // Must have taken a fresh post-claim snapshot (2 calls total: pre-claim guard + post-claim)
-            activityReader.Received(2).GetNonTerminalRequestsForEnvironment(env.EnvironmentName, null);
+            // Must have taken a fresh post-claim snapshot and post-cancel re-read (3 calls total: pre-claim guard + post-claim + post-cancel)
+            activityReader.Received(3).GetNonTerminalRequestsForEnvironment(env.EnvironmentName, null);
             _requestsPersistentSource.Received(1).UpdateRequestStatus(
                 8801,
                 DeploymentRequestStatus.Cancelling,
@@ -1030,12 +1013,10 @@ namespace Dorc.Monitor.Tests
                     new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue)
                 }
             });
-            _requestsPersistentSource.GetRequestsWithStatus(
-                    DeploymentRequestStatus.Pending,
-                    DeploymentRequestStatus.Running,
-                    DeploymentRequestStatus.Requesting,
-                    DeploymentRequestStatus.WaitingConfirmation,
-                    false)
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                    env.EnvironmentName,
+                    Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                    true)
                 .Returns(new[]
                 {
                     new DeploymentRequestApiModel
@@ -1108,6 +1089,177 @@ namespace Dorc.Monitor.Tests
             var alertCountBefore = publisher.ReceivedCalls().Count();
             await dispatcher.EmitTeardownFailedAlertOnceAsync(environments[0], "repeat", CancellationToken.None);
             Assert.AreEqual(alertCountBefore, publisher.ReceivedCalls().Count());
+        }
+
+        [TestMethod]
+        public async Task EphemeralTeardownAlertDispatcher_OverlappingCallsForSameEnvironment_InvokesPublisherOnlyOnce()
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publishEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publishCount = 0;
+
+            var publisher = Substitute.For<ITeardownFailureAlertPublisher>();
+            publisher.PublishTeardownFailureAlertAsync(
+                    Arg.Any<EnvironmentApiModel>(),
+                    Arg.Any<string>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(async _ =>
+                {
+                    Interlocked.Increment(ref publishCount);
+                    publishEntered.TrySetResult(true);
+                    return await gate.Task;
+                });
+
+            var dispatcher = new EphemeralTeardownAlertDispatcher(
+                Substitute.For<ILogger<EphemeralTeardownAlertDispatcher>>(),
+                publisher);
+
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 9501,
+                EnvironmentName = "eph-overlapping-alert",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.TeardownFailed
+            };
+
+            var firstCall = dispatcher.EmitTeardownFailedAlertOnceAsync(env, "failure-1", CancellationToken.None);
+            await publishEntered.Task;
+
+            // Second overlapping call while first is still awaiting publisher must skip immediately
+            var secondCall = dispatcher.EmitTeardownFailedAlertOnceAsync(env, "failure-2", CancellationToken.None);
+            await secondCall;
+
+            gate.SetResult(true);
+            await firstCall;
+
+            Assert.AreEqual(1, publishCount);
+            await publisher.Received(1).PublishTeardownFailureAlertAsync(
+                Arg.Is<EnvironmentApiModel>(e => e.EnvironmentId == 9501),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>());
+        }
+
+        [TestMethod]
+        public async Task ReapExpiredEnvironmentsAsync_PostCancelRereadDetectsActiveRequest_DefersWithoutSubmittingDestroy()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 9601,
+                EnvironmentName = "eph-post-cancel-active",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-5)
+            };
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { env });
+            _environmentsPersistentSource.TryClaimExpiredEphemeralEnvironmentForTeardown(
+                    env.EnvironmentId, Arg.Any<DateTime>(), false)
+                .Returns(true);
+
+            var applyXml = new DeploymentRequestDetailSerializer().Serialize(new DeploymentRequestDetail
+            {
+                EnvironmentName = env.EnvironmentName,
+                Components = new List<string> { "CompA" }
+            });
+            var callCount = 0;
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                    env.EnvironmentName,
+                    Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                    true)
+                .Returns(_ =>
+                {
+                    callCount++;
+                    // Post-claim sees nothing; post-cancel re-read sees a newly started Running request
+                    if (callCount < 2)
+                    {
+                        return Array.Empty<DeploymentRequestApiModel>();
+                    }
+
+                    return new[]
+                    {
+                        new DeploymentRequestApiModel
+                        {
+                            Id = 96011,
+                            EnvironmentName = env.EnvironmentName,
+                            Status = DeploymentRequestStatus.Running.ToString(),
+                            RequestDetails = applyXml
+                        }
+                    };
+                });
+
+            using var sut = CreateSut();
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            Assert.AreEqual(2, callCount);
+            _environmentsPersistentSource.Received(1).RenewEphemeralTeardownClaim(env.EnvironmentId, Arg.Any<DateTime>());
+            _requestsPersistentSource.DidNotReceive().SubmitRequest(Arg.Any<DeploymentRequest>());
+            _environmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(env.EnvironmentId);
+        }
+
+        [TestMethod]
+        public async Task ReapExpiredEnvironmentsAsync_RetainWithForceDeleteNoComponentsSentinel_DeletesEmptyPlanAndPreservesSentinelOnPartialBatch()
+        {
+            // 1) Empty teardown plan with RetainWithForceDeleteNoComponentsExpiryUtc sentinel -> deletes metadata instead of retaining
+            var emptyEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 9701,
+                EnvironmentName = "eph-force-delete-empty",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown,
+                ExpiresAtUtc = EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc
+            };
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { emptyEnv });
+            _environmentsPersistentSource.GetMappedProjects(emptyEnv.EnvironmentName)
+                .Returns(Array.Empty<ProjectApiModel>());
+            _environmentsPersistentSource.DeleteEnvironmentInternal(emptyEnv.EnvironmentId).Returns(true);
+
+            using var sut = CreateSut();
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            _environmentsPersistentSource.Received(1).DeleteEnvironmentInternal(emptyEnv.EnvironmentId);
+            _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(emptyEnv.EnvironmentId, EphemeralEnvironmentStates.TornDown);
+
+            // 2) Partial-batch failure with RetainWithForceDeleteNoComponentsExpiryUtc -> preserves sentinel on UpdateEphemeralState(TeardownFailed, sentinel)
+            var partialEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 9702,
+                EnvironmentName = "eph-force-delete-partial",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown,
+                ExpiresAtUtc = EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc
+            };
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { partialEnv });
+            _environmentsPersistentSource.GetMappedProjects(partialEnv.EnvironmentName)
+                .Returns(new[]
+                {
+                    new ProjectApiModel { ProjectId = 971, ProjectName = "Proj1" },
+                    new ProjectApiModel { ProjectId = 972, ProjectName = "Proj2" }
+                });
+            _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(partialEnv.EnvironmentId)
+                .Returns((IReadOnlyList<int>)null!);
+            _projectsPersistentSource.GetComponentsForProject(971).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 1, ComponentName = "C1", ComponentType = ComponentType.Terraform, IsEnabled = true }
+            });
+            _projectsPersistentSource.GetComponentsForProject(972).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 2, ComponentName = "C2", ComponentType = ComponentType.Terraform, IsEnabled = true }
+            });
+            var submitAttempt = 0;
+            _requestsPersistentSource.SubmitRequest(Arg.Any<DeploymentRequest>())
+                .Returns(_ => ++submitAttempt == 1 ? 97001 : 0);
+
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            _environmentsPersistentSource.Received(1).UpdateEphemeralState(
+                partialEnv.EnvironmentId,
+                EphemeralEnvironmentStates.TearingDown,
+                EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc);
         }
     }
 }

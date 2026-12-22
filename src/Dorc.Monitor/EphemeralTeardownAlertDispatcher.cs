@@ -288,6 +288,7 @@ namespace Dorc.Monitor
         private readonly object _syncRoot = new();
         private readonly HashSet<int> _loggedTeardownFailedEnvironmentIds = new();
         private readonly HashSet<int> _alertedTeardownFailedEnvironmentIds = new();
+        private readonly HashSet<int> _inFlightAlertEnvironmentIds = new();
 
         public Action<EnvironmentApiModel, string>? OnTeardownFailedAlert { get; set; }
 
@@ -328,7 +329,8 @@ namespace Dorc.Monitor
             bool isFirstNotificationForEpisode;
             lock (_syncRoot)
             {
-                if (_alertedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId))
+                if (_alertedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId) ||
+                    !_inFlightAlertEnvironmentIds.Add(environment.EnvironmentId))
                 {
                     return;
                 }
@@ -338,21 +340,29 @@ namespace Dorc.Monitor
                     environment.EnvironmentId);
             }
 
-            if (isFirstNotificationForEpisode)
+            var delivered = false;
+            try
             {
-                _logger.LogError(
-                    "ALERT: Ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}) entered TeardownFailed state. {Reason}",
-                    environment.EnvironmentName,
-                    environment.EnvironmentId,
-                    reason);
-            }
+                if (isFirstNotificationForEpisode)
+                {
+                    _logger.LogError(
+                        "ALERT: Ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}) entered TeardownFailed state. {Reason}",
+                        environment.EnvironmentName,
+                        environment.EnvironmentId,
+                        reason);
+                }
 
-            var delivered = await TryDeliverAlertAsync(environment, reason, cancellationToken);
-            if (delivered)
+                delivered = await TryDeliverAlertAsync(environment, reason, cancellationToken);
+            }
+            finally
             {
                 lock (_syncRoot)
                 {
-                    AddBoundedAlertTrackingId(_alertedTeardownFailedEnvironmentIds, environment.EnvironmentId);
+                    var wasInFlight = _inFlightAlertEnvironmentIds.Remove(environment.EnvironmentId);
+                    if (delivered && wasInFlight && _loggedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId))
+                    {
+                        AddBoundedAlertTrackingId(_alertedTeardownFailedEnvironmentIds, environment.EnvironmentId);
+                    }
                 }
             }
 

@@ -920,12 +920,10 @@ namespace Dorc.Monitor.Tests
             };
             var destroyXml = new DeploymentRequestDetailSerializer().Serialize(destroyDetail);
             mockEnvironmentsPersistentSource.ClearReceivedCalls();
-            mockRequestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false)
+            mockRequestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-pr-70",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true)
                 .Returns(new[]
                 {
                     new DeploymentRequestApiModel { Id = 500, EnvironmentName = "eph-pr-70", RequestDetails = destroyXml },
@@ -933,14 +931,7 @@ namespace Dorc.Monitor.Tests
                     new DeploymentRequestApiModel { Id = 502, EnvironmentName = "eph-pr-70", RequestDetails = "<DeploymentRequestDetail />" },
                     new DeploymentRequestApiModel { Id = 503, EnvironmentName = "eph-pr-70", RequestDetails = destroyXml, Status = DeploymentRequestStatus.Running.ToString() },
                     new DeploymentRequestApiModel { Id = 504, EnvironmentName = "eph-pr-70", RequestDetails = destroyXml, Status = DeploymentRequestStatus.Requesting.ToString() },
-                    new DeploymentRequestApiModel { Id = 505, EnvironmentName = "eph-pr-70", RequestDetails = destroyXml, Status = DeploymentRequestStatus.Pending.ToString() }
-                });
-            mockRequestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                false)
-                .Returns(new[]
-                {
+                    new DeploymentRequestApiModel { Id = 505, EnvironmentName = "eph-pr-70", RequestDetails = destroyXml, Status = DeploymentRequestStatus.Pending.ToString() },
                     new DeploymentRequestApiModel { Id = 506, EnvironmentName = "eph-pr-70", RequestDetails = destroyXml, Status = DeploymentRequestStatus.Confirmed.ToString() }
                 });
             sut.UpdateEphemeralEnvironmentLifecycleState(
@@ -980,17 +971,10 @@ namespace Dorc.Monitor.Tests
                 IsEphemeral = true,
                 EphemeralState = EphemeralEnvironmentStates.TeardownFailed
             });
-            mockRequestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false)
-                .Returns(Array.Empty<DeploymentRequestApiModel>());
-            mockRequestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                false)
+            mockRequestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-pr-72",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true)
                 .Returns(Array.Empty<DeploymentRequestApiModel>());
             sut.UpdateEphemeralEnvironmentLifecycleState(
                 teardownFailedEnv,
@@ -1031,12 +1015,10 @@ namespace Dorc.Monitor.Tests
                     new(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, correlationId)
                 }
             });
-            mockRequestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false)
+            mockRequestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-pr-70",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true)
                 .Returns(new[]
                 {
                     new DeploymentRequestApiModel { Id = 605, EnvironmentName = "eph-pr-70", Status = DeploymentRequestStatus.Running.ToString(), RequestDetails = correlatedSiblingXml }
@@ -1048,12 +1030,10 @@ namespace Dorc.Monitor.Tests
                 DeploymentRequestStatus.Completed,
                 sourceRequest: new DeploymentRequestApiModel { Id = 600 });
             mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(70);
-            mockRequestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false)
+            mockRequestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-pr-70",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true)
                 .Returns(Array.Empty<DeploymentRequestApiModel>());
 
             // c) Batch 2 (non-adjacent id 605) with explicit SiblingDestroyRequestIds ("600,invalid,605,0") when all siblings are Completed -> finalizes
@@ -2393,6 +2373,16 @@ namespace Dorc.Monitor.Tests
                 }
             };
 
+            mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
+                    "eph-deferred-throw",
+                    Arg.Is<IReadOnlyCollection<string>>(states =>
+                        states.Count == 2 &&
+                        states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                        states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
+                    EphemeralEnvironmentStates.ProvisionFailed,
+                    804)
+                .Returns(true);
+
             sut.UpdateEphemeralEnvironmentLifecycleState(
                 ephEnv,
                 detail,
@@ -2405,9 +2395,22 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<IReadOnlyCollection<string>>(),
                 EphemeralEnvironmentStates.Testing,
                 Arg.Any<int?>());
-            mockEnvironmentsPersistentSource.Received(1).UpdateEphemeralState(
-                804,
-                EphemeralEnvironmentStates.ProvisionFailed);
+            mockEnvironmentsPersistentSource.Received(1).TryTransitionEphemeralState(
+                "eph-deferred-throw",
+                Arg.Is<IReadOnlyCollection<string>>(states =>
+                    states.Count == 2 &&
+                    states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                    states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
+                EphemeralEnvironmentStates.ProvisionFailed,
+                804);
+            mockEnvironmentsPersistentSource.DidNotReceive().UpdateEphemeralState(
+                Arg.Any<int>(),
+                Arg.Any<string>(),
+                Arg.Any<DateTime?>());
+            mockEnvironmentsPersistentSource.DidNotReceive().UpdateEphemeralState(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<DateTime?>());
             Assert.AreEqual(EphemeralEnvironmentStates.ProvisionFailed, ephEnv.EphemeralState);
         }
 
@@ -2505,11 +2508,10 @@ namespace Dorc.Monitor.Tests
                 }
             });
 
-            mockRequestsPersistentSource.GetRequestsWithStatus(
-                    DeploymentRequestStatus.Confirmed,
-                    DeploymentRequestStatus.Paused,
-                    DeploymentRequestStatus.Restarting,
-                    isProd: false)
+            mockRequestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                    "eph-restarting-sibling",
+                    Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                    true)
                 .Returns(new[]
                 {
                     new DeploymentRequestApiModel
@@ -2541,6 +2543,224 @@ namespace Dorc.Monitor.Tests
             mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(806);
             mockEnvironmentsPersistentSource.DidNotReceive().UpdateEphemeralState(806, EphemeralEnvironmentStates.TornDown);
             Assert.AreEqual(EphemeralEnvironmentStates.TearingDown, ephEnv.EphemeralState);
+        }
+
+        [TestMethod]
+        public async Task ExecuteAsync_And_TerraformCatalogRequestSnapshot_ForwardInheritedSharedHostNames_WhileFilteringOtherReservedProperties()
+        {
+            var tfComp = new ComponentApiModel
+            {
+                ComponentId = 901,
+                ComponentName = "TfSharedHostComp",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                IsEnabled = true
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 9010,
+                EnvironmentName = "TestEnv",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Provisioning
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("TestEnv").Returns(env);
+
+            IDictionary<string, VariableValue>? capturedRunnerProperties = null;
+            mockComponentProcessor.DeployComponentAsync(
+                Arg.Any<ComponentApiModel>(),
+                Arg.Any<DeploymentResultApiModel>(),
+                Arg.Any<int>(),
+                Arg.Any<bool>(),
+                Arg.Any<int>(),
+                Arg.Any<bool>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Do<IDictionary<string, VariableValue>>(props => capturedRunnerProperties = new Dictionary<string, VariableValue>(props)),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            // Also inject a spoofed reserved lifecycle property in DB cache to confirm GetCommonProperties strips DB-sourced reserved keys
+            mockPropertyValuesPersistentSource.LoadAllPropertiesIntoCache().Returns(new Dictionary<string, PropertyValueDto>
+            {
+                [TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName] = new() { Value = "spoofed-host.evil" },
+                [TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName] = new() { Value = "99999" }
+            });
+
+            var dto = CreateRequest(new List<ComponentApiModel> { tfComp });
+            SetupOrderedComponents(new List<ComponentApiModel> { tfComp });
+            dto.Details.Properties = new List<PropertyPair>
+            {
+                new(TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName, "host-a.corp,host-b.corp"),
+                new(TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, "SmokeTest"),
+                new("CustomUserProp", "user-val")
+            };
+            dto.Request.RequestDetails = new DeploymentRequestDetailSerializer().Serialize(dto.Details);
+
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
+
+            Assert.IsNotNull(capturedRunnerProperties);
+            Assert.IsTrue(capturedRunnerProperties!.TryGetValue(
+                TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                out var forwardedValue));
+            Assert.AreEqual("host-a.corp,host-b.corp", forwardedValue?.Value);
+            Assert.IsFalse(capturedRunnerProperties.ContainsKey(TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName));
+
+            // Also verify TerraformCatalogRequestSnapshot.Apply directly preserves DOrcInheritedSharedHostNames
+            // while filtering other reserved lifecycle properties from requestDetails.
+            var snapshotResult = Dorc.Monitor.Terraform.TerraformCatalogRequestSnapshot.Apply(
+                tfComp,
+                new Dictionary<string, VariableValue>(StringComparer.Ordinal),
+                dto.Request.RequestDetails,
+                snapshot: null);
+
+            Assert.IsTrue(snapshotResult.TryGetValue(
+                TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                out var snapshotForwarded));
+            Assert.AreEqual("host-a.corp,host-b.corp", snapshotForwarded?.Value);
+            Assert.IsFalse(snapshotResult.ContainsKey(TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName));
+        }
+
+        [TestMethod]
+        public void UpdateEphemeralEnvironmentLifecycleState_DeferredValidation_StampsParentId_AndSkipsDuplicateWhenChildAlreadyExists()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 807,
+                EnvironmentName = "eph-deferred-idempotent",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Provisioning
+            };
+
+            Dorc.PersistentData.Model.DeploymentRequest? submittedRequest = null;
+            mockRequestsPersistentSource.HasRequestWithProperty(
+                    "eph-deferred-idempotent",
+                    TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
+                    "8070")
+                .Returns(false);
+            mockRequestsPersistentSource.SubmitRequest(Arg.Do<Dorc.PersistentData.Model.DeploymentRequest>(r => submittedRequest = r))
+                .Returns(9301);
+            mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
+                    "eph-deferred-idempotent",
+                    Arg.Is<IReadOnlyCollection<string>>(states =>
+                        states.Count == 1 && states.Contains(EphemeralEnvironmentStates.Provisioning)),
+                    EphemeralEnvironmentStates.Testing,
+                    807)
+                .Returns(true);
+
+            var detail = new DeploymentRequestDetail
+            {
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.IsEphemeralPropertyName, "true"),
+                    new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "807"),
+                    new(TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, "SmokeTest")
+                }
+            };
+
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: false,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel { Id = 8070, Project = "Proj", UserName = "tester" });
+
+            Assert.IsNotNull(submittedRequest);
+            var submittedDetail = new DeploymentRequestDetailSerializer().Deserialize(submittedRequest!.RequestDetails);
+            var stampedParentId = submittedDetail.Properties.FirstOrDefault(p =>
+                string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, StringComparison.OrdinalIgnoreCase))?.Value;
+            Assert.AreEqual("8070", stampedParentId);
+
+            // Duplicate replay when child already exists (even if terminal Completed): skips SubmitRequest
+            mockRequestsPersistentSource.ClearReceivedCalls();
+            mockRequestsPersistentSource.HasRequestWithProperty(
+                    "eph-deferred-idempotent",
+                    TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
+                    "8070")
+                .Returns(true);
+            ephEnv.EphemeralState = EphemeralEnvironmentStates.Provisioning;
+
+            var replayStatus = sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: false,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel { Id = 8070, Project = "Proj", UserName = "tester" });
+
+            Assert.AreEqual(DeploymentRequestStatus.Completed, replayStatus);
+            mockRequestsPersistentSource.DidNotReceive().SubmitRequest(Arg.Any<Dorc.PersistentData.Model.DeploymentRequest>());
+        }
+
+        [TestMethod]
+        public void UpdateEphemeralEnvironmentLifecycleState_DeferredValidation_SubmitReturnsZero_TriggersGuardedProvisionFailedWithoutOverwritingTearingDown()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 808,
+                EnvironmentName = "eph-deferred-submit-zero",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Provisioning
+            };
+
+            mockRequestsPersistentSource.HasRequestWithProperty(
+                    "eph-deferred-submit-zero",
+                    TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
+                    "8080")
+                .Returns(false);
+            mockRequestsPersistentSource.SubmitRequest(Arg.Any<Dorc.PersistentData.Model.DeploymentRequest>())
+                .Returns(0);
+            // Simulate concurrent transition to TearingDown: guarded TryTransitionEphemeralState returns false
+            mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
+                    "eph-deferred-submit-zero",
+                    Arg.Is<IReadOnlyCollection<string>>(states =>
+                        states.Count == 2 &&
+                        states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                        states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
+                    EphemeralEnvironmentStates.ProvisionFailed,
+                    808)
+                .Returns(false);
+
+            var detail = new DeploymentRequestDetail
+            {
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.IsEphemeralPropertyName, "true"),
+                    new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "808"),
+                    new(TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, "SmokeTest")
+                }
+            };
+
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: false,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel { Id = 8080, Project = "Proj", UserName = "tester" });
+
+            mockEnvironmentsPersistentSource.DidNotReceive().TryTransitionEphemeralState(
+                "eph-deferred-submit-zero",
+                Arg.Any<IReadOnlyCollection<string>>(),
+                EphemeralEnvironmentStates.Testing,
+                Arg.Any<int?>());
+            mockEnvironmentsPersistentSource.Received(1).TryTransitionEphemeralState(
+                "eph-deferred-submit-zero",
+                Arg.Is<IReadOnlyCollection<string>>(states =>
+                    states.Count == 2 &&
+                    states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                    states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
+                EphemeralEnvironmentStates.ProvisionFailed,
+                808);
+            mockEnvironmentsPersistentSource.DidNotReceive().UpdateEphemeralState(
+                Arg.Any<int>(),
+                Arg.Any<string>(),
+                Arg.Any<DateTime?>());
+            mockEnvironmentsPersistentSource.DidNotReceive().UpdateEphemeralState(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<DateTime?>());
+            Assert.AreNotEqual(EphemeralEnvironmentStates.ProvisionFailed, ephEnv.EphemeralState);
         }
     }
 }

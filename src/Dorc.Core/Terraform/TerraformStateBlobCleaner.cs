@@ -558,19 +558,27 @@ namespace Dorc.Core.Terraform
                         return true;
                     }
 
-                    if (resource.TryGetProperty("mode", out var mode)
-                        && mode.ValueKind == JsonValueKind.String
-                        && string.Equals(mode.GetString(), "data", StringComparison.OrdinalIgnoreCase))
+                    if (!resource.TryGetProperty("mode", out var mode)
+                        || mode.ValueKind != JsonValueKind.String)
+                    {
+                        return true;
+                    }
+
+                    var modeValue = mode.GetString();
+                    if (string.Equals(modeValue, "data", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
 
-                    if (!resource.TryGetProperty("instances", out var instances)
-                        || instances.ValueKind != JsonValueKind.Array
-                        || instances.GetArrayLength() > 0)
+                    if (string.Equals(modeValue, "managed", StringComparison.OrdinalIgnoreCase)
+                        && resource.TryGetProperty("instances", out var instances)
+                        && instances.ValueKind == JsonValueKind.Array
+                        && instances.GetArrayLength() == 0)
                     {
-                        return true;
+                        continue;
                     }
+
+                    return true;
                 }
 
                 return false;

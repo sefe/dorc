@@ -1,5 +1,4 @@
 using Dorc.ApiModel;
-using Dorc.PersistentData.Sources;
 using Dorc.PersistentData.Sources.Interfaces;
 
 namespace Dorc.Core.Terraform
@@ -25,25 +24,18 @@ namespace Dorc.Core.Terraform
             _requestsPersistentSource = requestsPersistentSource ?? throw new ArgumentNullException(nameof(requestsPersistentSource));
         }
 
-        public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests()
+        public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests(string environmentName)
         {
-            var primary = _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                isProd: false);
-            var secondary = _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                DeploymentRequestStatus.Restarting,
-                isProd: false);
-            var cancelling = _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Cancelling,
-                isProd: false);
-            return (primary ?? Array.Empty<DeploymentRequestApiModel>())
-                .Concat(secondary ?? Array.Empty<DeploymentRequestApiModel>())
-                .Concat(cancelling ?? Array.Empty<DeploymentRequestApiModel>())
+            if (string.IsNullOrWhiteSpace(environmentName))
+            {
+                return Array.Empty<DeploymentRequestApiModel>();
+            }
+
+            return (_requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                    environmentName,
+                    NonTerminalRequestStatuses,
+                    nonProdOnly: true)
+                ?? Array.Empty<DeploymentRequestApiModel>())
                 .ToList();
         }
 
@@ -51,7 +43,7 @@ namespace Dorc.Core.Terraform
             string environmentName,
             IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null)
         {
-            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests();
+            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests(environmentName);
             return source
                 .Where(request => string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -61,22 +53,22 @@ namespace Dorc.Core.Terraform
             string environmentName,
             IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null)
         {
-            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests();
+            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests(environmentName);
             return source.Any(request =>
                 string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
-                && RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails));
+                && TerraformRequestXmlInspector.IsDestroyRequestXml(request.RequestDetails));
         }
 
         public IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(
             string environmentName,
             IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null)
         {
-            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests();
+            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests(environmentName);
             var decisions = new List<InFlightNonDestroyRequestDecision>();
             foreach (var request in source)
             {
                 if (!string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
-                    || RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails))
+                    || TerraformRequestXmlInspector.IsDestroyRequestXml(request.RequestDetails))
                 {
                     continue;
                 }
@@ -91,10 +83,10 @@ namespace Dorc.Core.Terraform
             string environmentName,
             IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null)
         {
-            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests();
+            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests(environmentName);
             return source.Any(request =>
                 string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
-                && !RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails)
+                && !TerraformRequestXmlInspector.IsDestroyRequestXml(request.RequestDetails)
                 && string.Equals(request.Status, DeploymentRequestStatus.Cancelling.ToString(), StringComparison.OrdinalIgnoreCase));
         }
 

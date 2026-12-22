@@ -5,7 +5,6 @@ using Dorc.Core;
 using Dorc.Core.Interfaces;
 using Dorc.Core.Terraform;
 using Dorc.PersistentData.Model;
-using Dorc.PersistentData.Sources;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
 
@@ -13,6 +12,14 @@ namespace Dorc.Monitor.RequestProcessors
 {
     public sealed class EphemeralLifecycleFinalizer : IEphemeralLifecycleFinalizer
     {
+        private const string CatalogBundledSentinel = "catalog://bundled";
+        private const string CatalogSchemePrefix = "dorc-catalog://";
+
+        private static readonly Regex BuildIdRegex = new(
+            @"(?:[?&]buildId=|/_apis/build/Builds/)(\d+)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant,
+            TimeSpan.FromSeconds(1));
+
         private readonly ILogger<EphemeralLifecycleFinalizer> _logger;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IManageProjectsPersistentSource _manageProjectsPersistentSource;
@@ -154,79 +161,101 @@ namespace Dorc.Monitor.RequestProcessors
         {
             if (finalStatus == DeploymentRequestStatus.Completed)
             {
-                if (HasRemainingActiveDestroyRequests(environment.EnvironmentName, sourceRequest?.Id ?? 0, requestDetail))
-                {
-                    return finalStatus;
-                }
-
-                if ((sourceRequest?.Id ?? 0) > 0)
-                {
-                    var freshEnvironment = !string.IsNullOrWhiteSpace(environment.EnvironmentName)
-                        ? _environmentsPersistentSource.GetEnvironment(environment.EnvironmentName)
-                        : null;
-                    if (freshEnvironment != null && !string.IsNullOrWhiteSpace(freshEnvironment.EphemeralState))
-                    {
-                        environment.EphemeralState = freshEnvironment.EphemeralState;
-                    }
-
-                    if (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return finalStatus;
-                    }
-                }
-
-                if (ShouldDeleteEnvironmentOnTeardown(requestDetail))
-                {
-                    try
-                    {
-                        var deleted = _environmentsPersistentSource.DeleteEnvironmentInternal(environment.EnvironmentId);
-                        if (!deleted)
-                        {
-                            _environmentsPersistentSource.UpdateEphemeralState(
-                                environment.EnvironmentId,
-                                EphemeralEnvironmentStates.TeardownFailed);
-                            environment.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
-                            return DeploymentRequestStatus.Failed;
-                        }
-
-                        environment.EphemeralState = EphemeralEnvironmentStates.TornDown;
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(
-                            ex,
-                            "Failed to delete ephemeral environment '{EnvironmentName}' ({EnvironmentId}) after destroy; transitioning to TeardownFailed.",
-                            environment.EnvironmentName,
-                            environment.EnvironmentId);
-                        _environmentsPersistentSource.UpdateEphemeralState(
-                            environment.EnvironmentId,
-                            EphemeralEnvironmentStates.TeardownFailed);
-                        environment.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
-                        return DeploymentRequestStatus.Failed;
-                    }
-                }
-                else
-                {
-                    _environmentsPersistentSource.UpdateEphemeralState(
-                        environment.EnvironmentId,
-                        EphemeralEnvironmentStates.TornDown);
-                    environment.EphemeralState = EphemeralEnvironmentStates.TornDown;
-                }
+                return FinalizeCompletedDestroyOutcome(environment, requestDetail, sourceRequest);
             }
-            else if (IsTerminalFailureStatus(finalStatus))
+
+            if (IsTerminalFailureStatus(finalStatus))
             {
-                _environmentsPersistentSource.UpdateEphemeralState(
-                    environment.EnvironmentId,
-                    EphemeralEnvironmentStates.TeardownFailed);
-                environment.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
-                _logger.LogWarning(
-                    "Destroy request {RequestId} for ephemeral environment '{EnvironmentName}' ended with status '{FinalStatus}'; marked TeardownFailed without cancelling remaining sibling destroy requests.",
-                    sourceRequest?.Id ?? 0,
-                    environment.EnvironmentName,
-                    finalStatus);
+                MarkDestroyTeardownFailed(environment, finalStatus, sourceRequest);
             }
 
             return finalStatus;
+        }
+
+        private DeploymentRequestStatus FinalizeCompletedDestroyOutcome(
+            EnvironmentApiModel environment,
+            DeploymentRequestDetail? requestDetail,
+            DeploymentRequestApiModel? sourceRequest)
+        {
+            var sourceRequestId = sourceRequest?.Id ?? 0;
+            if (HasRemainingActiveDestroyRequests(environment.EnvironmentName, sourceRequestId, requestDetail))
+            {
+                return DeploymentRequestStatus.Completed;
+            }
+
+            if (sourceRequestId > 0 && IsEnvironmentAlreadyTeardownFailed(environment))
+            {
+                return DeploymentRequestStatus.Completed;
+            }
+
+            if (!ShouldDeleteEnvironmentOnTeardown(requestDetail))
+            {
+                _environmentsPersistentSource.UpdateEphemeralState(
+                    environment.EnvironmentId,
+                    EphemeralEnvironmentStates.TornDown);
+                environment.EphemeralState = EphemeralEnvironmentStates.TornDown;
+                return DeploymentRequestStatus.Completed;
+            }
+
+            return DeleteEnvironmentOrMarkTeardownFailed(environment);
+        }
+
+        private bool IsEnvironmentAlreadyTeardownFailed(EnvironmentApiModel environment)
+        {
+            var freshEnvironment = !string.IsNullOrWhiteSpace(environment.EnvironmentName)
+                ? _environmentsPersistentSource.GetEnvironment(environment.EnvironmentName)
+                : null;
+            if (freshEnvironment != null && !string.IsNullOrWhiteSpace(freshEnvironment.EphemeralState))
+            {
+                environment.EphemeralState = freshEnvironment.EphemeralState;
+            }
+
+            return string.Equals(
+                environment.EphemeralState,
+                EphemeralEnvironmentStates.TeardownFailed,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        private DeploymentRequestStatus DeleteEnvironmentOrMarkTeardownFailed(EnvironmentApiModel environment)
+        {
+            try
+            {
+                if (_environmentsPersistentSource.DeleteEnvironmentInternal(environment.EnvironmentId))
+                {
+                    environment.EphemeralState = EphemeralEnvironmentStates.TornDown;
+                    return DeploymentRequestStatus.Completed;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to delete ephemeral environment '{EnvironmentName}' ({EnvironmentId}) after destroy; transitioning to TeardownFailed.",
+                    environment.EnvironmentName,
+                    environment.EnvironmentId);
+            }
+
+            _environmentsPersistentSource.UpdateEphemeralState(
+                environment.EnvironmentId,
+                EphemeralEnvironmentStates.TeardownFailed);
+            environment.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
+            return DeploymentRequestStatus.Failed;
+        }
+
+        private void MarkDestroyTeardownFailed(
+            EnvironmentApiModel environment,
+            DeploymentRequestStatus finalStatus,
+            DeploymentRequestApiModel? sourceRequest)
+        {
+            _environmentsPersistentSource.UpdateEphemeralState(
+                environment.EnvironmentId,
+                EphemeralEnvironmentStates.TeardownFailed);
+            environment.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
+            _logger.LogWarning(
+                "Destroy request {RequestId} for ephemeral environment '{EnvironmentName}' ended with status '{FinalStatus}'; marked TeardownFailed without cancelling remaining sibling destroy requests.",
+                sourceRequest?.Id ?? 0,
+                environment.EnvironmentName,
+                finalStatus);
         }
 
         private DeploymentRequestStatus FinalizeCompletedLifecycleOutcome(
@@ -351,7 +380,7 @@ namespace Dorc.Monitor.RequestProcessors
                 return;
             }
 
-            if (!HasExistingValidationChildRequest(environment.EnvironmentName, sourceRequest.Id, expectedEnvironmentId))
+            if (!HasExistingValidationChildRequest(environment.EnvironmentName, sourceRequest.Id))
             {
                 try
                 {
@@ -364,8 +393,14 @@ namespace Dorc.Monitor.RequestProcessors
                         "Failed to submit deferred validation request for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}); marking ProvisionFailed without transitioning to Testing.",
                         environment.EnvironmentName,
                         environment.EnvironmentId);
-                    UpdateEphemeralStateByIdOrName(environment, EphemeralEnvironmentStates.ProvisionFailed);
-                    environment.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
+                    if (_environmentsPersistentSource.TryTransitionEphemeralState(
+                            environment.EnvironmentName,
+                            new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
+                            EphemeralEnvironmentStates.ProvisionFailed,
+                            expectedEnvironmentId))
+                    {
+                        environment.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
+                    }
                     return;
                 }
             }
@@ -379,7 +414,7 @@ namespace Dorc.Monitor.RequestProcessors
 
             if (_environmentsPersistentSource.TryTransitionEphemeralState(
                     environment.EnvironmentName,
-                    new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
+                    new[] { EphemeralEnvironmentStates.Provisioning },
                     EphemeralEnvironmentStates.Testing,
                     expectedEnvironmentId))
             {
@@ -394,59 +429,17 @@ namespace Dorc.Monitor.RequestProcessors
             }
         }
 
-        private bool HasExistingValidationChildRequest(
-            string environmentName,
-            int sourceRequestId,
-            int? expectedEnvironmentId)
+        private bool HasExistingValidationChildRequest(string environmentName, int sourceRequestId)
         {
-            if (string.IsNullOrWhiteSpace(environmentName))
+            if (string.IsNullOrWhiteSpace(environmentName) || sourceRequestId <= 0)
             {
                 return false;
             }
 
-            var nonTerminal = _requestActivityReader.GetNonTerminalRequestsForEnvironment(environmentName);
-            foreach (var candidate in nonTerminal)
-            {
-                if (candidate.Id == sourceRequestId ||
-                    string.IsNullOrWhiteSpace(candidate.RequestDetails) ||
-                    RequestsPersistentSource.IsDestroyRequestXml(candidate.RequestDetails))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    var candidateDetail = _requestDetailSerializer.Deserialize(candidate.RequestDetails);
-                    if (candidateDetail?.Properties is null)
-                    {
-                        continue;
-                    }
-
-                    var targetsReady = candidateDetail.Properties.Any(p =>
-                        string.Equals(p.Name, TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(p.Value, EphemeralEnvironmentStates.Ready, StringComparison.OrdinalIgnoreCase));
-                    if (!targetsReady)
-                    {
-                        continue;
-                    }
-
-                    var candidateEnvId = GetExpectedEphemeralEnvironmentId(candidateDetail);
-                    if (expectedEnvironmentId.HasValue &&
-                        candidateEnvId.HasValue &&
-                        candidateEnvId.Value != expectedEnvironmentId.Value)
-                    {
-                        continue;
-                    }
-
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Skipping malformed RequestDetails XML on request {RequestId} during validation idempotency check.", candidate.Id);
-                }
-            }
-
-            return false;
+            return _requestsPersistentSource.HasRequestWithProperty(
+                environmentName,
+                TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
+                sourceRequestId.ToString(CultureInfo.InvariantCulture));
         }
 
         private void SubmitDeferredValidationRequest(
@@ -455,35 +448,74 @@ namespace Dorc.Monitor.RequestProcessors
             DeploymentRequestApiModel sourceRequest,
             IReadOnlyList<string> deferredValidationTokens)
         {
+            var resolvedComponentNames = ResolveDeferredValidationComponentNames(
+                environment.EnvironmentName,
+                deferredValidationTokens);
+            var buildDetail = BuildDeferredValidationBuildDetail(requestDetail, sourceRequest);
+            var validationProperties = BuildDeferredValidationProperties(
+                requestDetail,
+                environment.EnvironmentId,
+                sourceRequest.Id);
+            var userName = !string.IsNullOrWhiteSpace(sourceRequest.UserName)
+                ? sourceRequest.UserName
+                : "system:ephemeral-validation";
+
+            var validationDetail = new DeploymentRequestDetail
+            {
+                EnvironmentName = environment.EnvironmentName,
+                BuildDetail = buildDetail,
+                Components = resolvedComponentNames,
+                Properties = validationProperties
+            };
+
+            var validationRequestId = _requestsPersistentSource.SubmitRequest(new DeploymentRequest
+            {
+                RequestDetails = _requestDetailSerializer.Serialize(validationDetail),
+                UserName = userName,
+                RequestedTime = DateTimeOffset.UtcNow,
+                Project = buildDetail.Project,
+                Environment = environment.EnvironmentName,
+                BuildNumber = buildDetail.BuildNumber,
+                Components = string.Join("|", resolvedComponentNames),
+                IsProd = false
+            });
+
+            if (validationRequestId <= 0)
+            {
+                throw new InvalidOperationException(
+                    $"SubmitRequest returned invalid ID {validationRequestId} for deferred validation request on ephemeral environment '{environment.EnvironmentName}'.");
+            }
+        }
+
+        private List<string> ResolveDeferredValidationComponentNames(
+            string environmentName,
+            IReadOnlyList<string> deferredValidationTokens)
+        {
             var byId = new Dictionary<int, string>();
-            var mappedProjects = _environmentsPersistentSource.GetMappedProjects(environment.EnvironmentName);
+            var mappedProjects = _environmentsPersistentSource.GetMappedProjects(environmentName);
             if (mappedProjects != null)
             {
                 foreach (var project in mappedProjects)
                 {
                     var components = _manageProjectsPersistentSource.GetOrderedComponents(project.ProjectId);
-                    if (components == null)
+                    if (components != null)
                     {
-                        continue;
+                        IndexComponentsById(components, byId);
                     }
-
-                    IndexComponentsById(components, byId);
                 }
             }
 
-            var resolvedComponentNames = new List<string>();
-            foreach (var token in deferredValidationTokens)
-            {
-                if (int.TryParse(token, out var componentId) && byId.TryGetValue(componentId, out var componentName))
-                {
-                    resolvedComponentNames.Add(componentName);
-                }
-                else
-                {
-                    resolvedComponentNames.Add(token);
-                }
-            }
+            return deferredValidationTokens
+                .Select(token => int.TryParse(token, out var componentId) && byId.TryGetValue(componentId, out var componentName)
+                    ? componentName
+                    : token)
+                .ToList();
+        }
 
+        private static BuildDetail BuildDeferredValidationBuildDetail(
+            DeploymentRequestDetail requestDetail,
+            DeploymentRequestApiModel sourceRequest)
+        {
             var deferredBuildNum = requestDetail.Properties
                 .FirstOrDefault(p => string.Equals(
                     p.Name,
@@ -501,58 +533,79 @@ namespace Dorc.Monitor.RequestProcessors
             var buildNumber = !string.IsNullOrWhiteSpace(deferredBuildNum)
                 ? deferredBuildNum
                 : (sourceRequest.BuildNumber ?? "ephemeral-validation");
-            var dropLocation = IsUsableDropLocation(requestDetail.BuildDetail?.DropLocation)
-                ? requestDetail.BuildDetail!.DropLocation!
-                : (IsUsableDropLocation(sourceRequest.DropLocation)
-                    ? sourceRequest.DropLocation!
-                    : (IsUsableDropLocation(deferredBuildUrl)
-                        ? deferredBuildUrl!.Trim()
-                        : "catalog://bundled"));
-            var buildUri = !IsCatalogSentinelValue(sourceRequest.BuildUri) &&
-                           sourceRequest.BuildUri!.StartsWith("vstfs://", StringComparison.OrdinalIgnoreCase)
-                ? sourceRequest.BuildUri
-                : (!string.IsNullOrWhiteSpace(deferredBuildUrl)
-                    ? NormalizeBuildUriValue(deferredBuildUrl)
-                    : NormalizeBuildUriValue(sourceRequest.BuildUri));
-            var userName = !string.IsNullOrWhiteSpace(sourceRequest.UserName) ? sourceRequest.UserName : "system:ephemeral-validation";
+            var dropLocation = ResolveValidationDropLocation(
+                requestDetail.BuildDetail?.DropLocation,
+                sourceRequest.DropLocation,
+                deferredBuildUrl);
+            var buildUri = ResolveValidationBuildUri(sourceRequest.BuildUri, deferredBuildUrl);
 
+            return new BuildDetail
+            {
+                Project = projectName,
+                BuildNumber = buildNumber,
+                DropLocation = dropLocation,
+                Uri = buildUri
+            };
+        }
+
+        private static string ResolveValidationDropLocation(
+            string? requestDropLocation,
+            string? sourceDropLocation,
+            string? deferredBuildUrl)
+        {
+            if (IsUsableDropLocation(requestDropLocation))
+            {
+                return requestDropLocation!;
+            }
+
+            if (IsUsableDropLocation(sourceDropLocation))
+            {
+                return sourceDropLocation!;
+            }
+
+            return IsUsableDropLocation(deferredBuildUrl)
+                ? deferredBuildUrl!.Trim()
+                : CatalogBundledSentinel;
+        }
+
+        private static string ResolveValidationBuildUri(string? sourceBuildUri, string? deferredBuildUrl)
+        {
+            if (!IsCatalogSentinelValue(sourceBuildUri) &&
+                sourceBuildUri!.StartsWith("vstfs://", StringComparison.OrdinalIgnoreCase))
+            {
+                return sourceBuildUri;
+            }
+
+            return !string.IsNullOrWhiteSpace(deferredBuildUrl)
+                ? NormalizeBuildUriValue(deferredBuildUrl)
+                : NormalizeBuildUriValue(sourceBuildUri);
+        }
+
+        private static List<PropertyPair> BuildDeferredValidationProperties(
+            DeploymentRequestDetail requestDetail,
+            int environmentId,
+            int sourceRequestId)
+        {
             var validationProperties = requestDetail.Properties
                 .Where(p => !string.Equals(p.Name, TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, StringComparison.OrdinalIgnoreCase) &&
                             !string.Equals(p.Name, TerraformDestroyOperationConstants.DeferredValidationBuildNumPropertyName, StringComparison.OrdinalIgnoreCase) &&
                             !string.Equals(p.Name, TerraformDestroyOperationConstants.DeferredValidationBuildUrlPropertyName, StringComparison.OrdinalIgnoreCase) &&
                             !string.Equals(p.Name, TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(p.Name, TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, StringComparison.OrdinalIgnoreCase))
+                            !string.Equals(p.Name, TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            validationProperties.Add(new PropertyPair(TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, EphemeralEnvironmentStates.Ready));
+
+            validationProperties.Add(new PropertyPair(
+                TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName,
+                EphemeralEnvironmentStates.Ready));
             validationProperties.Add(new PropertyPair(
                 TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName,
-                environment.EnvironmentId.ToString(CultureInfo.InvariantCulture)));
+                environmentId.ToString(CultureInfo.InvariantCulture)));
+            validationProperties.Add(new PropertyPair(
+                TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
+                sourceRequestId.ToString(CultureInfo.InvariantCulture)));
 
-            var validationDetail = new DeploymentRequestDetail
-            {
-                EnvironmentName = environment.EnvironmentName,
-                BuildDetail = new BuildDetail
-                {
-                    Project = projectName,
-                    BuildNumber = buildNumber,
-                    DropLocation = dropLocation,
-                    Uri = buildUri
-                },
-                Components = resolvedComponentNames,
-                Properties = validationProperties
-            };
-
-            _requestsPersistentSource.SubmitRequest(new DeploymentRequest
-            {
-                RequestDetails = _requestDetailSerializer.Serialize(validationDetail),
-                UserName = userName,
-                RequestedTime = DateTimeOffset.UtcNow,
-                Project = projectName,
-                Environment = environment.EnvironmentName,
-                BuildNumber = buildNumber,
-                Components = string.Join("|", resolvedComponentNames),
-                IsProd = false
-            });
+            return validationProperties;
         }
 
         private void UpdateEphemeralStateByIdOrName(EnvironmentApiModel environment, string state)
@@ -578,7 +631,7 @@ namespace Dorc.Monitor.RequestProcessors
                 .GetNonTerminalRequestsForEnvironment(environmentName)
                 .Where(r =>
                     r.Id != excludedRequestId &&
-                    RequestsPersistentSource.IsDestroyRequestXml(r.RequestDetails))
+                    TerraformRequestXmlInspector.IsDestroyRequestXml(r.RequestDetails))
                 .ToList();
         }
 
@@ -699,8 +752,8 @@ namespace Dorc.Monitor.RequestProcessors
         private static bool IsCatalogSentinelValue(string? value)
         {
             return string.IsNullOrWhiteSpace(value) ||
-                   string.Equals(value, "catalog://bundled", StringComparison.OrdinalIgnoreCase) ||
-                   value.StartsWith("dorc-catalog://", StringComparison.OrdinalIgnoreCase);
+                   string.Equals(value, CatalogBundledSentinel, StringComparison.OrdinalIgnoreCase) ||
+                   value.StartsWith(CatalogSchemePrefix, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string NormalizeBuildUriValue(string? rawBuildUrl)
@@ -711,10 +764,7 @@ namespace Dorc.Monitor.RequestProcessors
             }
 
             var trimmed = rawBuildUrl.Trim();
-            var match = Regex.Match(
-                trimmed,
-                @"(?:[?&]buildId=|/_apis/build/Builds/)(\d+)",
-                RegexOptions.IgnoreCase);
+            var match = BuildIdRegex.Match(trimmed);
             return match.Success
                 ? $"vstfs:///Build/Build/{match.Groups[1].Value}"
                 : trimmed;
@@ -735,10 +785,7 @@ namespace Dorc.Monitor.RequestProcessors
 
             return !((trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                       trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
-                     Regex.IsMatch(
-                         trimmed,
-                         @"(?:[?&]buildId=|/_apis/build/Builds/)\d+",
-                         RegexOptions.IgnoreCase) &&
+                     BuildIdRegex.IsMatch(trimmed) &&
                      !trimmed.Contains("/artifacts", StringComparison.OrdinalIgnoreCase));
         }
 
@@ -803,7 +850,7 @@ namespace Dorc.Monitor.RequestProcessors
             return requestDetail?.Properties?
                 .FirstOrDefault(p => string.Equals(
                     p.Name,
-                    EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName,
+                    TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName,
                     StringComparison.OrdinalIgnoreCase))
                 ?.Value;
         }
@@ -818,8 +865,8 @@ namespace Dorc.Monitor.RequestProcessors
             if (requestDetail.Properties.Any(p =>
                 (string.Equals(p.Name, TerraformDestroyOperationConstants.DeleteEnvironmentOnSuccessPropertyName, StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(p.Value, "false", StringComparison.OrdinalIgnoreCase)) ||
-                (string.Equals(p.Name, "TeardownPolicy", StringComparison.OrdinalIgnoreCase) &&
-                 string.Equals(p.Value, "KeepRecord", StringComparison.OrdinalIgnoreCase))))
+                (string.Equals(p.Name, TerraformDestroyOperationConstants.TeardownPolicyPropertyName, StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(p.Value, TerraformDestroyOperationConstants.TeardownPolicyKeepRecordValue, StringComparison.OrdinalIgnoreCase))))
             {
                 return false;
             }

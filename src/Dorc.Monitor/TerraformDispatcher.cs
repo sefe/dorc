@@ -137,7 +137,7 @@ namespace Dorc.Monitor
 
             request = _requestsPersistentSource.GetRequest(requestId)!;
             var targetEnvironment = _environmentsPersistentSource.GetEnvironment(environmentName);
-            var isDestroyRequest = Dorc.PersistentData.Sources.RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails);
+            var isDestroyRequest = TerraformRequestXmlInspector.IsDestroyRequestXml(request.RequestDetails);
             if (!isDestroyRequest &&
                 (string.Equals(request.Status, DeploymentRequestStatus.Cancelling.ToString(), StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(request.Status, DeploymentRequestStatus.Cancelled.ToString(), StringComparison.OrdinalIgnoreCase) ||
@@ -924,7 +924,7 @@ namespace Dorc.Monitor
             // Use the configurator to set Terraform-specific fields based on source type
             var effectiveRequest = request;
             Dorc.PersistentData.Model.TerraformDeploymentReceipt? priorReceipt = null;
-            if (request is not null && Dorc.PersistentData.Sources.RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails))
+            if (request is not null && TerraformRequestXmlInspector.IsDestroyRequestXml(request.RequestDetails))
             {
                 var targetEnvironmentId = _environmentsPersistentSource.GetEnvironment(request.EnvironmentName)?.EnvironmentId;
                 priorReceipt = FindLatestStateMutatingReceipt(
@@ -981,7 +981,7 @@ namespace Dorc.Monitor
             if (request is not null &&
                 component.TerraformSourceType != TerraformSourceType.Catalog &&
                 ((string.IsNullOrWhiteSpace(request.BuildUri) && string.IsNullOrWhiteSpace(request.DropLocation)) ||
-                 Dorc.PersistentData.Sources.RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails)))
+                 TerraformRequestXmlInspector.IsDestroyRequestXml(request.RequestDetails)))
             {
                 var priorRequest = _requestsPersistentSource.GetLatestAppliedRequestForEnvironment(
                     request.EnvironmentName,

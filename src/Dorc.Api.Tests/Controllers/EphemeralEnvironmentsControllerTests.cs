@@ -428,7 +428,7 @@ namespace Dorc.Api.Tests.Controllers
                     ProvisionComponentIds = new List<int> { 101 },
                     TierParameterOverridesJson = "{\"dv\":{\"max_connections\":\"50\"}}"
                 }, CancellationToken.None));
-            Assert.IsInstanceOfType<OkObjectResult>(
+            Assert.IsInstanceOfType<BadRequestObjectResult>(
                 await _controller.CreateTemplate(new EnvironmentTemplateApiModel
                 {
                     ProjectId = 10,
@@ -630,7 +630,7 @@ namespace Dorc.Api.Tests.Controllers
                 BaseEnvironmentId = 20,
                 DefaultTier = "ephemeral",
                 ProvisionComponentIds = new List<int> { 101, 102, 103, 104, 105, 999 },
-                TierParameterOverridesJson = "{\"Postgres:custom_key\":\"from-flat-qualified\",\"custom_key\":\"from-flat\",\"null_key\":null,\"num_key\":42,\"bool_true\":true,\"bool_false\":false,\"ephemeral\":{\"custom_key\":\"from-tier\",\"termination_protection\":\"true\"},\"qa\":{\"custom_key\":\"from-qa\"}}"
+                TierParameterOverridesJson = "{\"Postgres:custom_key\":\"from-flat-qualified\",\"custom_key\":\"from-flat\",\"num_key\":42,\"bool_true\":true,\"bool_false\":false,\"ephemeral\":{\"custom_key\":\"from-tier\",\"termination_protection\":\"true\"},\"qa\":{\"custom_key\":\"from-qa\"}}"
             };
             _environmentTemplatesPersistentSource.GetTemplateById(3).Returns(template);
 
@@ -1168,7 +1168,7 @@ namespace Dorc.Api.Tests.Controllers
                 MaxTtlMinutes = 480,
                 ProvisionComponentIds = new List<int> { 1, 2, 3 },
                 ValidationComponentIds = new List<int> { 4 },
-                TierParameterOverridesJson = "null"
+                TierParameterOverridesJson = null
             };
             _environmentTemplatesPersistentSource.GetTemplateById(5).Returns(template);
 
@@ -1808,25 +1808,16 @@ namespace Dorc.Api.Tests.Controllers
             });
             var incompleteXmlDetails = "<PropertyName>TerraformOperation</PropertyName>";
 
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false).Returns(new[]
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-pr-10",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true).Returns(new[]
             {
                 new DeploymentRequestApiModel { Id = 1, EnvironmentName = "other-env", Status = "Pending", RequestDetails = applyDetails },
                 new DeploymentRequestApiModel { Id = 2, EnvironmentName = "eph-pr-10", Status = "Running", RequestDetails = destroyDetails },
                 new DeploymentRequestApiModel { Id = 3, EnvironmentName = "eph-pr-10", Status = "Running", RequestDetails = applyDetails },
                 new DeploymentRequestApiModel { Id = 4, EnvironmentName = "eph-pr-10", Status = "Requesting", RequestDetails = incompleteXmlDetails },
-                new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-pr-10", Status = "WaitingConfirmation", RequestDetails = "" }
-            });
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                DeploymentRequestStatus.Restarting,
-                false).Returns(new[]
-            {
+                new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-pr-10", Status = "WaitingConfirmation", RequestDetails = "" },
                 new DeploymentRequestApiModel { Id = 6, EnvironmentName = "eph-pr-10", Status = "Confirmed", RequestDetails = applyDetails },
                 new DeploymentRequestApiModel { Id = 7, EnvironmentName = "eph-pr-10", Status = "Paused", RequestDetails = applyDetails }
             });
@@ -1891,15 +1882,15 @@ namespace Dorc.Api.Tests.Controllers
 
             // Once in-flight Running/Requesting requests have settled (only WaitingConfirmation/Confirmed/Paused remain),
             // Teardown cancels them and immediately queues the destroy batch.
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false).Returns(new[]
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-pr-10",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true).Returns(new[]
             {
                 new DeploymentRequestApiModel { Id = 1, EnvironmentName = "other-env", Status = "Pending", RequestDetails = applyDetails },
-                new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-pr-10", Status = "WaitingConfirmation", RequestDetails = "" }
+                new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-pr-10", Status = "WaitingConfirmation", RequestDetails = "" },
+                new DeploymentRequestApiModel { Id = 6, EnvironmentName = "eph-pr-10", Status = "Confirmed", RequestDetails = applyDetails },
+                new DeploymentRequestApiModel { Id = 7, EnvironmentName = "eph-pr-10", Status = "Paused", RequestDetails = applyDetails }
             });
 
             var okWithDeleteProp = (await _controller.Teardown(
@@ -2085,27 +2076,19 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsFalse(noTfKeepResponse.EnvironmentDeleted);
 
             _environmentsPersistentSource.DeleteEnvironmentInternal(11).Returns(false);
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                false).Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                false).Returns(Array.Empty<DeploymentRequestApiModel>());
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Cancelling,
-                false).Returns(Array.Empty<DeploymentRequestApiModel>());
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-no-tf",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true).Returns(Array.Empty<DeploymentRequestApiModel>());
             var noTfDelFalseOk = (await _controller.Teardown("eph-no-tf", null)) as OkObjectResult;
             Assert.IsNotNull(noTfDelFalseOk);
             Assert.IsFalse(((EphemeralEnvironmentTeardownResponseApiModel)noTfDelFalseOk.Value!).EnvironmentDeleted);
 
             // When an in-flight request is still Cancelling and there are no Terraform components, Teardown defers metadata deletion/retention and stays in TearingDown
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Cancelling,
-                false).Returns(new[]
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-no-tf",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true).Returns(new[]
             {
                 new DeploymentRequestApiModel { Id = 888, EnvironmentName = "eph-no-tf", Status = DeploymentRequestStatus.Cancelling.ToString(), RequestDetails = "<DeploymentRequestDetail />" }
             });
@@ -2114,14 +2097,16 @@ namespace Dorc.Api.Tests.Controllers
             var noTfCancellingResp = (EphemeralEnvironmentTeardownResponseApiModel)noTfCancellingOk.Value!;
             Assert.AreEqual(EphemeralEnvironmentStates.TearingDown, noTfCancellingResp.EphemeralState);
             Assert.IsFalse(noTfCancellingResp.EnvironmentDeleted);
+            _environmentsPersistentSource.ClearReceivedCalls();
             var noTfCancellingRetainOk = await _controller.Teardown(
                 "eph-no-tf",
                 new EphemeralEnvironmentTeardownRequestApiModel { RetainMetadataAfterTeardown = true }) as OkObjectResult;
             Assert.IsNotNull(noTfCancellingRetainOk);
             _environmentsPersistentSource.Received(1).UpdateEphemeralState(11, EphemeralEnvironmentStates.TearingDown, DateTime.UnixEpoch);
-            _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Cancelling,
-                false).Returns(Array.Empty<DeploymentRequestApiModel>());
+            _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                "eph-no-tf",
+                Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),
+                true).Returns(Array.Empty<DeploymentRequestApiModel>());
 
             // Also cover SubmitComponentRequest fallback when a pinned component was hard-deleted from [deploy].[Component] and RequestService/DeployLibrary throws "Cannot find deployment component"
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(11).Returns(new[] { 301 });

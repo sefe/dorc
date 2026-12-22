@@ -77,29 +77,24 @@ namespace Dorc.Core.Terraform
                 if (usedFallback)
                 {
                     (fallbackComponentId, fallbackProjectName) = ResolveComponentAndProjectForResult(deploymentResultId!.Value);
-                    if (fallbackComponentId.HasValue)
+                    if (fallbackComponentId.HasValue && !string.IsNullOrWhiteSpace(fallbackProjectName))
                     {
-                        provenanceRows = !string.IsNullOrWhiteSpace(fallbackProjectName)
-                            ? (_requestsPersistentSource.GetTerraformInventoryProvenanceForComponent(
-                                    environmentId,
-                                    fallbackComponentId.Value,
-                                    fallbackProjectName)
-                                ?? Array.Empty<TerraformInventoryProvenanceApiModel>())
-                            : allEnvironmentProvenance
-                                .Where(p => p.ComponentId == fallbackComponentId.Value)
-                                .ToList();
+                        provenanceRows = _requestsPersistentSource.GetTerraformInventoryProvenanceForComponent(
+                                environmentId,
+                                fallbackComponentId.Value,
+                                fallbackProjectName)
+                            ?? Array.Empty<TerraformInventoryProvenanceApiModel>();
                     }
                     else
                     {
                         provenanceRows = Array.Empty<TerraformInventoryProvenanceApiModel>();
-                    }
-
-                    if (!fallbackComponentId.HasValue && allEnvironmentProvenance.Count > 0)
-                    {
-                        logger.LogWarning(
-                            "Skipping Terraform resource deregistration fallback for environment {EnvironmentId} result {DeploymentResultId}: component identity could not be resolved from provenance, result, or receipt.",
-                            environmentId,
-                            deploymentResultId.Value);
+                        if (allEnvironmentProvenance.Count > 0)
+                        {
+                            logger.LogWarning(
+                                "Skipping Terraform resource deregistration fallback for environment {EnvironmentId} result {DeploymentResultId}: component or project identity could not be resolved from provenance, result, or receipt.",
+                                environmentId,
+                                deploymentResultId.Value);
+                        }
                     }
                 }
                 else

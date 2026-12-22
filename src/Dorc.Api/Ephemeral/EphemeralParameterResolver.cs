@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -195,8 +196,15 @@ namespace Dorc.Api.Ephemeral
             PopulateBaseDorcProperties(baseEnvironmentId.Value, user, rawBaseProperties, unusedPropertyOnlyKeys);
             hostNames.UnionWith(ExtractInheritedSharedHostNames(rawBaseProperties));
 
+            var baseEnv = _environmentsPersistentSource.GetEnvironment(baseEnvironmentId.Value, user)
+                ?? _environmentsPersistentSource.GetEnvironment(baseEnvironmentId.Value);
+            var baseEnvLabel = !string.IsNullOrWhiteSpace(baseEnv?.EnvironmentName)
+                ? baseEnv.EnvironmentName
+                : baseEnvironmentId.Value.ToString(CultureInfo.InvariantCulture);
+
+            var candidateComponents = CollectBaseEnvironmentCandidateComponents(baseEnv, projectComponents);
             var seenComponentIds = new HashSet<int>();
-            foreach (var component in projectComponents)
+            foreach (var component in candidateComponents)
             {
                 if (!component.ComponentId.HasValue || !seenComponentIds.Add(component.ComponentId.Value))
                 {
@@ -219,13 +227,46 @@ namespace Dorc.Api.Ephemeral
                         hostNames.UnionWith(ExtractInheritedSharedHostNames(deserialized));
                     }
                 }
-                catch (JsonException)
+                catch (JsonException ex)
                 {
-                    // Malformed saved inputs are handled separately by capture/validation flows.
+                    throw new InvalidOperationException(
+                        $"Corrupt persisted Terraform catalog inputs for component {component.ComponentId.Value} on base environment '{baseEnvLabel}'.",
+                        ex);
                 }
             }
 
             return hostNames;
+        }
+
+        private IEnumerable<ComponentApiModel> CollectBaseEnvironmentCandidateComponents(
+            EnvironmentApiModel? baseEnv,
+            IEnumerable<ComponentApiModel> projectComponents)
+        {
+            foreach (var component in projectComponents)
+            {
+                yield return component;
+            }
+
+            if (string.IsNullOrWhiteSpace(baseEnv?.EnvironmentName))
+            {
+                yield break;
+            }
+
+            var mappedProjects = _environmentsPersistentSource.GetMappedProjects(baseEnv.EnvironmentName)
+                ?? Array.Empty<ProjectApiModel>();
+            var seenProjectIds = new HashSet<int>();
+            foreach (var mappedProject in mappedProjects)
+            {
+                if (mappedProject.ProjectId <= 0 || !seenProjectIds.Add(mappedProject.ProjectId))
+                {
+                    continue;
+                }
+
+                foreach (var component in GetProjectComponentsById(mappedProject.ProjectId).Values)
+                {
+                    yield return component;
+                }
+            }
         }
 
         public Dictionary<int, ComponentApiModel> GetProjectComponentsById(int projectId) =>
@@ -479,10 +520,7 @@ namespace Dorc.Api.Ephemeral
             try
             {
                 using var doc = JsonDocument.Parse(templateOverridesJson);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    return keys;
-                }
+                ValidateOverridesRoot(doc.RootElement);
 
                 foreach (var prop in doc.RootElement.EnumerateObject())
                 {
@@ -518,10 +556,7 @@ namespace Dorc.Api.Ephemeral
             try
             {
                 using var doc = JsonDocument.Parse(templateOverridesJson);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    return tiers;
-                }
+                ValidateOverridesRoot(doc.RootElement);
 
                 foreach (var prop in doc.RootElement.EnumerateObject())
                 {
@@ -539,15 +574,45 @@ namespace Dorc.Api.Ephemeral
             }
         }
 
-        public static string? ReadPrimitiveJsonValue(JsonElement element) => element.ValueKind switch
+        public static string ReadPrimitiveJsonValue(JsonElement element) => element.ValueKind switch
         {
-            JsonValueKind.String => element.GetString(),
+            JsonValueKind.String => element.GetString()!,
             JsonValueKind.Number => element.GetRawText(),
             JsonValueKind.True => "true",
             JsonValueKind.False => "false",
-            JsonValueKind.Null => null,
-            _ => throw new ArgumentException("Invalid TierParameterOverridesJson format.")
+            _ => throw new ArgumentException("TierParameterOverridesJson values must be a scalar string, number, or boolean.")
         };
+
+        private static void ValidateOverridesRoot(JsonElement root)
+        {
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new ArgumentException("TierParameterOverridesJson must be a JSON object.");
+            }
+
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var nested in prop.Value.EnumerateObject())
+                    {
+                        if (!IsScalarJsonValue(nested.Value.ValueKind))
+                        {
+                            throw new ArgumentException(
+                                $"TierParameterOverridesJson entry '{prop.Name}.{nested.Name}' must be a scalar string, number, or boolean.");
+                        }
+                    }
+                }
+                else if (!IsScalarJsonValue(prop.Value.ValueKind))
+                {
+                    throw new ArgumentException(
+                        $"TierParameterOverridesJson entry '{prop.Name}' must be a scalar value or a tier object.");
+                }
+            }
+        }
+
+        private static bool IsScalarJsonValue(JsonValueKind kind) =>
+            kind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False;
 
         public static Dictionary<string, string> StripSensitiveParameters(
             TerraformTemplateManifest manifest,
@@ -791,16 +856,7 @@ namespace Dorc.Api.Ephemeral
             try
             {
                 using var doc = JsonDocument.Parse(templateOverridesJson);
-                if (doc.RootElement.ValueKind == JsonValueKind.Null)
-                {
-                    return;
-                }
-
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                {
-                    throw new ArgumentException("Invalid TierParameterOverridesJson format.");
-                }
-
+                ValidateOverridesRoot(doc.RootElement);
                 ApplyTemplateJsonRoot(doc.RootElement, resolvedTier, merged);
             }
             catch (JsonException ex)
@@ -857,6 +913,11 @@ namespace Dorc.Api.Ephemeral
 
             foreach (var kvp in requestOverrides)
             {
+                if (kvp.Value is null)
+                {
+                    throw new ArgumentException($"Parameter override '{kvp.Key}' must not be null.");
+                }
+
                 RemoveShadowedQualifiedKeys(merged, kvp.Key);
             }
 

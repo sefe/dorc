@@ -161,11 +161,19 @@ namespace Dorc.Api.Ephemeral
             {
                 var retainMetadata = request?.RetainMetadataAfterTeardown == true;
                 var forceDeleteOnNoComponents = request?.ForceDeleteMetadataOnNoComponents == true;
+                var teardownPolicySentinel = EphemeralTeardownSentinels.GetDeferredTeardownSentinel(
+                    retainMetadata,
+                    forceDeleteOnNoComponents);
+                _environmentsPersistentSource.UpdateEphemeralState(
+                    environment.EnvironmentId,
+                    EphemeralEnvironmentStates.TearingDown,
+                    expiresAtUtc: teardownPolicySentinel);
+
                 var hasInFlightCancelling = CancelInFlightNonDestroyRequests(environment, user, response);
 
                 if (hasInFlightCancelling)
                 {
-                    return DeferTeardownUntilCancellationSettles(environment, retainMetadata, response);
+                    return DeferTeardownUntilCancellationSettles(response);
                 }
 
                 var template = environment.TemplateId.HasValue
@@ -195,6 +203,14 @@ namespace Dorc.Api.Ephemeral
                 }
 
                 return EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>.Ok(response);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _log.LogWarning(
+                    "Teardown for ephemeral environment '{EnvironmentName}' ({EnvironmentId}) was cancelled; keeping state TearingDown for retry/reaper.",
+                    environment.EnvironmentName,
+                    environment.EnvironmentId);
+                throw;
             }
             catch (Exception ex)
             {
@@ -243,17 +259,9 @@ namespace Dorc.Api.Ephemeral
                    _requestActivityReader.HasInFlightCancellingNonDestroyRequests(environment.EnvironmentName);
         }
 
-        private EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel> DeferTeardownUntilCancellationSettles(
-            EnvironmentApiModel environment,
-            bool retainMetadata,
+        private static EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel> DeferTeardownUntilCancellationSettles(
             EphemeralEnvironmentTeardownResponseApiModel response)
         {
-            _environmentsPersistentSource.UpdateEphemeralState(
-                environment.EnvironmentId,
-                EphemeralEnvironmentStates.TearingDown,
-                expiresAtUtc: retainMetadata
-                    ? EphemeralTeardownSentinels.RetainMetadataExpiryUtc
-                    : EphemeralTeardownSentinels.DeleteMetadataExpiryUtc);
             response.EphemeralState = EphemeralEnvironmentStates.TearingDown;
             response.EnvironmentDeleted = false;
             return EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>.Ok(response);

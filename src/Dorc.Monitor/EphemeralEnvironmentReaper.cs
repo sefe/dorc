@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Dorc.ApiModel;
 using Dorc.Core.HighAvailability;
 using Dorc.Core.Terraform;
@@ -164,7 +165,14 @@ namespace Dorc.Monitor
                 // before the atomic claim committed is observed before cancellation or deletion.
                 var postClaimRequests = _requestActivityReader.GetNonTerminalRequestsForEnvironment(environment.EnvironmentName);
 
-                if (CancelInFlightNonDestroyRequests(environment.EnvironmentName, postClaimRequests))
+                var deferredForCancellation = CancelInFlightNonDestroyRequests(environment.EnvironmentName, postClaimRequests);
+
+                // Always re-read non-terminal requests after cancelling so any request that transitioned
+                // to Running/Cancelling or any destroy request submitted concurrently is observed before teardown.
+                var postCancelRequests = _requestActivityReader.GetNonTerminalRequestsForEnvironment(environment.EnvironmentName);
+
+                if (deferredForCancellation ||
+                    HasActiveNonDestroyRequests(environment.EnvironmentName, postCancelRequests))
                 {
                     _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
                     _logger.LogInformation(
@@ -174,7 +182,7 @@ namespace Dorc.Monitor
                     return;
                 }
 
-                if (_requestActivityReader.HasActiveDestroyRequest(environment.EnvironmentName, postClaimRequests))
+                if (_requestActivityReader.HasActiveDestroyRequest(environment.EnvironmentName, postCancelRequests))
                 {
                     _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
                     _logger.LogDebug(
@@ -199,9 +207,14 @@ namespace Dorc.Monitor
                 }
 
                 var retainMetadataAfterTeardown = EphemeralTeardownSentinels.ShouldRetainMetadataForDeferredTeardown(environment.ExpiresAtUtc);
+                var forceDeleteMetadataOnNoComponents = EphemeralTeardownSentinels.ShouldForceDeleteOnNoComponentsForDeferredTeardown(environment.ExpiresAtUtc);
                 if (teardownPlan.ProjectBatches.Count == 0)
                 {
-                    await HandleEmptyTeardownPlanAsync(environment, retainMetadataAfterTeardown, cancellationToken);
+                    await HandleEmptyTeardownPlanAsync(
+                        environment,
+                        retainMetadataAfterTeardown,
+                        forceDeleteMetadataOnNoComponents,
+                        cancellationToken);
                     return;
                 }
 
@@ -218,6 +231,13 @@ namespace Dorc.Monitor
                 {
                     if (submissionResult.SubmittedRequestIds.Count > 0)
                     {
+                        var deferredSentinel = EphemeralTeardownSentinels.GetDeferredTeardownSentinel(
+                            retainMetadataAfterTeardown,
+                            forceDeleteMetadataOnNoComponents);
+                        _environmentsPersistentSource.UpdateEphemeralState(
+                            environment.EnvironmentId,
+                            EphemeralEnvironmentStates.TearingDown,
+                            deferredSentinel);
                         _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
                         _logger.LogError(
                             submissionResult.Failure,
@@ -228,7 +248,7 @@ namespace Dorc.Monitor
                         return;
                     }
 
-                    throw submissionResult.Failure;
+                    ExceptionDispatchInfo.Capture(submissionResult.Failure).Throw();
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -312,12 +332,26 @@ namespace Dorc.Monitor
                 || _requestActivityReader.HasInFlightCancellingNonDestroyRequests(environmentName, nonTerminalRequests);
         }
 
+        private bool HasActiveNonDestroyRequests(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
+        {
+            if (_requestActivityReader.HasInFlightCancellingNonDestroyRequests(environmentName, nonTerminalRequests))
+            {
+                return true;
+            }
+
+            var remainingDecisions = _requestActivityReader.SelectInFlightNonDestroyRequests(environmentName, nonTerminalRequests);
+            return remainingDecisions.Any(d => d.RequiresWaitForCancellation);
+        }
+
         private async Task HandleEmptyTeardownPlanAsync(
             EnvironmentApiModel environment,
             bool retainMetadataAfterTeardown,
+            bool forceDeleteMetadataOnNoComponents,
             CancellationToken cancellationToken)
         {
-            if (retainMetadataAfterTeardown)
+            if (retainMetadataAfterTeardown && !forceDeleteMetadataOnNoComponents)
             {
                 _environmentsPersistentSource.UpdateEphemeralState(
                     environment.EnvironmentId,

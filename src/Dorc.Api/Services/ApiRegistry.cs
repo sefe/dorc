@@ -59,7 +59,7 @@ namespace Dorc.Api.Services
 
             For<IDeploymentRequestDetailSerializer>().Use<DeploymentRequestDetailSerializer>().Singleton();
             For<IEphemeralTeardownPlanner>().Use<EphemeralTeardownPlanner>();
-            For<IEphemeralRequestActivityReader>().Use<EphemeralRequestActivityReader>();
+            For<IEphemeralRequestActivityReader>().Use<EphemeralRequestActivityReader>().Singleton();
             For<IParameterValidator>().Use<ParameterValidator>().Singleton();
             For<IEphemeralAccessAuthorizer>().Use<EphemeralAccessAuthorizer>();
             For<IEphemeralParameterResolver>().Use<EphemeralParameterResolver>();

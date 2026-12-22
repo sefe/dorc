@@ -237,31 +237,40 @@ public partial class RequestsPersistentSource
         int componentId,
         string? projectName)
     {
-        var componentQuery = query.Where(row => row.ComponentId == componentId);
         if (string.IsNullOrWhiteSpace(projectName))
         {
-            return componentQuery;
+            return Enumerable.Empty<TerraformInventoryProvenance>().AsQueryable();
         }
 
+        var componentQuery = query.Where(row => row.ComponentId == componentId);
         var normalizedProject = projectName.Trim();
-        var otherProjectResultIds = (context.DeploymentResults != null
-                ? context.DeploymentResults
-                    .Where(r => r.Component.Id == componentId &&
-                                r.DeploymentRequest != null &&
-                                r.DeploymentRequest.Project != null &&
-                                r.DeploymentRequest.Project != "" &&
-                                r.DeploymentRequest.Project != normalizedProject)
-                    .Select(r => r.Id)
-                : Enumerable.Empty<int>().AsQueryable())
-            .Union(context.TerraformDeploymentReceipts != null
-                ? context.TerraformDeploymentReceipts
-                    .Where(rec => rec.ComponentId == componentId &&
-                                  rec.ProjectName != "" &&
-                                  rec.ProjectName != normalizedProject)
-                    .Select(rec => rec.DeploymentResultId)
-                : Enumerable.Empty<int>().AsQueryable());
+
+        var targetProjectResultIds = context.DeploymentResults
+            .Where(r => r.Component.Id == componentId &&
+                        r.DeploymentRequest != null &&
+                        r.DeploymentRequest.Project == normalizedProject)
+            .Select(r => r.Id)
+            .Union(context.TerraformDeploymentReceipts
+                .Where(rec => rec.ComponentId == componentId &&
+                              rec.ProjectName == normalizedProject)
+                .Select(rec => rec.DeploymentResultId));
+
+        var otherProjectResultIds = context.DeploymentResults
+            .Where(r => r.Component.Id == componentId &&
+                        r.DeploymentRequest != null &&
+                        r.DeploymentRequest.Project != null &&
+                        r.DeploymentRequest.Project != "" &&
+                        r.DeploymentRequest.Project != normalizedProject)
+            .Select(r => r.Id)
+            .Union(context.TerraformDeploymentReceipts
+                .Where(rec => rec.ComponentId == componentId &&
+                              rec.ProjectName != "" &&
+                              rec.ProjectName != normalizedProject)
+                .Select(rec => rec.DeploymentResultId));
 
         return componentQuery.Where(row =>
+            (targetProjectResultIds.Contains(row.LastSeenResultId) ||
+             targetProjectResultIds.Contains(row.FirstSeenResultId)) &&
             !otherProjectResultIds.Contains(row.LastSeenResultId) &&
             !otherProjectResultIds.Contains(row.FirstSeenResultId));
     }
@@ -751,51 +760,39 @@ public partial class RequestsPersistentSource
         IQueryable<TerraformInventoryProvenance> query,
         int resultId)
     {
-        var componentId = (context.DeploymentResults != null
-            ? context.DeploymentResults
-                .Where(r => r.Id == resultId)
-                .Select(r => (int?)r.Component.Id)
-                .SingleOrDefault()
-            : null)
-            ?? (context.TerraformDeploymentReceipts != null
-                ? context.TerraformDeploymentReceipts
-                    .Where(rec => rec.DeploymentResultId == resultId)
-                    .Select(rec => (int?)rec.ComponentId)
-                    .FirstOrDefault()
-                : null);
+        var componentId = context.DeploymentResults
+            .Where(r => r.Id == resultId)
+            .Select(r => (int?)r.Component.Id)
+            .SingleOrDefault()
+            ?? context.TerraformDeploymentReceipts
+                .Where(rec => rec.DeploymentResultId == resultId)
+                .Select(rec => (int?)rec.ComponentId)
+                .FirstOrDefault();
 
         if (!componentId.HasValue)
         {
             return query.Where(row => row.FirstSeenResultId == resultId || row.LastSeenResultId == resultId);
         }
 
-        var targetProject = (context.DeploymentResults != null
-            ? context.DeploymentResults
-                .Where(target => target.Id == resultId && target.DeploymentRequest != null)
-                .Select(target => target.DeploymentRequest.Project)
-                .FirstOrDefault()
-            : null)
-            ?? (context.TerraformDeploymentReceipts != null
-                ? context.TerraformDeploymentReceipts
-                    .Where(rec => rec.DeploymentResultId == resultId && rec.ProjectName != "")
-                    .Select(rec => rec.ProjectName)
-                    .FirstOrDefault()
-                : null);
+        var targetProject = context.DeploymentResults
+            .Where(target => target.Id == resultId && target.DeploymentRequest != null)
+            .Select(target => target.DeploymentRequest.Project)
+            .FirstOrDefault()
+            ?? context.TerraformDeploymentReceipts
+                .Where(rec => rec.DeploymentResultId == resultId && rec.ProjectName != "")
+                .Select(rec => rec.ProjectName)
+                .FirstOrDefault();
 
-        var otherProjectResultIds = (context.DeploymentResults != null
-                ? context.DeploymentResults
-                    .Where(r => r.Component.Id == componentId.Value &&
-                                r.DeploymentRequest != null &&
-                                r.DeploymentRequest.Project != targetProject)
-                    .Select(r => r.Id)
-                : Enumerable.Empty<int>().AsQueryable())
-            .Union(context.TerraformDeploymentReceipts != null
-                ? context.TerraformDeploymentReceipts
-                    .Where(rec => rec.ComponentId == componentId.Value &&
-                                  rec.ProjectName != "" &&
-                                  rec.ProjectName != targetProject)
-                    .Select(rec => rec.DeploymentResultId)
-                : Enumerable.Empty<int>().AsQueryable());
+        var otherProjectResultIds = context.DeploymentResults
+            .Where(r => r.Component.Id == componentId.Value &&
+                        r.DeploymentRequest != null &&
+                        r.DeploymentRequest.Project != targetProject)
+            .Select(r => r.Id)
+            .Union(context.TerraformDeploymentReceipts
+                .Where(rec => rec.ComponentId == componentId.Value &&
+                              rec.ProjectName != "" &&
+                              rec.ProjectName != targetProject)
+                .Select(rec => rec.DeploymentResultId));
 
         return query.Where(row =>
             (row.ComponentId == componentId.Value &&
@@ -919,124 +916,15 @@ public partial class RequestsPersistentSource
         return doc.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
     }
 
-    public static bool HasLifecycleTargetStatePropertyXml(string? requestDetailsXml)
-    {
-        if (string.IsNullOrWhiteSpace(requestDetailsXml))
-        {
-            return false;
-        }
+    public static bool HasLifecycleTargetStatePropertyXml(string? requestDetailsXml) =>
+        TerraformRequestXmlInspector.HasLifecycleTargetStatePropertyXml(requestDetailsXml ?? string.Empty);
 
-        try
-        {
-            var doc = System.Xml.Linq.XDocument.Parse(requestDetailsXml);
-            foreach (var pair in doc.Descendants("PropertyPair"))
-            {
-                var name = pair.Element("Name")?.Value;
-                if (string.Equals(name, TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(name, TerraformDestroyOperationConstants.RunValidationRequestPropertyName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-        catch
-        {
-            // Ignore non-XML or malformed request details.
-        }
+    public static bool IsDeferredValidationProvisioningRequestXml(string? requestDetailsXml) =>
+        TerraformRequestXmlInspector.IsDeferredValidationProvisioningRequestXml(requestDetailsXml ?? string.Empty);
 
-        return false;
-    }
+    public static bool IsDestroyRequestXml(string? requestDetailsXml) =>
+        TerraformRequestXmlInspector.IsDestroyRequestXml(requestDetailsXml ?? string.Empty);
 
-    public static bool IsDeferredValidationProvisioningRequestXml(string? requestDetailsXml)
-    {
-        if (string.IsNullOrWhiteSpace(requestDetailsXml))
-        {
-            return false;
-        }
-
-        try
-        {
-            var doc = System.Xml.Linq.XDocument.Parse(requestDetailsXml);
-            foreach (var pair in doc.Descendants("PropertyPair"))
-            {
-                var name = pair.Element("Name")?.Value;
-                var value = pair.Element("Value")?.Value;
-                if (string.Equals(name, TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, StringComparison.OrdinalIgnoreCase) ||
-                    (string.Equals(name, TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, StringComparison.OrdinalIgnoreCase) &&
-                     string.Equals(value, EphemeralEnvironmentStates.Testing, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-        }
-        catch
-        {
-            // Ignore non-XML or malformed request details.
-        }
-
-        return false;
-    }
-
-    public static bool IsDestroyRequestXml(string? requestDetailsXml)
-    {
-        if (string.IsNullOrWhiteSpace(requestDetailsXml))
-        {
-            return false;
-        }
-
-        try
-        {
-            var doc = System.Xml.Linq.XDocument.Parse(requestDetailsXml);
-            foreach (var pair in doc.Descendants("PropertyPair"))
-            {
-                var name = pair.Element("Name")?.Value;
-                var value = pair.Element("Value")?.Value;
-                if ((string.Equals(name, TerraformDestroyOperationConstants.PropertyName, StringComparison.OrdinalIgnoreCase) &&
-                     string.Equals(value, TerraformDestroyOperationConstants.DestroyValue, StringComparison.OrdinalIgnoreCase)) ||
-                    (string.Equals(name, TerraformDestroyOperationConstants.IsDestroyPropertyName, StringComparison.OrdinalIgnoreCase) &&
-                     string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-        }
-        catch
-        {
-            // Ignore non-XML or malformed request details.
-        }
-
-        return false;
-    }
-
-    internal static bool HasExactPropertyValue(string? requestDetailsXml, string propertyName, string expectedValue)
-    {
-        if (string.IsNullOrWhiteSpace(requestDetailsXml)
-            || string.IsNullOrWhiteSpace(propertyName)
-            || string.IsNullOrWhiteSpace(expectedValue))
-        {
-            return false;
-        }
-
-        try
-        {
-            var doc = System.Xml.Linq.XDocument.Parse(requestDetailsXml);
-            foreach (var pair in doc.Descendants("PropertyPair"))
-            {
-                var name = pair.Element("Name")?.Value;
-                var value = pair.Element("Value")?.Value?.Trim();
-                if (string.Equals(name, propertyName, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(value, expectedValue, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-        }
-        catch
-        {
-            // Ignore non-XML or malformed request details.
-        }
-
-        return false;
-    }
+    internal static bool HasExactPropertyValue(string? requestDetailsXml, string propertyName, string expectedValue) =>
+        TerraformRequestXmlInspector.HasExactPropertyValue(requestDetailsXml ?? string.Empty, propertyName, expectedValue);
 }

@@ -153,7 +153,7 @@ namespace Dorc.Monitor.IntegrationTests.Tests
         private IPendingRequestProcessor SetupPendingRequestProcessorMock(IList<string> envsToCheck, ConcurrentQueue<string> queue, ConcurrentDictionary<string, string> dict, Stopwatch stopWatch)
         {
             var prProcessorMock = Substitute.For<IPendingRequestProcessor>();
-            prProcessorMock.When(s => s.Execute(
+            prProcessorMock.When(s => s.ExecuteAsync(
                     Arg.Any<RequestToProcessDto>(),
                     Arg.Any<CancellationToken>(),
                     Arg.Any<ILoggerFactory>()))

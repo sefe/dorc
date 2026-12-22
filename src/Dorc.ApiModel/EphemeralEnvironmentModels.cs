@@ -25,6 +25,9 @@ namespace Dorc.ApiModel
         public const string EphemeralEnvironmentIdPropertyName = "EphemeralEnvironmentId";
         public const string RunValidationRequestPropertyName = "RunValidationRequest";
         public const string InheritedSharedHostNamesPropertyName = "DOrcInheritedSharedHostNames";
+        public const string ValidationParentRequestIdPropertyName = "DOrcValidationParentRequestId";
+        public const string TeardownPolicyPropertyName = "TeardownPolicy";
+        public const string TeardownPolicyKeepRecordValue = "KeepRecord";
 
         private static readonly HashSet<string> ReservedLifecyclePropertySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -46,7 +49,8 @@ namespace Dorc.ApiModel
             DestroyComponentIdsPropertyName,
             EphemeralEnvironmentIdPropertyName,
             RunValidationRequestPropertyName,
-            InheritedSharedHostNamesPropertyName
+            InheritedSharedHostNamesPropertyName,
+            ValidationParentRequestIdPropertyName
         };
 
         public static readonly IReadOnlyCollection<string> ReservedLifecycleProperties = ReservedLifecyclePropertySet;
@@ -99,12 +103,23 @@ namespace Dorc.ApiModel
     {
         public static readonly DateTime RetainMetadataExpiryUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         public static readonly DateTime DeleteMetadataExpiryUtc = RetainMetadataExpiryUtc.AddSeconds(1);
+        public static readonly DateTime RetainWithForceDeleteNoComponentsExpiryUtc = RetainMetadataExpiryUtc.AddSeconds(2);
 
         public static bool IsDeferredTeardownSentinel(DateTime? expiresAtUtc) =>
-            expiresAtUtc.HasValue && expiresAtUtc.Value <= DeleteMetadataExpiryUtc;
+            expiresAtUtc.HasValue && expiresAtUtc.Value <= RetainWithForceDeleteNoComponentsExpiryUtc;
 
         public static bool ShouldRetainMetadataForDeferredTeardown(DateTime? expiresAtUtc) =>
-            expiresAtUtc.HasValue && expiresAtUtc.Value == RetainMetadataExpiryUtc;
+            expiresAtUtc.HasValue
+            && (expiresAtUtc.Value == RetainMetadataExpiryUtc
+                || expiresAtUtc.Value == RetainWithForceDeleteNoComponentsExpiryUtc);
+
+        public static bool ShouldForceDeleteOnNoComponentsForDeferredTeardown(DateTime? expiresAtUtc) =>
+            expiresAtUtc.HasValue && expiresAtUtc.Value == RetainWithForceDeleteNoComponentsExpiryUtc;
+
+        public static DateTime GetDeferredTeardownSentinel(bool retainMetadata, bool forceDeleteOnNoComponents) =>
+            !retainMetadata
+                ? DeleteMetadataExpiryUtc
+                : (forceDeleteOnNoComponents ? RetainWithForceDeleteNoComponentsExpiryUtc : RetainMetadataExpiryUtc);
     }
 
     public static class EphemeralEnvironmentStates

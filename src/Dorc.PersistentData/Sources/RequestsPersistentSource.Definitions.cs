@@ -142,10 +142,25 @@ public partial class RequestsPersistentSource
         var hasExplicitFilter = explicitDestroyIds.Count > 0 || selected.Count > 0;
         var rawCandidates = hasExplicitFilter
             ? LoadExplicitPriorCandidates(baseQuery, explicitDestroyIds, selected)
-            : baseQuery.OrderByDescending(x => x.DeploymentRequestId).ToList();
+            : baseQuery
+                .OrderByDescending(x => x.DeploymentRequestId)
+                .Take(MaxUnboundedHistoricalDefinitionRows + 1)
+                .ToList();
+
+        var destroyByRequestId = new Dictionary<int, bool>();
+        bool IsDestroyCandidate(PriorDefinitionCandidate candidate)
+        {
+            if (!destroyByRequestId.TryGetValue(candidate.DeploymentRequestId, out var isDestroy))
+            {
+                isDestroy = TerraformRequestXmlInspector.IsDestroyRequestXml(candidate.RequestDetails ?? string.Empty);
+                destroyByRequestId[candidate.DeploymentRequestId] = isDestroy;
+            }
+
+            return isDestroy;
+        }
 
         var latestPerComponent = rawCandidates
-            .Where(x => !IsDestroyRequestXml(x.RequestDetails))
+            .Where(x => !IsDestroyCandidate(x))
             .GroupBy(x => x.ComponentId)
             .Select(g => new { ComponentId = g.Key, LatestRequestId = g.Max(x => x.DeploymentRequestId) })
             .OrderByDescending(x => x.LatestRequestId)
@@ -153,12 +168,6 @@ public partial class RequestsPersistentSource
 
         if (!hasExplicitFilter && latestPerComponent.Count > MaxUnboundedHistoricalDefinitionRows)
         {
-            System.Diagnostics.Trace.TraceWarning(
-                "LoadPriorTerraformDefinitions truncated unbounded fallback scan for environment '{0}' project '{1}' from {2} to {3} components.",
-                request.Environment,
-                request.Project,
-                latestPerComponent.Count,
-                MaxUnboundedHistoricalDefinitionRows);
             latestPerComponent = latestPerComponent.Take(MaxUnboundedHistoricalDefinitionRows).ToList();
         }
 
