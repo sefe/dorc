@@ -203,9 +203,9 @@ public class TerraformReceiptCaptureTests
             environments,
             Substitute.For<IDatabasesPersistentSource>(),
             Substitute.For<IPropertiesPersistentSource>(),
-            registrar,
-            templateCatalog: null,
-            stateBlobCleaner: stateBlobCleaner);
+            stateBlobCleaner,
+            cloudResourceRegistrar: registrar,
+            templateCatalog: null);
 
         dispatcher.SecurityContextFactory = _ => null;
         Func<TerraformRunnerProcessStarter, Dorc.Monitor.RunnerProcess.ProcessSecurityContextBuilder.ProcessSecurityContext?, int, string, CancellationToken, uint> defaultRunner = (starter, _, _, _, _) =>
@@ -769,9 +769,9 @@ public class TerraformReceiptCaptureTests
                 environments,
                 Substitute.For<IDatabasesPersistentSource>(),
                 Substitute.For<IPropertiesPersistentSource>(),
-                registrar,
-                templateCatalog: null,
-                stateBlobCleaner: blobCleaner);
+                blobCleaner,
+                cloudResourceRegistrar: registrar,
+                templateCatalog: null);
 
             var scriptGroup = new ScriptGroup
             {
@@ -830,9 +830,9 @@ public class TerraformReceiptCaptureTests
                 environments,
                 Substitute.For<IDatabasesPersistentSource>(),
                 Substitute.For<IPropertiesPersistentSource>(),
-                registrar,
-                templateCatalog: null,
-                stateBlobCleaner: blobCleaner);
+                blobCleaner,
+                cloudResourceRegistrar: registrar,
+                templateCatalog: null);
 
             var scriptGroup = new ScriptGroup
             {
@@ -883,9 +883,9 @@ public class TerraformReceiptCaptureTests
                 environments,
                 Substitute.For<IDatabasesPersistentSource>(),
                 Substitute.For<IPropertiesPersistentSource>(),
-                registrar,
-                templateCatalog: null,
-                stateBlobCleaner: blobCleaner);
+                blobCleaner,
+                cloudResourceRegistrar: registrar,
+                templateCatalog: null);
 
             var scriptGroup = new ScriptGroup
             {

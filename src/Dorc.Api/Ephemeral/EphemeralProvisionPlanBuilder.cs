@@ -26,7 +26,8 @@ namespace Dorc.Api.Ephemeral
         int TtlMinutes,
         List<ComponentApiModel> ProvisionComponents,
         List<ComponentApiModel> ValidationComponents,
-        List<PreparedCatalogInput> CatalogInputs);
+        List<PreparedCatalogInput> CatalogInputs,
+        IReadOnlyCollection<string> InheritedSharedHostNames);
 
     public interface IEphemeralProvisionPlanBuilder
     {
@@ -134,6 +135,11 @@ namespace Dorc.Api.Ephemeral
             CancellationToken cancellationToken = default)
         {
             var prepared = new List<PreparedCatalogInput>();
+            var projectComponents = _parameterResolver.GetProjectComponentsById(project.ProjectId).Values;
+            var inheritedSharedHosts = _parameterResolver.CollectInheritedSharedHostNames(
+                baseEnvironmentId,
+                projectComponents,
+                user);
             foreach (var component in activeComponents.Where(EphemeralParameterResolver.IsCatalogTerraformComponent))
             {
                 var manifest = await _templateCatalog.GetAsync(
@@ -158,7 +164,6 @@ namespace Dorc.Api.Ephemeral
 
                 var baseInputs = _parameterResolver.GetBaseEnvironmentParameterValues(
                     component.ComponentId!.Value, baseEnvironmentId, user, out var dorcPropertyOnlyKeys);
-                var inheritedSharedHosts = EphemeralParameterResolver.ExtractInheritedSharedHostNames(baseInputs);
                 var preview = _parameterResolver.BuildComponentPreview(
                     component, manifest, environmentName, project, resolvedTier, overrides.MergedOverrides, baseInputs, dorcPropertyOnlyKeys);
                 var validationError = _parameterResolver.ValidateResolvedComponentParameters(
@@ -203,12 +208,12 @@ namespace Dorc.Api.Ephemeral
             }
 
             var template = templateOutcome.Value;
-            if (!_parameterResolver.TryResolveNonProdTier(request.EnvironmentTier, template, out var resolvedTier, out var tierError))
+            if (!EphemeralParameterResolver.TryResolveNonProdTier(request.EnvironmentTier, template, out var resolvedTier, out var tierError))
             {
                 return EphemeralOutcome<EphemeralProvisionPlan>.BadRequest(tierError);
             }
 
-            var baseEnvironmentId = _parameterResolver.ResolveEffectiveBaseEnvironmentId(request.BaseEnvironmentId, template);
+            var baseEnvironmentId = EphemeralParameterResolver.ResolveEffectiveBaseEnvironmentId(request.BaseEnvironmentId, template);
             var baseEnvError = _authorizer.ValidateBaseEnvironmentAccess(user, baseEnvironmentId);
             if (baseEnvError is not null)
             {
@@ -278,9 +283,14 @@ namespace Dorc.Api.Ephemeral
                 return EphemeralOutcome<EphemeralProvisionPlan>.BadRequest(unmatchedError);
             }
 
+            var inheritedSharedHostNames = _parameterResolver.CollectInheritedSharedHostNames(
+                baseEnvironmentId,
+                _parameterResolver.GetProjectComponentsById(project.ProjectId).Values,
+                user);
+
             return EphemeralOutcome<EphemeralProvisionPlan>.Ok(new EphemeralProvisionPlan(
                 request, project, template, envName, resolvedTier, baseEnvironmentId, ttlMinutes,
-                provisionComponents, validationComponents, catalogInputsOutcome.Value!));
+                provisionComponents, validationComponents, catalogInputsOutcome.Value!, inheritedSharedHostNames));
         }
 
         private string? CheckEnvironmentNameConflict(string envName)

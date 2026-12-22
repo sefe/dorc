@@ -140,8 +140,9 @@ namespace Dorc.Api.Services
             var project = _projectsPersistentSource.GetProject(projectName);
             if (project == null)
             {
-                var msg = $"Unable to locate a project with the name '{projectName}'";
-                _log.LogError(msg);
+                var sanitizedProjectName = projectName?.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
+                var msg = $"Unable to locate a project with the name '{sanitizedProjectName}'";
+                _log.LogError("Unable to locate a project with the name '{ProjectName}'", sanitizedProjectName);
                 throw new Exception(msg);
             }
             request.BuildUrl = project.ArtefactsUrl.Split(';')[0];

@@ -17,8 +17,7 @@ namespace Dorc.Monitor
 
         private readonly ILogger<EphemeralEnvironmentReaper> _logger;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
-        private readonly IEnvironmentTemplatesPersistentSource _environmentTemplatesPersistentSource;
-        private readonly IEphemeralTeardownPlanner _teardownPlanner;
+        private readonly IEphemeralRequestActivityReader _requestActivityReader;
         private readonly IDistributedLockService _distributedLockService;
         private readonly IEphemeralTeardownAlertDispatcher _alertDispatcher;
         private readonly IEphemeralDestroyBatchSubmitter _destroyBatchSubmitter;
@@ -34,24 +33,21 @@ namespace Dorc.Monitor
         public EphemeralEnvironmentReaper(
             ILogger<EphemeralEnvironmentReaper> logger,
             IEnvironmentsPersistentSource environmentsPersistentSource,
-            IEnvironmentTemplatesPersistentSource environmentTemplatesPersistentSource,
-            IEphemeralTeardownPlanner teardownPlanner,
+            IEphemeralRequestActivityReader requestActivityReader,
             IDistributedLockService distributedLockService,
             IEphemeralTeardownAlertDispatcher alertDispatcher,
             IEphemeralDestroyBatchSubmitter destroyBatchSubmitter)
         {
             ArgumentNullException.ThrowIfNull(logger);
             ArgumentNullException.ThrowIfNull(environmentsPersistentSource);
-            ArgumentNullException.ThrowIfNull(environmentTemplatesPersistentSource);
-            ArgumentNullException.ThrowIfNull(teardownPlanner);
+            ArgumentNullException.ThrowIfNull(requestActivityReader);
             ArgumentNullException.ThrowIfNull(distributedLockService);
             ArgumentNullException.ThrowIfNull(alertDispatcher);
             ArgumentNullException.ThrowIfNull(destroyBatchSubmitter);
 
             _logger = logger;
             _environmentsPersistentSource = environmentsPersistentSource;
-            _environmentTemplatesPersistentSource = environmentTemplatesPersistentSource;
-            _teardownPlanner = teardownPlanner;
+            _requestActivityReader = requestActivityReader;
             _distributedLockService = distributedLockService;
             _alertDispatcher = alertDispatcher;
             _destroyBatchSubmitter = destroyBatchSubmitter;
@@ -159,14 +155,16 @@ namespace Dorc.Monitor
         {
             try
             {
-                var nonTerminalRequests = _teardownPlanner.GetNonTerminalRequestsForEnvironment(environment.EnvironmentName);
-
-                if (!TryClaimEnvironmentForTeardown(environment, utcNow, nonTerminalRequests))
+                if (!TryClaimEnvironmentForTeardown(environment, utcNow))
                 {
                     return;
                 }
 
-                if (CancelInFlightNonDestroyRequests(environment.EnvironmentName, nonTerminalRequests))
+                // Always take a fresh post-claim snapshot so any request that became active
+                // before the atomic claim committed is observed before cancellation or deletion.
+                var postClaimRequests = _requestActivityReader.GetNonTerminalRequestsForEnvironment(environment.EnvironmentName);
+
+                if (CancelInFlightNonDestroyRequests(environment.EnvironmentName, postClaimRequests))
                 {
                     _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
                     _logger.LogInformation(
@@ -176,14 +174,17 @@ namespace Dorc.Monitor
                     return;
                 }
 
-                var template = environment.TemplateId.HasValue
-                    ? _environmentTemplatesPersistentSource.GetTemplateById(environment.TemplateId.Value)
-                    : null;
+                if (_requestActivityReader.HasActiveDestroyRequest(environment.EnvironmentName, postClaimRequests))
+                {
+                    _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
+                    _logger.LogDebug(
+                        "Deferring teardown for expired ephemeral environment '{EnvironmentName}' ({EnvironmentId}) because an active destroy request is already in flight.",
+                        environment.EnvironmentName,
+                        environment.EnvironmentId);
+                    return;
+                }
 
-                var teardownPlan = _teardownPlanner.ResolveTeardownPlan(
-                    environment,
-                    template,
-                    includeInventoryAndStatusFallback: true);
+                var teardownPlan = _destroyBatchSubmitter.ResolveTeardownPlan(environment);
 
                 if (teardownPlan.HasUnresolvedDurableComponents)
                 {
@@ -197,7 +198,7 @@ namespace Dorc.Monitor
                     return;
                 }
 
-                var retainMetadataAfterTeardown = environment.ExpiresAtUtc == DateTime.UnixEpoch;
+                var retainMetadataAfterTeardown = EphemeralTeardownSentinels.ShouldRetainMetadataForDeferredTeardown(environment.ExpiresAtUtc);
                 if (teardownPlan.ProjectBatches.Count == 0)
                 {
                     await HandleEmptyTeardownPlanAsync(environment, retainMetadataAfterTeardown, cancellationToken);
@@ -206,11 +207,29 @@ namespace Dorc.Monitor
 
                 cancellationToken.ThrowIfCancellationRequested();
 
-                _destroyBatchSubmitter.SubmitDestroyBatches(
+                var submissionResult = await _destroyBatchSubmitter.SubmitDestroyBatchesAsync(
                     environment,
                     teardownPlan.ProjectBatches,
                     retainMetadataAfterTeardown,
-                    ReaperActor);
+                    ReaperActor,
+                    cancellationToken);
+
+                if (submissionResult.Failure is not null)
+                {
+                    if (submissionResult.SubmittedRequestIds.Count > 0)
+                    {
+                        _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
+                        _logger.LogError(
+                            submissionResult.Failure,
+                            "Partial TTL teardown submission failure for ephemeral environment '{EnvironmentName}' ({EnvironmentId}) after submitting {SubmittedCount} destroy request(s); keeping state TearingDown while earlier batches run.",
+                            environment.EnvironmentName,
+                            environment.EnvironmentId,
+                            submissionResult.SubmittedRequestIds.Count);
+                        return;
+                    }
+
+                    throw submissionResult.Failure;
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -231,22 +250,34 @@ namespace Dorc.Monitor
 
         private bool TryClaimEnvironmentForTeardown(
             EnvironmentApiModel environment,
-            DateTime utcNow,
-            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
+            DateTime utcNow)
         {
             var isStrandedTearingDown = string.Equals(
                 environment.EphemeralState,
                 EphemeralEnvironmentStates.TearingDown,
                 StringComparison.OrdinalIgnoreCase);
+            var isTeardownFailed = string.Equals(
+                environment.EphemeralState,
+                EphemeralEnvironmentStates.TeardownFailed,
+                StringComparison.OrdinalIgnoreCase);
 
-            if (isStrandedTearingDown && _teardownPlanner.HasActiveDestroyRequest(environment.EnvironmentName, nonTerminalRequests))
+            if (isStrandedTearingDown || isTeardownFailed)
             {
-                _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
-                _logger.LogDebug(
-                    "Skipping expired ephemeral environment '{EnvironmentName}' ({EnvironmentId}) in TearingDown because an active destroy request is already in flight.",
-                    environment.EnvironmentName,
-                    environment.EnvironmentId);
-                return false;
+                var preClaimRequests = _requestActivityReader.GetNonTerminalRequestsForEnvironment(environment.EnvironmentName);
+                if (_requestActivityReader.HasActiveDestroyRequest(environment.EnvironmentName, preClaimRequests))
+                {
+                    if (isStrandedTearingDown)
+                    {
+                        _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
+                    }
+
+                    _logger.LogDebug(
+                        "Skipping expired ephemeral environment '{EnvironmentName}' ({EnvironmentId}) in {EphemeralState} because an active destroy request is already in flight.",
+                        environment.EnvironmentName,
+                        environment.EnvironmentId,
+                        environment.EphemeralState);
+                    return false;
+                }
             }
 
             var claimed = isStrandedTearingDown
@@ -274,11 +305,11 @@ namespace Dorc.Monitor
             string environmentName,
             IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
         {
-            var decisions = _teardownPlanner.SelectInFlightNonDestroyRequests(environmentName, nonTerminalRequests);
+            var decisions = _requestActivityReader.SelectInFlightNonDestroyRequests(environmentName, nonTerminalRequests);
             var hasInFlightCancellingRequests = _destroyBatchSubmitter.CancelInFlightNonDestroyRequests(decisions, ReaperActor);
 
             return hasInFlightCancellingRequests
-                || _teardownPlanner.HasInFlightCancellingNonDestroyRequests(environmentName, nonTerminalRequests);
+                || _requestActivityReader.HasInFlightCancellingNonDestroyRequests(environmentName, nonTerminalRequests);
         }
 
         private async Task HandleEmptyTeardownPlanAsync(

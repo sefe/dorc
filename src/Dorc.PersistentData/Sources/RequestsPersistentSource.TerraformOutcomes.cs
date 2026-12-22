@@ -176,7 +176,41 @@ public partial class RequestsPersistentSource
         }
     }
 
-    public void DeleteTerraformInventoryProvenanceForComponent(int environmentId, int componentId)
+    public IReadOnlyList<TerraformInventoryProvenanceApiModel> GetTerraformInventoryProvenanceForComponent(
+        int environmentId,
+        int componentId,
+        string? projectName = null)
+    {
+        if (environmentId <= 0 || componentId <= 0)
+        {
+            return Array.Empty<TerraformInventoryProvenanceApiModel>();
+        }
+
+        using var context = _contextFactory.GetContext();
+        var query = FilterInventoryByComponentAndProject(
+            context,
+            context.TerraformInventoryProvenance.AsNoTracking().Where(row => row.EnvironmentId == environmentId),
+            componentId,
+            projectName);
+        return query.Select(row => new TerraformInventoryProvenanceApiModel
+        {
+            ComponentId = row.ComponentId,
+            EnvironmentId = row.EnvironmentId,
+            CloudResourceId = row.CloudResourceId,
+            DatabaseId = row.DatabaseId,
+            FirstSeenResultId = row.FirstSeenResultId,
+            LastSeenResultId = row.LastSeenResultId,
+            LastSeenAt = row.LastSeenAt,
+            ResourceIdentifier = row.ResourceIdentifier,
+            ReconciliationState = row.ReconciliationState,
+            Revision = row.Revision
+        }).ToList();
+    }
+
+    public void DeleteTerraformInventoryProvenanceForComponent(
+        int environmentId,
+        int componentId,
+        string? projectName = null)
     {
         if (environmentId <= 0 || componentId <= 0)
         {
@@ -184,14 +218,52 @@ public partial class RequestsPersistentSource
         }
 
         using var context = _contextFactory.GetContext();
-        var rows = context.TerraformInventoryProvenance
-            .Where(row => row.EnvironmentId == environmentId && row.ComponentId == componentId)
+        var rows = FilterInventoryByComponentAndProject(
+                context,
+                context.TerraformInventoryProvenance.Where(row => row.EnvironmentId == environmentId),
+                componentId,
+                projectName)
             .ToList();
         if (rows.Count > 0)
         {
             context.TerraformInventoryProvenance.RemoveRange(rows);
             context.SaveChanges();
         }
+    }
+
+    private static IQueryable<TerraformInventoryProvenance> FilterInventoryByComponentAndProject(
+        IDeploymentContext context,
+        IQueryable<TerraformInventoryProvenance> query,
+        int componentId,
+        string? projectName)
+    {
+        var componentQuery = query.Where(row => row.ComponentId == componentId);
+        if (string.IsNullOrWhiteSpace(projectName))
+        {
+            return componentQuery;
+        }
+
+        var normalizedProject = projectName.Trim();
+        var otherProjectResultIds = (context.DeploymentResults != null
+                ? context.DeploymentResults
+                    .Where(r => r.Component.Id == componentId &&
+                                r.DeploymentRequest != null &&
+                                r.DeploymentRequest.Project != null &&
+                                r.DeploymentRequest.Project != "" &&
+                                r.DeploymentRequest.Project != normalizedProject)
+                    .Select(r => r.Id)
+                : Enumerable.Empty<int>().AsQueryable())
+            .Union(context.TerraformDeploymentReceipts != null
+                ? context.TerraformDeploymentReceipts
+                    .Where(rec => rec.ComponentId == componentId &&
+                                  rec.ProjectName != "" &&
+                                  rec.ProjectName != normalizedProject)
+                    .Select(rec => rec.DeploymentResultId)
+                : Enumerable.Empty<int>().AsQueryable());
+
+        return componentQuery.Where(row =>
+            !otherProjectResultIds.Contains(row.LastSeenResultId) &&
+            !otherProjectResultIds.Contains(row.FirstSeenResultId));
     }
 
     public bool ReviewTerraformInventory(int componentId, int environmentId, int cloudResourceId, long expectedRevision)
@@ -924,6 +996,37 @@ public partial class RequestsPersistentSource
                      string.Equals(value, TerraformDestroyOperationConstants.DestroyValue, StringComparison.OrdinalIgnoreCase)) ||
                     (string.Equals(name, TerraformDestroyOperationConstants.IsDestroyPropertyName, StringComparison.OrdinalIgnoreCase) &&
                      string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore non-XML or malformed request details.
+        }
+
+        return false;
+    }
+
+    internal static bool HasExactPropertyValue(string? requestDetailsXml, string propertyName, string expectedValue)
+    {
+        if (string.IsNullOrWhiteSpace(requestDetailsXml)
+            || string.IsNullOrWhiteSpace(propertyName)
+            || string.IsNullOrWhiteSpace(expectedValue))
+        {
+            return false;
+        }
+
+        try
+        {
+            var doc = System.Xml.Linq.XDocument.Parse(requestDetailsXml);
+            foreach (var pair in doc.Descendants("PropertyPair"))
+            {
+                var name = pair.Element("Name")?.Value;
+                var value = pair.Element("Value")?.Value?.Trim();
+                if (string.Equals(name, propertyName, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(value, expectedValue, StringComparison.Ordinal))
                 {
                     return true;
                 }

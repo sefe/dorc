@@ -87,7 +87,7 @@ namespace Dorc.Core.Terraform
                 scriptGroup?.TerraformStateContainerName,
                 scriptGroup?.TerraformStateKey,
                 scriptGroup?.CommonProperties,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
             return result.BlobRemoved;
         }
 
@@ -134,7 +134,7 @@ namespace Dorc.Core.Terraform
             try
             {
                 var credentials = ResolveArmCredentials(commonProperties);
-                var result = await _deleteBlobAsync(normalizedAccount, normalizedContainer, normalizedKey, credentials, cancellationToken);
+                var result = await _deleteBlobAsync(normalizedAccount, normalizedContainer, normalizedKey, credentials, cancellationToken).ConfigureAwait(false);
                 if (result.BlobRemoved)
                 {
                     _logger.LogInformation(
@@ -260,9 +260,9 @@ namespace Dorc.Core.Terraform
                       credentials.TenantId,
                       credentials.ClientId,
                       credentials.ClientSecret,
-                      boundedToken)
-                  ?? await AcquireAmbientAccessTokenAsync(boundedToken)
-                : await AcquireAmbientAccessTokenAsync(boundedToken);
+                      boundedToken).ConfigureAwait(false)
+                  ?? await AcquireAmbientAccessTokenAsync(boundedToken).ConfigureAwait(false)
+                : await AcquireAmbientAccessTokenAsync(boundedToken).ConfigureAwait(false);
 
             if (string.IsNullOrWhiteSpace(accessToken))
             {
@@ -282,7 +282,7 @@ namespace Dorc.Core.Terraform
                 key,
                 blobUri,
                 accessToken,
-                boundedToken);
+                boundedToken).ConfigureAwait(false);
         }
 
         private async Task<TerraformStateBlobCleanupResult> InspectLeaseAndDeleteBlobAsync(
@@ -307,7 +307,7 @@ namespace Dorc.Core.Terraform
                         key,
                         blobUri,
                         accessToken,
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
                 }
                 catch (HttpRequestException ex)
                 {
@@ -353,7 +353,7 @@ namespace Dorc.Core.Terraform
                     attempt,
                     MaxDeleteAttempts,
                     (int)delay.TotalMilliseconds);
-                await Task.Delay(delay, cancellationToken);
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -369,7 +369,7 @@ namespace Dorc.Core.Terraform
             getRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             getRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
 
-            using var getResponse = await _httpClient.SendAsync(getRequest, cancellationToken);
+            using var getResponse = await _httpClient.SendAsync(getRequest, cancellationToken).ConfigureAwait(false);
             if (getResponse.StatusCode == HttpStatusCode.NotFound)
             {
                 return AttemptOutcome.NotFound;
@@ -388,7 +388,7 @@ namespace Dorc.Core.Terraform
                     : AttemptOutcome.PermanentFailure;
             }
 
-            var stateContent = await getResponse.Content.ReadAsStringAsync(cancellationToken);
+            var stateContent = await getResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             if (HasRemainingResourcesInState(stateContent))
             {
                 _logger.LogWarning(
@@ -417,7 +417,7 @@ namespace Dorc.Core.Terraform
             leaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-duration", "15");
             leaseRequest.Headers.TryAddWithoutValidation("If-Match", etag);
 
-            using var leaseResponse = await _httpClient.SendAsync(leaseRequest, cancellationToken);
+            using var leaseResponse = await _httpClient.SendAsync(leaseRequest, cancellationToken).ConfigureAwait(false);
             if (!leaseResponse.IsSuccessStatusCode)
             {
                 _logger.LogWarning(
@@ -454,7 +454,7 @@ namespace Dorc.Core.Terraform
                 deleteRequest.Headers.TryAddWithoutValidation("If-Match", etag);
                 deleteRequest.Headers.TryAddWithoutValidation("x-ms-lease-id", leaseId);
 
-                using var deleteResponse = await _httpClient.SendAsync(deleteRequest, cancellationToken);
+                using var deleteResponse = await _httpClient.SendAsync(deleteRequest, cancellationToken).ConfigureAwait(false);
                 if (deleteResponse.StatusCode is HttpStatusCode.OK
                     or HttpStatusCode.Accepted
                     or HttpStatusCode.NoContent)
@@ -483,7 +483,7 @@ namespace Dorc.Core.Terraform
             {
                 if (!deleted)
                 {
-                    await ReleaseLeaseBestEffortAsync(storageAccount, containerName, key, blobUri, accessToken, leaseId);
+                    await ReleaseLeaseBestEffortAsync(storageAccount, containerName, key, blobUri, accessToken, leaseId).ConfigureAwait(false);
                 }
             }
         }
@@ -504,7 +504,7 @@ namespace Dorc.Core.Terraform
                 releaseRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
                 releaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-action", "release");
                 releaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-id", leaseId);
-                using var _ = await _httpClient.SendAsync(releaseRequest, releaseCts.Token);
+                using var _ = await _httpClient.SendAsync(releaseRequest, releaseCts.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -551,7 +551,29 @@ namespace Dorc.Core.Terraform
                     return true;
                 }
 
-                return resources.GetArrayLength() > 0;
+                foreach (var resource in resources.EnumerateArray())
+                {
+                    if (resource.ValueKind != JsonValueKind.Object)
+                    {
+                        return true;
+                    }
+
+                    if (resource.TryGetProperty("mode", out var mode)
+                        && mode.ValueKind == JsonValueKind.String
+                        && string.Equals(mode.GetString(), "data", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (!resource.TryGetProperty("instances", out var instances)
+                        || instances.ValueKind != JsonValueKind.Array
+                        || instances.GetArrayLength() > 0)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
             }
             catch (JsonException)
             {
@@ -574,8 +596,8 @@ namespace Dorc.Core.Terraform
                 ["scope"] = "https://storage.azure.com/.default",
             });
 
-            using var tokenResponse = await _httpClient.PostAsync(tokenEndpoint, tokenRequestContent, cancellationToken);
-            return await TryReadAccessTokenAsync(tokenResponse, cancellationToken);
+            using var tokenResponse = await _httpClient.PostAsync(tokenEndpoint, tokenRequestContent, cancellationToken).ConfigureAwait(false);
+            return await TryReadAccessTokenAsync(tokenResponse, cancellationToken).ConfigureAwait(false);
         }
 
         internal async Task<string?> AcquireAmbientAccessTokenAsync(
@@ -593,7 +615,7 @@ namespace Dorc.Core.Terraform
 
             if (tenantId is not null && clientId is not null && clientSecret is not null)
             {
-                var spnToken = await AcquireClientSecretAccessTokenAsync(tenantId, clientId, clientSecret, cancellationToken);
+                var spnToken = await AcquireClientSecretAccessTokenAsync(tenantId, clientId, clientSecret, cancellationToken).ConfigureAwait(false);
                 if (spnToken is not null)
                 {
                     return spnToken;
@@ -609,7 +631,7 @@ namespace Dorc.Core.Terraform
                     clientId,
                     directOidcAssertion,
                     federatedTokenFile,
-                    cancellationToken);
+                    cancellationToken).ConfigureAwait(false);
                 if (oidcToken is not null)
                 {
                     return oidcToken;
@@ -626,8 +648,8 @@ namespace Dorc.Core.Terraform
                 using var miRequest = new HttpRequestMessage(HttpMethod.Get, requestUri);
                 miRequest.Headers.TryAddWithoutValidation("X-IDENTITY-HEADER", identityHeader);
 
-                using var miResponse = await _httpClient.SendAsync(miRequest, cancellationToken);
-                var miToken = await TryReadAccessTokenAsync(miResponse, cancellationToken);
+                using var miResponse = await _httpClient.SendAsync(miRequest, cancellationToken).ConfigureAwait(false);
+                var miToken = await TryReadAccessTokenAsync(miResponse, cancellationToken).ConfigureAwait(false);
                 if (miToken is not null)
                 {
                     return miToken;
@@ -647,8 +669,8 @@ namespace Dorc.Core.Terraform
                 using var imdsRequest = new HttpRequestMessage(HttpMethod.Get, imdsUri);
                 imdsRequest.Headers.TryAddWithoutValidation("Metadata", "true");
 
-                using var imdsResponse = await _httpClient.SendAsync(imdsRequest, imdsCts.Token);
-                var imdsToken = await TryReadAccessTokenAsync(imdsResponse, imdsCts.Token);
+                using var imdsResponse = await _httpClient.SendAsync(imdsRequest, imdsCts.Token).ConfigureAwait(false);
+                var imdsToken = await TryReadAccessTokenAsync(imdsResponse, imdsCts.Token).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(imdsToken))
                 {
                     return imdsToken;
@@ -661,7 +683,7 @@ namespace Dorc.Core.Terraform
 
             if (_cliTokenProvider is not null)
             {
-                var providedToken = await _cliTokenProvider(cancellationToken);
+                var providedToken = await _cliTokenProvider(cancellationToken).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(providedToken))
                 {
                     return providedToken;
@@ -673,7 +695,7 @@ namespace Dorc.Core.Terraform
                 cliExe,
                 new[] { "account", "get-access-token", "--resource", "https://storage.azure.com/", "--query", "accessToken", "-o", "tsv" },
                 cancellationToken,
-                _logger);
+                _logger).ConfigureAwait(false);
         }
 
         private async Task<string?> TryAcquireOidcAccessTokenAsync(
@@ -701,7 +723,7 @@ namespace Dorc.Core.Terraform
                 }
 
                 using var reader = tokenFile.OpenText();
-                assertion = (await reader.ReadToEndAsync(cancellationToken)).Trim();
+                assertion = (await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false)).Trim();
                 if (string.IsNullOrWhiteSpace(assertion))
                 {
                     _logger.LogWarning(
@@ -721,8 +743,8 @@ namespace Dorc.Core.Terraform
                 ["scope"] = "https://storage.azure.com/.default",
             });
 
-            using var tokenResponse = await _httpClient.PostAsync(tokenEndpoint, tokenRequestContent, cancellationToken);
-            return await TryReadAccessTokenAsync(tokenResponse, cancellationToken);
+            using var tokenResponse = await _httpClient.PostAsync(tokenEndpoint, tokenRequestContent, cancellationToken).ConfigureAwait(false);
+            return await TryReadAccessTokenAsync(tokenResponse, cancellationToken).ConfigureAwait(false);
         }
 
         internal static async Task<string?> TryAcquireCliTokenFromProcessAsync(
@@ -763,8 +785,8 @@ namespace Dorc.Core.Terraform
 
                 var stdoutTask = process.StandardOutput.ReadToEndAsync(psiCts.Token);
                 var stderrTask = process.StandardError.ReadToEndAsync(psiCts.Token);
-                await Task.WhenAll(stdoutTask, stderrTask);
-                await process.WaitForExitAsync(psiCts.Token);
+                await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+                await process.WaitForExitAsync(psiCts.Token).ConfigureAwait(false);
                 if (process.ExitCode != 0)
                 {
                     logger?.LogWarning(
@@ -868,7 +890,7 @@ namespace Dorc.Core.Terraform
                 return null;
             }
 
-            var tokenPayload = await tokenResponse.Content.ReadAsStringAsync(cancellationToken);
+            var tokenPayload = await tokenResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             string? accessToken = null;
             using (var tokenJson = JsonDocument.Parse(tokenPayload))
             {

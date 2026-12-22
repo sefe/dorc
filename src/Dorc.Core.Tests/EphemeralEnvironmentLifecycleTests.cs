@@ -2908,6 +2908,10 @@ namespace Dorc.Core.Tests
             context.Environments.Returns(_ => envsSet);
             var accessControlsSet = CreateMockDbSet(new List<AccessControl>());
             context.AccessControls.Returns(_ => accessControlsSet);
+            using var txDummy = CreateContextWithoutEnsureCreated();
+            var txFacade = new TestDatabaseFacade(txDummy);
+            context.ChangeTracker.Returns(txDummy.ChangeTracker);
+            context.Database.Returns(txFacade);
 
             var projectsSource = new ProjectsPersistentSource(
                 factory,
@@ -2972,43 +2976,96 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void Round2PersistenceFixes_CorrelationQueryComponentProvenancePriorDefinitionsAndDeleteProjectTx()
+        public void GetCompletedDestroyRequestIdsByCorrelation_MatchesOnlyExactCompletedNonProdDestroyRequests()
         {
             const string corrA = "batch-corr-aaa";
             const string corrB = "batch-corr-bbb";
             string destroyDetailsA = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair><PropertyPair><Name>DOrcDestroyBatchCorrelationId</Name><Value>{corrA}</Value></PropertyPair></Properties></DeploymentRequestDetail>";
             string destroyDetailsB = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair><PropertyPair><Name>DOrcDestroyBatchCorrelationId</Name><Value>{corrB}</Value></PropertyPair></Properties></DeploymentRequestDetail>";
-            const string applyDetails = "<DeploymentRequestDetail><Properties /></DeploymentRequestDetail>";
-
-            var env = new Environment { Id = 400, Name = "eph-r2" };
-            var compRetired = new Component { Id = 501, Name = "RetiredComp" };
-            var compChatty = new Component { Id = 502, Name = "ChattyComp" };
-            var compCancelledApplied = new Component { Id = 503, Name = "CancelledAppliedComp" };
-            var compCancelledUnapplied = new Component { Id = 504, Name = "CancelledUnappliedComp" };
-
-            var reqCompletedDestroyA = new DeploymentRequest { Id = 1001, Environment = "eph-r2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyDetailsA };
-            var reqRunningDestroyA = new DeploymentRequest { Id = 1002, Environment = "eph-r2", Status = DeploymentRequestStatus.Running.ToString(), RequestDetails = destroyDetailsA };
-            var reqOtherEnvDestroyA = new DeploymentRequest { Id = 1003, Environment = "other-env", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyDetailsA };
-            var reqCompletedDestroyB = new DeploymentRequest { Id = 1004, Environment = "eph-r2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyDetailsB };
-
-            var reqRetiredApply = new DeploymentRequest { Id = 1010, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyDetails };
-            var reqChattyApply1 = new DeploymentRequest { Id = 1011, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyDetails };
-            var reqChattyApply2 = new DeploymentRequest { Id = 1012, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyDetails };
-            var reqCancelledWithResult = new DeploymentRequest { Id = 1013, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Cancelled.ToString(), RequestDetails = applyDetails };
-            var reqCancelledNoReceiptOrResult = new DeploymentRequest { Id = 1014, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Cancelled.ToString(), RequestDetails = applyDetails };
+            string nonDestroyWithCorrA = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>DOrcDestroyBatchCorrelationId</Name><Value>{corrA}</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            string destroyWithUnrelatedPropContainingCorrA = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair><PropertyPair><Name>DOrcDestroyBatchCorrelationId</Name><Value>{corrA}-extra</Value></PropertyPair><PropertyPair><Name>Notes</Name><Value>{corrA}</Value></PropertyPair></Properties></DeploymentRequestDetail>";
 
             var requests = new List<DeploymentRequest>
             {
-                reqCompletedDestroyA,
-                reqRunningDestroyA,
-                reqOtherEnvDestroyA,
-                reqCompletedDestroyB,
-                reqRetiredApply,
-                reqChattyApply1,
-                reqChattyApply2,
-                reqCancelledWithResult,
-                reqCancelledNoReceiptOrResult
+                new() { Id = 1001, Environment = "eph-r2", IsProd = false, Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyDetailsA },
+                new() { Id = 1002, Environment = "eph-r2", IsProd = false, Status = DeploymentRequestStatus.Running.ToString(), RequestDetails = destroyDetailsA },
+                new() { Id = 1003, Environment = "other-env", IsProd = false, Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyDetailsA },
+                new() { Id = 1004, Environment = "eph-r2", IsProd = false, Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyDetailsB },
+                new() { Id = 1005, Environment = "eph-r2", IsProd = false, Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = nonDestroyWithCorrA },
+                new() { Id = 1006, Environment = "eph-r2", IsProd = false, Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyWithUnrelatedPropContainingCorrA },
+                new() { Id = 1007, Environment = "eph-r2", IsProd = true, Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyDetailsA }
             };
+
+            var requestsSet = CreateMockDbSet(requests);
+            var context = Substitute.For<IDeploymentContext>();
+            context.DeploymentRequests.Returns(requestsSet);
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+
+            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
+
+            Assert.IsEmpty(sut.GetCompletedDestroyRequestIdsByCorrelation("", corrA));
+            Assert.IsEmpty(sut.GetCompletedDestroyRequestIdsByCorrelation("eph-r2", " "));
+            var matched = sut.GetCompletedDestroyRequestIdsByCorrelation("eph-r2", corrA);
+            CollectionAssert.AreEqual(new[] { 1001 }, matched.ToArray());
+        }
+
+        [TestMethod]
+        public void DeleteTerraformInventoryProvenanceForComponent_RespectsComponentAndProjectScope()
+        {
+            var sharedComp = new Component { Id = 501, Name = "SharedComp" };
+            var otherComp = new Component { Id = 502, Name = "OtherComp" };
+            var reqProjA = new DeploymentRequest { Id = 101, Environment = "eph-r2", Project = "ProjectA" };
+            var reqProjB = new DeploymentRequest { Id = 102, Environment = "eph-r2", Project = "ProjectB" };
+            var results = new List<DeploymentResult>
+            {
+                new() { Id = 201, DeploymentRequest = reqProjA, Component = sharedComp },
+                new() { Id = 202, DeploymentRequest = reqProjB, Component = sharedComp }
+            };
+            var receipts = new List<TerraformDeploymentReceipt>
+            {
+                new() { DeploymentResultId = 202, DeploymentRequestId = 102, EnvironmentId = 400, EnvironmentName = "eph-r2", ComponentId = 501, ProjectName = "ProjectB", Operation = "Plan" }
+            };
+            var provenance = new List<TerraformInventoryProvenance>
+            {
+                new() { EnvironmentId = 400, ComponentId = 501, CloudResourceId = 1, FirstSeenResultId = 202, LastSeenResultId = 202, ResourceIdentifier = "r-projb", ReconciliationState = "Observed", Revision = 1 },
+                new() { EnvironmentId = 400, ComponentId = 502, CloudResourceId = 2, FirstSeenResultId = 203, LastSeenResultId = 203, ResourceIdentifier = "r-other", ReconciliationState = "Observed", Revision = 1 }
+            };
+
+            var resultsSet = CreateMockDbSet(results);
+            var receiptsSet = CreateMockDbSet(receipts);
+            var provenanceSet = CreateMockDbSet(provenance);
+            var context = Substitute.For<IDeploymentContext>();
+            context.DeploymentResults.Returns(resultsSet);
+            context.TerraformDeploymentReceipts.Returns(receiptsSet);
+            context.TerraformInventoryProvenance.Returns(provenanceSet);
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+
+            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
+
+            // Project A has no provenance for SharedComp -> querying and deleting for ProjectA leaves ProjectB untouched
+            Assert.IsEmpty(sut.GetTerraformInventoryProvenanceForComponent(400, 501, "ProjectA"));
+            sut.DeleteTerraformInventoryProvenanceForComponent(400, 501, "ProjectA");
+            Assert.HasCount(2, provenance);
+
+            // Project B's provenance is visible and deletable under ProjectB scope without touching OtherComp
+            Assert.HasCount(1, sut.GetTerraformInventoryProvenanceForComponent(400, 501, "ProjectB"));
+            sut.DeleteTerraformInventoryProvenanceForComponent(0, 501);
+            sut.DeleteTerraformInventoryProvenanceForComponent(400, 0);
+            Assert.HasCount(2, provenance);
+            sut.DeleteTerraformInventoryProvenanceForComponent(400, 501, "ProjectB");
+            Assert.HasCount(1, provenance);
+            Assert.AreEqual(502, provenance[0].ComponentId);
+        }
+
+        [TestMethod]
+        public void LoadPriorTerraformDefinitions_PreservesNonDestroyApplyRequestsAndHandlesOver250Components()
+        {
+            const string applyDetails = "<DeploymentRequestDetail><Properties /></DeploymentRequestDetail>";
+            const string applyWithUnrelatedDestroyValue = "<DeploymentRequestDetail><Properties><PropertyPair><Name>ActionLabel</Name><Value>Destroy</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            const string applyWithIsDestroyFalse = "<DeploymentRequestDetail><Properties><PropertyPair><Name>IsDestroy</Name><Value>false</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            const string actualDestroyDetails = "<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair></Properties></DeploymentRequestDetail>";
 
             static string MakeSnapshotJson(int compId, string compName) =>
                 System.Text.Json.JsonSerializer.Serialize(new
@@ -3019,6 +3076,29 @@ namespace Dorc.Core.Tests
                     TerraformSourceType = (int)TerraformSourceType.Catalog
                 });
 
+            var compCancelledApplied = new Component { Id = 503, Name = "CancelledAppliedComp" };
+
+            var reqRetiredApply = new DeploymentRequest { Id = 1010, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyDetails };
+            var reqChattyApply1 = new DeploymentRequest { Id = 1011, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyDetails };
+            var reqChattyApply2 = new DeploymentRequest { Id = 1012, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyDetails };
+            var reqCancelledWithResult = new DeploymentRequest { Id = 1013, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Cancelled.ToString(), RequestDetails = applyDetails };
+            var reqCancelledUnapplied = new DeploymentRequest { Id = 1014, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Cancelled.ToString(), RequestDetails = applyDetails };
+            var reqDestroy = new DeploymentRequest { Id = 1015, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = actualDestroyDetails };
+            var reqUnrelatedDestroyValue = new DeploymentRequest { Id = 1016, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyWithUnrelatedDestroyValue };
+            var reqIsDestroyFalse = new DeploymentRequest { Id = 1017, Environment = "eph-r2", Project = "ProjR2", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = applyWithIsDestroyFalse };
+
+            var requests = new List<DeploymentRequest>
+            {
+                reqRetiredApply,
+                reqChattyApply1,
+                reqChattyApply2,
+                reqCancelledWithResult,
+                reqCancelledUnapplied,
+                reqDestroy,
+                reqUnrelatedDestroyValue,
+                reqIsDestroyFalse
+            };
+
             var definitions = new List<DeploymentRequestDefinition>
             {
                 new() { DeploymentRequestId = 1010, ProjectId = 77, ComponentId = 501, ComponentName = "RetiredComp", DefinitionJson = MakeSnapshotJson(501, "RetiredComp") },
@@ -3026,14 +3106,14 @@ namespace Dorc.Core.Tests
                 new() { DeploymentRequestId = 1012, ProjectId = 77, ComponentId = 502, ComponentName = "ChattyComp", DefinitionJson = MakeSnapshotJson(502, "ChattyComp") },
                 new() { DeploymentRequestId = 1013, ProjectId = 77, ComponentId = 503, ComponentName = "CancelledAppliedComp", DefinitionJson = MakeSnapshotJson(503, "CancelledAppliedComp") },
                 new() { DeploymentRequestId = 1014, ProjectId = 77, ComponentId = 504, ComponentName = "CancelledUnappliedComp", DefinitionJson = MakeSnapshotJson(504, "CancelledUnappliedComp") },
-                new() { DeploymentRequestId = 1001, ProjectId = 77, ComponentId = 505, ComponentName = "DestroyShouldBeExcluded", DefinitionJson = MakeSnapshotJson(505, "DestroyShouldBeExcluded") }
+                new() { DeploymentRequestId = 1015, ProjectId = 77, ComponentId = 505, ComponentName = "DestroyExcludedComp", DefinitionJson = MakeSnapshotJson(505, "DestroyExcludedComp") },
+                new() { DeploymentRequestId = 1016, ProjectId = 77, ComponentId = 506, ComponentName = "UnrelatedDestroyValueComp", DefinitionJson = MakeSnapshotJson(506, "UnrelatedDestroyValueComp") },
+                new() { DeploymentRequestId = 1017, ProjectId = 77, ComponentId = 507, ComponentName = "IsDestroyFalseComp", DefinitionJson = MakeSnapshotJson(507, "IsDestroyFalseComp") }
             };
 
             var receipts = new List<TerraformDeploymentReceipt>
             {
-                new() { DeploymentResultId = 2010, DeploymentRequestId = 1010, EnvironmentId = 400, EnvironmentName = "eph-r2", ComponentId = 501, Operation = "Plan" },
-                new() { DeploymentResultId = 2011, DeploymentRequestId = 1011, EnvironmentId = 400, EnvironmentName = "eph-r2", ComponentId = 502, Operation = "Plan" },
-                new() { DeploymentResultId = 2012, DeploymentRequestId = 1012, EnvironmentId = 400, EnvironmentName = "eph-r2", ComponentId = 502, Operation = "Plan" }
+                new() { DeploymentResultId = 2010, DeploymentRequestId = 1010, EnvironmentId = 400, EnvironmentName = "eph-r2", ComponentId = 501, Operation = "Plan" }
             };
 
             var results = new List<DeploymentResult>
@@ -3041,74 +3121,97 @@ namespace Dorc.Core.Tests
                 new() { Id = 2013, DeploymentRequest = reqCancelledWithResult, Component = compCancelledApplied, Status = DeploymentResultStatus.Complete.ToString() }
             };
 
-            var provenance = new List<TerraformInventoryProvenance>
-            {
-                new() { EnvironmentId = 400, ComponentId = 501, CloudResourceId = 1, ResourceIdentifier = "r1", ReconciliationState = "Observed", Revision = 1 },
-                new() { EnvironmentId = 400, ComponentId = 502, CloudResourceId = 2, ResourceIdentifier = "r2", ReconciliationState = "Observed", Revision = 1 }
-            };
-
-            var envsSet = CreateMockDbSet(new List<Environment> { env });
             var requestsSet = CreateMockDbSet(requests);
             var definitionsSet = CreateMockDbSet(definitions);
             var receiptsSet = CreateMockDbSet(receipts);
             var resultsSet = CreateMockDbSet(results);
-            var provenanceSet = CreateMockDbSet(provenance);
-
             var context = Substitute.For<IDeploymentContext>();
-            context.Environments.Returns(envsSet);
             context.DeploymentRequests.Returns(requestsSet);
             context.DeploymentRequestDefinitions.Returns(definitionsSet);
             context.TerraformDeploymentReceipts.Returns(receiptsSet);
             context.DeploymentResults.Returns(resultsSet);
-            context.TerraformInventoryProvenance.Returns(provenanceSet);
 
-            var factory = Substitute.For<IDeploymentContextFactory>();
-            factory.GetContext().Returns(_ => context);
-
-            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
-
-            // Fix 4: Targeted SQL-filtered correlation query
-            Assert.IsEmpty(sut.GetCompletedDestroyRequestIdsByCorrelation("", corrA));
-            Assert.IsEmpty(sut.GetCompletedDestroyRequestIdsByCorrelation("eph-r2", " "));
-            var matched = sut.GetCompletedDestroyRequestIdsByCorrelation("eph-r2", corrA);
-            CollectionAssert.AreEqual(new[] { 1001 }, matched.ToArray());
-
-            // Fix 2 persistence: DeleteTerraformInventoryProvenanceForComponent deletes only target component
-            sut.DeleteTerraformInventoryProvenanceForComponent(0, 501);
-            sut.DeleteTerraformInventoryProvenanceForComponent(400, 0);
-            Assert.HasCount(2, provenance);
-            sut.DeleteTerraformInventoryProvenanceForComponent(400, 501);
-            Assert.HasCount(1, provenance);
-            Assert.AreEqual(502, provenance[0].ComponentId);
-
-            // Fix 5: LoadPriorTerraformDefinitions preserves retired, chatty, and cancelled-with-result components; excludes destroy & unapplied cancelled
-            var loadPriorMethod = typeof(RequestsPersistentSource)
-                .GetMethod("LoadPriorTerraformDefinitions", BindingFlags.NonPublic | BindingFlags.Static)!;
-            var loaded = (Dictionary<int, DeploymentRequestDefinition>)loadPriorMethod.Invoke(null, new object[]
-            {
+            var loaded = RequestsPersistentSource.LoadPriorTerraformDefinitions(
                 context,
                 new DeploymentRequest { Environment = "eph-r2", Project = "ProjR2" },
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                new HashSet<int>()
-            })!;
-            var loadedIds = loaded.Keys.OrderBy(id => id).ToArray();
-            CollectionAssert.AreEqual(new[] { 501, 502, 503 }, loadedIds);
+                new HashSet<int>());
+
+            CollectionAssert.AreEqual(new[] { 501, 502, 503, 506, 507 }, loaded.Keys.OrderBy(id => id).ToArray());
             Assert.AreEqual(1012, loaded[502].DeploymentRequestId);
 
-            // Fix 7: ProjectsPersistentSource.DeleteProject runs cleanly inside Serializable transaction
+            // 251 distinct historical components are all resolved without 250-item truncation
+            var bulkRequests = new List<DeploymentRequest>();
+            var bulkDefinitions = new List<DeploymentRequestDefinition>();
+            var explicitIds = new HashSet<int>();
+            for (var i = 1; i <= 251; i++)
+            {
+                var reqId = 5000 + i;
+                var compId = 7000 + i;
+                var compName = $"BulkComp{i}";
+                explicitIds.Add(compId);
+                bulkRequests.Add(new DeploymentRequest
+                {
+                    Id = reqId,
+                    Environment = "eph-bulk",
+                    Project = "ProjBulk",
+                    Status = DeploymentRequestStatus.Completed.ToString(),
+                    RequestDetails = applyDetails
+                });
+                bulkDefinitions.Add(new DeploymentRequestDefinition
+                {
+                    DeploymentRequestId = reqId,
+                    ProjectId = 77,
+                    ComponentId = compId,
+                    ComponentName = compName,
+                    DefinitionJson = MakeSnapshotJson(compId, compName)
+                });
+            }
+
+            var bulkRequestsSet = CreateMockDbSet(bulkRequests);
+            var bulkDefinitionsSet = CreateMockDbSet(bulkDefinitions);
+            var bulkReceiptsSet = CreateMockDbSet(new List<TerraformDeploymentReceipt>());
+            var bulkResultsSet = CreateMockDbSet(new List<DeploymentResult>());
+            var bulkContext = Substitute.For<IDeploymentContext>();
+            bulkContext.DeploymentRequests.Returns(bulkRequestsSet);
+            bulkContext.DeploymentRequestDefinitions.Returns(bulkDefinitionsSet);
+            bulkContext.TerraformDeploymentReceipts.Returns(bulkReceiptsSet);
+            bulkContext.DeploymentResults.Returns(bulkResultsSet);
+
+            var bulkLoaded = RequestsPersistentSource.LoadPriorTerraformDefinitions(
+                bulkContext,
+                new DeploymentRequest { Environment = "eph-bulk", Project = "ProjBulk" },
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                explicitIds);
+
+            Assert.HasCount(251, bulkLoaded);
+            Assert.IsTrue(explicitIds.All(id => bulkLoaded.ContainsKey(id)));
+        }
+
+        [TestMethod]
+        public void DeleteProject_ExecutesInsideSerializableTransaction()
+        {
             var proj = new Project { Id = 88, Name = "Proj88", Environments = new List<Environment>(), Components = new List<Component>() };
             var projects = new List<Project> { proj };
             var projectsSet = CreateMockDbSet(projects);
+            var envsSet = CreateMockDbSet(new List<Environment>());
             var templatesSet = CreateMockDbSet(new List<EnvironmentTemplate>());
             var accessControlsSet = CreateMockDbSet(new List<AccessControl>());
+            var receiptsSet = CreateMockDbSet(new List<TerraformDeploymentReceipt>());
+            var context = Substitute.For<IDeploymentContext>();
             context.Projects.Returns(projectsSet);
+            context.Environments.Returns(envsSet);
             context.EnvironmentTemplates.Returns(templatesSet);
             context.AccessControls.Returns(accessControlsSet);
+            context.TerraformDeploymentReceipts.Returns(receiptsSet);
 
             using var txDummy = CreateContextWithoutEnsureCreated();
             var txFacade = new TestDatabaseFacade(txDummy);
             context.ChangeTracker.Returns(txDummy.ChangeTracker);
             context.Database.Returns(txFacade);
+
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
 
             var projectsSource = new ProjectsPersistentSource(
                 factory,
@@ -3117,6 +3220,7 @@ namespace Dorc.Core.Tests
                 Substitute.For<IClaimsPrincipalReader>(),
                 Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>());
             projectsSource.DeleteProject(88);
+
             Assert.IsEmpty(projects);
         }
     }

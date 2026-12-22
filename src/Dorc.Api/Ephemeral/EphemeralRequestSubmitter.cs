@@ -5,6 +5,7 @@ using Dorc.Api.Interfaces;
 using Dorc.Api.Model;
 using Dorc.ApiModel;
 using Dorc.Core;
+using Dorc.Core.Interfaces;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
@@ -29,38 +30,75 @@ namespace Dorc.Api.Ephemeral
             EphemeralComponentSubmission submission,
             ClaimsPrincipal user,
             CancellationToken cancellationToken = default);
+
+        void CancelRequest(
+            int requestId,
+            DeploymentRequestStatus nextStatus,
+            ClaimsPrincipal user);
+
+        IReadOnlyList<RequestProperty> GetProvisionedRequestProperties(
+            int environmentId,
+            string projectName);
     }
 
     public sealed class EphemeralRequestSubmitter : IEphemeralRequestSubmitter
     {
         private readonly IRequestService _requestService;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
+        private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
-        private readonly DeploymentRequestDetailSerializer _detailSerializer;
+        private readonly IDeploymentRequestDetailSerializer _detailSerializer;
         private readonly Func<DateTimeOffset> _timeProvider;
 
         public EphemeralRequestSubmitter(
             IRequestService requestService,
             IRequestsPersistentSource requestsPersistentSource,
+            IProjectsPersistentSource projectsPersistentSource,
             IClaimsPrincipalReader claimsPrincipalReader,
-            DeploymentRequestDetailSerializer detailSerializer)
-            : this(requestService, requestsPersistentSource, claimsPrincipalReader, detailSerializer, timeProvider: null)
+            IDeploymentRequestDetailSerializer detailSerializer)
+            : this(
+                requestService,
+                requestsPersistentSource,
+                projectsPersistentSource,
+                claimsPrincipalReader,
+                detailSerializer,
+                timeProvider: null)
         {
         }
 
         internal EphemeralRequestSubmitter(
             IRequestService requestService,
             IRequestsPersistentSource requestsPersistentSource,
+            IProjectsPersistentSource projectsPersistentSource,
             IClaimsPrincipalReader claimsPrincipalReader,
-            DeploymentRequestDetailSerializer detailSerializer,
+            IDeploymentRequestDetailSerializer detailSerializer,
             Func<DateTimeOffset>? timeProvider)
         {
             _requestService = requestService;
             _requestsPersistentSource = requestsPersistentSource;
+            _projectsPersistentSource = projectsPersistentSource;
             _claimsPrincipalReader = claimsPrincipalReader;
             _detailSerializer = detailSerializer;
             _timeProvider = timeProvider ?? (() => DateTimeOffset.UtcNow);
         }
+
+        public void CancelRequest(
+            int requestId,
+            DeploymentRequestStatus nextStatus,
+            ClaimsPrincipal user)
+        {
+            var username = _claimsPrincipalReader.GetUserFullDomainName(user);
+            _requestsPersistentSource.UpdateRequestStatus(
+                requestId,
+                nextStatus,
+                username,
+                _timeProvider());
+        }
+
+        public IReadOnlyList<RequestProperty> GetProvisionedRequestProperties(
+            int environmentId,
+            string projectName) =>
+            _requestsPersistentSource.GetProvisionedRequestPropertiesForEnvironment(environmentId, projectName);
 
         public async Task<int> SubmitAsync(
             EphemeralComponentSubmission submission,
@@ -199,15 +237,49 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
+            if (submission.IsDestroy && HasRetiredComponentsInKnownProjectGraph(submission))
+            {
+                return SubmitPinnedDestroyFallback(requestDto, submission, requestProperties, user);
+            }
+
             try
             {
                 return await _requestService.CreateRequestAsync(requestDto, user, cancellationToken);
             }
-            catch (InvalidOperationException ex)
-                when (submission.IsDestroy && ex.Message.Contains("Cannot find deployment component", StringComparison.OrdinalIgnoreCase))
+            catch (InvalidOperationException) when (submission.IsDestroy && IsMissingFromProjectComponentGraph(submission))
             {
                 return SubmitPinnedDestroyFallback(requestDto, submission, requestProperties, user);
             }
+        }
+
+        private bool HasRetiredComponentsInKnownProjectGraph(EphemeralComponentSubmission submission)
+        {
+            var currentNames = GetCurrentProjectComponentNames(submission.Project);
+            return currentNames.Count > 0 && submission.Components.Any(c =>
+                !string.IsNullOrWhiteSpace(c.ComponentName) && !currentNames.Contains(c.ComponentName));
+        }
+
+        private bool IsMissingFromProjectComponentGraph(EphemeralComponentSubmission submission)
+        {
+            var currentNames = GetCurrentProjectComponentNames(submission.Project);
+            return submission.Components.Any(c =>
+                !string.IsNullOrWhiteSpace(c.ComponentName) && !currentNames.Contains(c.ComponentName));
+        }
+
+        private HashSet<string> GetCurrentProjectComponentNames(ProjectApiModel project)
+        {
+            var components = project.ProjectId > 0
+                ? _projectsPersistentSource.GetComponentsForProject(project.ProjectId)
+                : _projectsPersistentSource.GetComponentsForProject(project.ProjectName);
+            if (components is null)
+            {
+                return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            return EphemeralParameterResolver.FlattenComponents(components)
+                .Where(c => !string.IsNullOrWhiteSpace(c.ComponentName))
+                .Select(c => c.ComponentName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
 
         private RequestStatusDto SubmitPinnedDestroyFallback(

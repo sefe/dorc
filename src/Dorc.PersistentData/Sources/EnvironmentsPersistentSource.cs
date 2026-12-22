@@ -1887,7 +1887,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
 
                     capturedPreviousState = environment.EphemeralState;
                     environment.EphemeralState = EphemeralEnvironmentStates.TearingDown;
-                    if (environment.ExpiresAtUtc == null || environment.ExpiresAtUtc.Value > DateTime.UnixEpoch.AddSeconds(1))
+                    if (!EphemeralTeardownSentinels.IsDeferredTeardownSentinel(environment.ExpiresAtUtc))
                     {
                         environment.ExpiresAtUtc = utcNow;
                     }

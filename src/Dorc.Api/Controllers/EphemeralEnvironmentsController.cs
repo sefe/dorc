@@ -1,6 +1,5 @@
 using Dorc.Api.Ephemeral;
 using Dorc.ApiModel;
-using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Swashbuckle.AspNetCore.Annotations;
@@ -12,7 +11,6 @@ namespace Dorc.Api.Controllers
     [Route("[controller]")]
     public class EphemeralEnvironmentsController : ControllerBase
     {
-        private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IEphemeralBlueprintStore _blueprintStore;
         private readonly IEphemeralBlueprintPortability _blueprintPortability;
         private readonly IEphemeralBlueprintCapture _blueprintCapture;
@@ -22,7 +20,6 @@ namespace Dorc.Api.Controllers
         private readonly IEphemeralTtlCoordinator _ttlCoordinator;
 
         public EphemeralEnvironmentsController(
-            IEnvironmentsPersistentSource environmentsPersistentSource,
             IEphemeralBlueprintStore blueprintStore,
             IEphemeralBlueprintPortability blueprintPortability,
             IEphemeralBlueprintCapture blueprintCapture,
@@ -31,7 +28,6 @@ namespace Dorc.Api.Controllers
             IEphemeralTeardownCoordinator teardownCoordinator,
             IEphemeralTtlCoordinator ttlCoordinator)
         {
-            _environmentsPersistentSource = environmentsPersistentSource;
             _blueprintStore = blueprintStore;
             _blueprintPortability = blueprintPortability;
             _blueprintCapture = blueprintCapture;
@@ -48,7 +44,7 @@ namespace Dorc.Api.Controllers
             [FromQuery] int? projectId = null,
             [FromQuery] string? state = null)
         {
-            var environments = _environmentsPersistentSource.GetEphemeralEnvironments(projectId, state, User);
+            var environments = _provisioner.GetEphemeralEnvironments(projectId, state, User);
             return Ok(environments);
         }
 

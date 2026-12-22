@@ -83,6 +83,7 @@ namespace Dorc.Api.Tests.Controllers
             var requestSubmitter = new EphemeralRequestSubmitter(
                 _requestService,
                 _requestsPersistentSource,
+                _projectsPersistentSource,
                 _claimsPrincipalReader,
                 new DeploymentRequestDetailSerializer());
             var planBuilder = new EphemeralProvisionPlanBuilder(
@@ -104,7 +105,8 @@ namespace Dorc.Api.Tests.Controllers
                 _projectsPersistentSource,
                 _environmentsPersistentSource,
                 authorizer,
-                blueprintStore);
+                blueprintStore,
+                parameterResolver);
             var blueprintCapture = new EphemeralBlueprintCapture(
                 Substitute.For<ILogger<EphemeralBlueprintCapture>>(),
                 _projectsPersistentSource,
@@ -129,15 +131,17 @@ namespace Dorc.Api.Tests.Controllers
                 authorizer,
                 planBuilder,
                 requestSubmitter);
+            var teardownPlanner = new EphemeralTeardownPlanner(
+                _projectsPersistentSource,
+                _environmentsPersistentSource,
+                _requestsPersistentSource);
+            var requestActivityReader = new EphemeralRequestActivityReader(_requestsPersistentSource);
             var teardownCoordinator = new EphemeralTeardownCoordinator(
                 Substitute.For<ILogger<EphemeralTeardownCoordinator>>(),
                 _environmentsPersistentSource,
                 _environmentTemplatesPersistentSource,
-                _requestsPersistentSource,
-                new EphemeralTeardownPlanner(
-                    _projectsPersistentSource,
-                    _environmentsPersistentSource,
-                    _requestsPersistentSource),
+                teardownPlanner,
+                requestActivityReader,
                 authorizer,
                 requestSubmitter);
             var ttlCoordinator = new EphemeralTtlCoordinator(
@@ -146,7 +150,6 @@ namespace Dorc.Api.Tests.Controllers
                 authorizer);
 
             return new EphemeralEnvironmentsController(
-                _environmentsPersistentSource,
                 blueprintStore,
                 blueprintPortability,
                 blueprintCapture,
@@ -2036,6 +2039,7 @@ namespace Dorc.Api.Tests.Controllers
                 new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" },
                 new ProjectApiModel { ProjectId = 20, ProjectName = "Companion" }
             });
+            _requestsPersistentSource.SubmitRequest(Arg.Any<DeploymentRequest>()).Returns(556);
             var noTplWithProjOk = (await _controller.Teardown("eph-no-tf", null)) as OkObjectResult;
             Assert.IsNotNull(noTplWithProjOk);
             Assert.AreEqual(3, ((EphemeralEnvironmentTeardownResponseApiModel)noTplWithProjOk.Value!).DestroyRequestIds.Count);

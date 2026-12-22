@@ -1,7 +1,10 @@
 using Dorc.ApiModel;
 using Dorc.Core;
+using Dorc.Core.Interfaces;
+using Dorc.Core.Terraform;
 using Dorc.Core.VariableResolution;
 using Dorc.Monitor.Registry;
+using Dorc.Monitor.RequestProcessors;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Sources.Interfaces;
@@ -39,8 +42,11 @@ namespace Dorc.Monitor.Tests
             Assert.IsNotNull(provider.GetRequiredService<ICloudResourcesPersistentSource>());
             Assert.IsNotNull(provider.GetRequiredService<IApiRegistrationsPersistentSource>());
             Assert.IsNotNull(provider.GetRequiredService<IEnvironmentTemplatesPersistentSource>());
-            Assert.IsNotNull(provider.GetRequiredService<Dorc.Core.Terraform.IEphemeralTeardownPlanner>());
-            Assert.IsNotNull(provider.GetRequiredService<Dorc.Core.Terraform.ITerraformStateBlobCleaner>());
+            Assert.IsNotNull(provider.GetRequiredService<IEphemeralTeardownPlanner>());
+            Assert.IsNotNull(provider.GetRequiredService<IEphemeralRequestActivityReader>());
+            Assert.IsNotNull(provider.GetRequiredService<IDeploymentRequestDetailSerializer>());
+            Assert.IsNotNull(provider.GetRequiredService<IEphemeralLifecycleFinalizer>());
+            Assert.IsNotNull(provider.GetRequiredService<ITerraformStateBlobCleaner>());
             Assert.IsNotNull(provider.GetRequiredService<IEphemeralTeardownAlertDispatcher>());
             Assert.IsNotNull(provider.GetRequiredService<IEphemeralDestroyBatchSubmitter>());
 

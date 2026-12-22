@@ -22,28 +22,17 @@ namespace Dorc.Core.Terraform
             EnvironmentTemplateApiModel? template,
             bool includeInventoryAndStatusFallback = false);
 
-        IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests();
+        List<RequestProperty> BuildDestroyBatchProperties(
+            int environmentId,
+            EphemeralTeardownBatch batch,
+            IReadOnlyList<RequestProperty>? provisionedRequestProperties,
+            int totalBatchCount,
+            bool deleteEnvironmentOnSuccess,
+            string? batchCorrelationId,
+            IReadOnlyList<int>? priorSiblingDestroyRequestIds = null);
 
-        IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalRequestsForEnvironment(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null);
-
-        bool HasActiveDestroyRequest(string environmentName);
-
-        bool HasActiveDestroyRequest(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests);
-
-        IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(string environmentName);
-
-        IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests);
-
-        bool HasInFlightCancellingNonDestroyRequests(string environmentName);
-
-        bool HasInFlightCancellingNonDestroyRequests(
-            string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests);
+        void BackfillSiblingDestroyRequestIds(
+            IReadOnlyList<int> submittedRequestIds,
+            string? batchCorrelationId = null);
     }
 }

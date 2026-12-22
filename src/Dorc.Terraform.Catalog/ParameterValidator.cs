@@ -56,9 +56,8 @@ namespace Dorc.Terraform.Catalog
             return (raw.StartsWith('-'), significant, exponent);
         }
 
-        private static readonly HashSet<string> EphemeralOrLowTierNames = new(StringComparer.OrdinalIgnoreCase)
+        private static readonly HashSet<string> EphemeralTierNames = new(StringComparer.OrdinalIgnoreCase)
         {
-            "dv",
             "ephemeral",
             "ephemeral-shared",
             "ephemeral-s",
@@ -76,7 +75,7 @@ namespace Dorc.Terraform.Catalog
         };
 
         private static readonly Regex EphemeralHostTokenPattern = new(
-            @"(?:^|[-_])(eph|ephemeral|pr|tmp|sandbox)(?:[-_0-9]|$)",
+            @"(?:^|[-_])(eph|ephemeral|pr-?\d+|tmp|sandbox)(?:[-_0-9]|$)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
             RegexMatchTimeout);
 
@@ -220,10 +219,10 @@ namespace Dorc.Terraform.Catalog
 
             var effectiveTier = ResolveEffectiveParameterValue(manifest, supplied, "environment_tier")
                 ?? ResolveEffectiveParameterValue(manifest, supplied, "tier");
-            var isEphemeralOrLowTier = isEphemeral
-                || (!string.IsNullOrWhiteSpace(effectiveTier) && EphemeralOrLowTierNames.Contains(effectiveTier.Trim()));
+            var isEphemeralTier = isEphemeral
+                || (!string.IsNullOrWhiteSpace(effectiveTier) && EphemeralTierNames.Contains(effectiveTier.Trim()));
 
-            if (!isEphemeralOrLowTier)
+            if (!isEphemeralTier)
             {
                 return;
             }

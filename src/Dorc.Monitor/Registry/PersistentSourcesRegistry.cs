@@ -4,6 +4,7 @@ using Dorc.Core.Interfaces;
 using Dorc.Core.Terraform;
 using Dorc.Monitor.Notifications;
 using Dorc.Monitor.Notifications.Teams;
+using Dorc.Monitor.RequestProcessors;
 using Dorc.PersistentData.Sources;
 using Dorc.PersistentData.Sources.Interfaces;
 using Dorc.PersistentData.Security;
@@ -46,8 +47,10 @@ namespace Dorc.Monitor.Registry
             collection.AddTransient<IScriptsAuditPersistentSource, ScriptsAuditPersistentSource>();
 
             collection.AddTransient<IEphemeralTeardownPlanner, EphemeralTeardownPlanner>();
+            collection.AddSingleton<IEphemeralRequestActivityReader, EphemeralRequestActivityReader>();
             collection.AddSingleton<ITerraformStateBlobCleaner, TerraformStateBlobCleaner>();
-            collection.AddSingleton<DeploymentRequestDetailSerializer>();
+            collection.AddSingleton<IDeploymentRequestDetailSerializer, DeploymentRequestDetailSerializer>();
+            collection.AddTransient<IEphemeralLifecycleFinalizer, EphemeralLifecycleFinalizer>();
 
             collection.AddSingleton<ITeardownFailureAlertPublisher>(sp =>
             {

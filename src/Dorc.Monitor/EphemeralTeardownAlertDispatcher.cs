@@ -285,6 +285,7 @@ namespace Dorc.Monitor
 
         private readonly ILogger<EphemeralTeardownAlertDispatcher> _logger;
         private readonly ITeardownFailureAlertPublisher? _alertPublisher;
+        private readonly object _syncRoot = new();
         private readonly HashSet<int> _loggedTeardownFailedEnvironmentIds = new();
         private readonly HashSet<int> _alertedTeardownFailedEnvironmentIds = new();
 
@@ -324,14 +325,19 @@ namespace Dorc.Monitor
         {
             ArgumentNullException.ThrowIfNull(environment);
 
-            if (_alertedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId))
+            bool isFirstNotificationForEpisode;
+            lock (_syncRoot)
             {
-                return;
+                if (_alertedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId))
+                {
+                    return;
+                }
+
+                isFirstNotificationForEpisode = AddBoundedAlertTrackingId(
+                    _loggedTeardownFailedEnvironmentIds,
+                    environment.EnvironmentId);
             }
 
-            var isFirstNotificationForEpisode = AddBoundedAlertTrackingId(
-                _loggedTeardownFailedEnvironmentIds,
-                environment.EnvironmentId);
             if (isFirstNotificationForEpisode)
             {
                 _logger.LogError(
@@ -344,7 +350,10 @@ namespace Dorc.Monitor
             var delivered = await TryDeliverAlertAsync(environment, reason, cancellationToken);
             if (delivered)
             {
-                AddBoundedAlertTrackingId(_alertedTeardownFailedEnvironmentIds, environment.EnvironmentId);
+                lock (_syncRoot)
+                {
+                    AddBoundedAlertTrackingId(_alertedTeardownFailedEnvironmentIds, environment.EnvironmentId);
+                }
             }
 
             if (isFirstNotificationForEpisode)
@@ -387,11 +396,14 @@ namespace Dorc.Monitor
 
         private void PruneAndBoundAlertSets(HashSet<int> currentFailedIds)
         {
-            _loggedTeardownFailedEnvironmentIds.RemoveWhere(id => !currentFailedIds.Contains(id));
-            _alertedTeardownFailedEnvironmentIds.RemoveWhere(id => !currentFailedIds.Contains(id));
+            lock (_syncRoot)
+            {
+                _loggedTeardownFailedEnvironmentIds.RemoveWhere(id => !currentFailedIds.Contains(id));
+                _alertedTeardownFailedEnvironmentIds.RemoveWhere(id => !currentFailedIds.Contains(id));
 
-            TrimAlertSetToCap(_loggedTeardownFailedEnvironmentIds);
-            TrimAlertSetToCap(_alertedTeardownFailedEnvironmentIds);
+                TrimAlertSetToCap(_loggedTeardownFailedEnvironmentIds);
+                TrimAlertSetToCap(_alertedTeardownFailedEnvironmentIds);
+            }
         }
 
         private static void TrimAlertSetToCap(HashSet<int> trackedIds)

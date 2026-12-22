@@ -270,4 +270,83 @@ describe('EphemeralBlueprintEditorDialog & Tier Policy', () => {
     await settle(50);
     expect(mocks.updateTemplate.mock.calls.length).to.equal(0);
   });
+
+  it('rejects top-level arrays, nested arrays, nested objects, and null values in TierParameterOverridesJson and blocks Save', async () => {
+    const topLevelArray = parseBlueprintOverridesJson(
+      JSON.stringify({ ephemeral: ['a', 'b'] })
+    );
+    expect(topLevelArray.parseError).to.equal(
+      "TierParameterOverridesJson entry 'ephemeral' must be a scalar value or a tier object."
+    );
+
+    const topLevelNull = parseBlueprintOverridesJson(
+      JSON.stringify({ ephemeral: null })
+    );
+    expect(topLevelNull.parseError).to.equal(
+      "TierParameterOverridesJson entry 'ephemeral' must be a scalar value or a tier object."
+    );
+
+    const nestedArray = parseBlueprintOverridesJson(
+      JSON.stringify({ ephemeral: { ports: [80, 443] } })
+    );
+    expect(nestedArray.parseError).to.equal(
+      "TierParameterOverridesJson entry 'ephemeral.ports' must be a scalar string, number, or boolean."
+    );
+
+    const nestedObject = parseBlueprintOverridesJson(
+      JSON.stringify({ ephemeral: { nested: { plan: 'startup-4' } } })
+    );
+    expect(nestedObject.parseError).to.equal(
+      "TierParameterOverridesJson entry 'ephemeral.nested' must be a scalar string, number, or boolean."
+    );
+
+    const nestedNull = parseBlueprintOverridesJson(
+      JSON.stringify({ ephemeral: { plan: null } })
+    );
+    expect(nestedNull.parseError).to.equal(
+      "TierParameterOverridesJson entry 'ephemeral.plan' must be a scalar string, number, or boolean."
+    );
+
+    const structuralInvalidTemplate: EnvironmentTemplateApiModel = {
+      Id: 100,
+      ProjectId: 10,
+      ProjectName: 'Traveler',
+      Name: 'Nested Object Blueprint',
+      BaseEnvironmentId: 101,
+      DefaultTier: 'ephemeral',
+      DefaultTtlMinutes: 240,
+      MaxTtlMinutes: 1440,
+      ProvisionComponentIds: [1],
+      ValidationComponentIds: [],
+      TierParameterOverridesJson: JSON.stringify({
+        ephemeral: { nested: { a: 1 } }
+      })
+    };
+
+    const el = await fixture<EphemeralBlueprintEditorDialog>(html`
+      <ephemeral-blueprint-editor-dialog></ephemeral-blueprint-editor-dialog>
+    `);
+
+    el.openEdit({
+      projectId: 10,
+      projectName: 'Traveler',
+      template: structuralInvalidTemplate,
+      nonProdEnvironments: [
+        { EnvironmentId: 101, EnvironmentName: 'Traveler-Dev' }
+      ]
+    });
+    await settle(50);
+
+    const internal = el as unknown as {
+      overridesParseError: string | null;
+      saveBlueprint: () => void;
+    };
+    expect(internal.overridesParseError).to.equal(
+      "TierParameterOverridesJson entry 'ephemeral.nested' must be a scalar string, number, or boolean."
+    );
+
+    internal.saveBlueprint();
+    await settle(50);
+    expect(mocks.updateTemplate.mock.calls.length).to.equal(0);
+  });
 });

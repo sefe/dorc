@@ -88,8 +88,9 @@ namespace Dorc.PersistentData.Sources.Interfaces
         IReadOnlyList<RequestProperty> GetProvisionedRequestPropertiesForEnvironment(int environmentId, string? projectName = null);
         DeploymentRequestApiModel? GetLatestAppliedRequestForEnvironment(string environmentName, string? projectName = null, int? componentId = null);
         void BackfillRequestBuildMetadata(int requestId, string? buildUri, string? dropLocation, string? buildNumber = null);
+        IReadOnlyList<TerraformInventoryProvenanceApiModel> GetTerraformInventoryProvenanceForComponent(int environmentId, int componentId, string? projectName = null);
         void DeleteTerraformInventoryProvenance(int environmentId, int? deploymentResultId = null);
-        void DeleteTerraformInventoryProvenanceForComponent(int environmentId, int componentId);
+        void DeleteTerraformInventoryProvenanceForComponent(int environmentId, int componentId, string? projectName = null);
         IReadOnlyCollection<int> GetCompletedDestroyRequestIdsByCorrelation(string environmentName, string correlationId);
         bool ReviewTerraformInventory(int componentId, int environmentId, int cloudResourceId, long expectedRevision);
         DeploymentResultApiModel? GetArchivedDeploymentResult(int deploymentResultId);

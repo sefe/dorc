@@ -657,14 +657,10 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
       <div class="editor-container">
         ${this.overridesParseError
           ? html`
-              <div
-                class="overrides-parse-error-banner"
-                role="alert"
-                style="padding: 10px 14px; border-radius: 6px; border: 1px solid var(--lumo-error-color); background: var(--lumo-error-color-10pct); color: var(--lumo-error-text-color); display: flex; align-items: center; justify-content: space-between; gap: 12px;"
-              >
+              <div class="overrides-parse-error-banner" role="alert">
                 <span>
                   <strong>Corrupt Overrides JSON:</strong>
-                  ${this.overridesParseError}. Saving is blocked to prevent
+                  ${this.overridesParseError} Saving is blocked to prevent
                   silently overwriting existing overrides with an empty object.
                 </span>
                 <vaadin-button

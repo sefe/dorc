@@ -7,6 +7,11 @@ namespace Dorc.Api.Ephemeral
 {
     public interface IEphemeralEnvironmentProvisioner
     {
+        IEnumerable<EnvironmentApiModel> GetEphemeralEnvironments(
+            int? projectId,
+            string? state,
+            ClaimsPrincipal user);
+
         Task<EphemeralOutcome<EphemeralEnvironmentProvisionResponseApiModel>> ProvisionAsync(
             EphemeralEnvironmentProvisionRequestApiModel? request,
             ClaimsPrincipal user,
@@ -63,6 +68,12 @@ namespace Dorc.Api.Ephemeral
             _requestSubmitter = requestSubmitter;
             _timeProvider = timeProvider ?? (() => DateTimeOffset.UtcNow);
         }
+
+        public IEnumerable<EnvironmentApiModel> GetEphemeralEnvironments(
+            int? projectId,
+            string? state,
+            ClaimsPrincipal user) =>
+            _environmentsPersistentSource.GetEphemeralEnvironments(projectId, state, user);
 
         public async Task<EphemeralOutcome<EphemeralEnvironmentProvisionResponseApiModel>> ProvisionAsync(
             EphemeralEnvironmentProvisionRequestApiModel? request,
@@ -277,6 +288,7 @@ namespace Dorc.Api.Ephemeral
                         PropertyValue = EphemeralEnvironmentStates.Ready
                     }
                 };
+                AppendInheritedSharedHostNamesProperty(validationProps, plan.InheritedSharedHostNames);
                 var validationRequestId = await _requestSubmitter.SubmitAsync(
                     new EphemeralComponentSubmission(
                         plan.Project,
@@ -316,6 +328,8 @@ namespace Dorc.Api.Ephemeral
                 }
             };
 
+            AppendInheritedSharedHostNamesProperty(props, plan.InheritedSharedHostNames);
+
             if (plan.ValidationComponents.Count > 0)
             {
                 props.Add(new RequestProperty
@@ -343,6 +357,33 @@ namespace Dorc.Api.Ephemeral
             }
 
             return props;
+        }
+
+        private static void AppendInheritedSharedHostNamesProperty(
+            List<RequestProperty> props,
+            IReadOnlyCollection<string> inheritedSharedHostNames)
+        {
+            if (inheritedSharedHostNames.Count == 0)
+            {
+                return;
+            }
+
+            var distinctHosts = inheritedSharedHostNames
+                .Where(h => !string.IsNullOrWhiteSpace(h))
+                .Select(h => h.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(h => h, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (distinctHosts.Count == 0)
+            {
+                return;
+            }
+
+            props.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                PropertyValue = string.Join(",", distinctHosts)
+            });
         }
 
         private bool TryTransitionFromProvisioning(EnvironmentApiModel environment, string targetState)

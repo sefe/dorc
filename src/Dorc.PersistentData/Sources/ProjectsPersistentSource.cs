@@ -502,12 +502,6 @@ namespace Dorc.PersistentData.Sources
         public void DeleteProject(int projectId)
         {
             using var context = _contextFactory.GetContext();
-            if (context.Database is null)
-            {
-                DeleteProjectCore(context, projectId);
-                return;
-            }
-
             var strategy = context.Database.CreateExecutionStrategy();
             strategy.Execute(() =>
             {

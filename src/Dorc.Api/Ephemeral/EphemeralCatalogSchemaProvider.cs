@@ -255,7 +255,7 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
-            if (!_parameterResolver.TryResolveNonProdTier(request.EnvironmentTier, template, out var resolvedTier, out var tierError))
+            if (!EphemeralParameterResolver.TryResolveNonProdTier(request.EnvironmentTier, template, out var resolvedTier, out var tierError))
             {
                 return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(tierError);
             }
@@ -267,7 +267,7 @@ namespace Dorc.Api.Ephemeral
                     overridesOutcome.Kind, ErrorMessage: overridesOutcome.ErrorMessage);
             }
 
-            var baseEnvironmentId = _parameterResolver.ResolveEffectiveBaseEnvironmentId(request.BaseEnvironmentId, template);
+            var baseEnvironmentId = EphemeralParameterResolver.ResolveEffectiveBaseEnvironmentId(request.BaseEnvironmentId, template);
             var baseEnvError = _authorizer.ValidateBaseEnvironmentAccess(user, baseEnvironmentId);
             if (baseEnvError is not null)
             {

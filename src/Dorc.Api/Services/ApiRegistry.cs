@@ -57,8 +57,9 @@ namespace Dorc.Api.Services
             For<IEnvironmentMapper>().Use<EnvironmentMapper>();
             For<IAccountExistenceChecker>().Use<AccountExistenceChecker>().Scoped();
 
-            For<DeploymentRequestDetailSerializer>().Use<DeploymentRequestDetailSerializer>().Singleton();
+            For<IDeploymentRequestDetailSerializer>().Use<DeploymentRequestDetailSerializer>().Singleton();
             For<IEphemeralTeardownPlanner>().Use<EphemeralTeardownPlanner>();
+            For<IEphemeralRequestActivityReader>().Use<EphemeralRequestActivityReader>();
             For<IParameterValidator>().Use<ParameterValidator>().Singleton();
             For<IEphemeralAccessAuthorizer>().Use<EphemeralAccessAuthorizer>();
             For<IEphemeralParameterResolver>().Use<EphemeralParameterResolver>();

@@ -280,7 +280,7 @@ namespace Dorc.Api.Ephemeral
                 return null;
             }
 
-            var projectComponents = GetProjectComponentsById(project.ProjectId);
+            var projectComponents = _parameterResolver.GetProjectComponentsById(project.ProjectId);
             var idError = ValidateRequestedComponentIds(project.ProjectId, requestedIds, projectComponents);
             if (idError is not null)
             {
@@ -318,13 +318,6 @@ namespace Dorc.Api.Ephemeral
                 return EphemeralOutcome<EnvironmentTemplateApiModel>.BadRequest(ex.Message);
             }
         }
-
-        private Dictionary<int, ComponentApiModel> GetProjectComponentsById(int projectId) =>
-            EphemeralParameterResolver.FlattenComponents(
-                    _projectsPersistentSource.GetComponentsForProject(projectId) ?? Array.Empty<ComponentApiModel>())
-                .Where(c => c.ComponentId.HasValue)
-                .DistinctBy(c => c.ComponentId!.Value)
-                .ToDictionary(c => c.ComponentId!.Value);
 
         private static string? ValidateRequestedComponentIds(
             int projectId,
@@ -391,18 +384,23 @@ namespace Dorc.Api.Ephemeral
                 return $"Parameter override '{unknownOverride}' does not match any target component parameter.";
             }
 
-            return ValidateBlueprintParameterValuesAcrossTiers(project, model, resolvedCatalogComponents, user);
+            return ValidateBlueprintParameterValuesAcrossTiers(project, model, projectComponents.Values, resolvedCatalogComponents, user);
         }
 
         private string? ValidateBlueprintParameterValuesAcrossTiers(
             ProjectApiModel project,
             EnvironmentTemplateApiModel model,
+            IEnumerable<ComponentApiModel> projectComponents,
             List<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents,
             ClaimsPrincipal user)
         {
             var tiersToValidate = EphemeralParameterResolver.ExtractOverrideTierNames(model.TierParameterOverridesJson);
             var defaultTier = string.IsNullOrWhiteSpace(model.DefaultTier) ? "ephemeral" : model.DefaultTier.Trim();
             tiersToValidate.Add(defaultTier);
+            var inheritedSharedHosts = _parameterResolver.CollectInheritedSharedHostNames(
+                model.BaseEnvironmentId,
+                projectComponents,
+                user);
 
             foreach (var tier in tiersToValidate)
             {
@@ -414,7 +412,6 @@ namespace Dorc.Api.Ephemeral
                         model.BaseEnvironmentId,
                         user,
                         out _);
-                    var inheritedSharedHosts = EphemeralParameterResolver.ExtractInheritedSharedHostNames(baseInputs);
                     var preview = _parameterResolver.BuildComponentPreview(
                         component, manifest, "ephemeral-preview", project, tier, merged, baseInputs);
                     var validationError = _parameterResolver.ValidateResolvedComponentParameters(

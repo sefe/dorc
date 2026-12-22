@@ -23,6 +23,7 @@ namespace Dorc.Api.Ephemeral
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IEphemeralAccessAuthorizer _authorizer;
         private readonly IEphemeralBlueprintStore _blueprintStore;
+        private readonly IEphemeralParameterResolver _parameterResolver;
 
         public EphemeralBlueprintPortability(
             ILogger<EphemeralBlueprintPortability> log,
@@ -30,7 +31,8 @@ namespace Dorc.Api.Ephemeral
             IProjectsPersistentSource projectsPersistentSource,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IEphemeralAccessAuthorizer authorizer,
-            IEphemeralBlueprintStore blueprintStore)
+            IEphemeralBlueprintStore blueprintStore,
+            IEphemeralParameterResolver parameterResolver)
         {
             _log = log;
             _environmentTemplatesPersistentSource = environmentTemplatesPersistentSource;
@@ -38,6 +40,7 @@ namespace Dorc.Api.Ephemeral
             _environmentsPersistentSource = environmentsPersistentSource;
             _authorizer = authorizer;
             _blueprintStore = blueprintStore;
+            _parameterResolver = parameterResolver;
         }
 
         public EphemeralOutcome<EnvironmentBlueprintDefinitionApiModel> ExportTemplate(int templateId, ClaimsPrincipal user)
@@ -61,7 +64,7 @@ namespace Dorc.Api.Ephemeral
                 return EphemeralOutcome<EnvironmentBlueprintDefinitionApiModel>.Forbidden();
             }
 
-            var componentById = GetProjectComponentsById(template.ProjectId);
+            var componentById = _parameterResolver.GetProjectComponentsById(template.ProjectId);
             var definition = new EnvironmentBlueprintDefinitionApiModel
             {
                 SchemaVersion = "1.0",
@@ -358,13 +361,6 @@ namespace Dorc.Api.Ephemeral
                 return EphemeralOutcome<EnvironmentBlueprintImportResponseApiModel>.BadRequest(ex.Message);
             }
         }
-
-        private Dictionary<int, ComponentApiModel> GetProjectComponentsById(int projectId) =>
-            EphemeralParameterResolver.FlattenComponents(
-                    _projectsPersistentSource.GetComponentsForProject(projectId) ?? Array.Empty<ComponentApiModel>())
-                .Where(c => c.ComponentId.HasValue)
-                .DistinctBy(c => c.ComponentId!.Value)
-                .ToDictionary(c => c.ComponentId!.Value);
 
         private string? ResolveExportBaseEnvironmentName(EnvironmentTemplateApiModel template, ClaimsPrincipal user)
         {

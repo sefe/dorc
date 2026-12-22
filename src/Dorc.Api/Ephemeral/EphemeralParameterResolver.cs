@@ -9,21 +9,18 @@ namespace Dorc.Api.Ephemeral
 {
     public interface IEphemeralParameterResolver
     {
-        bool TryResolveNonProdTier(
-            string? requestedTier,
-            EnvironmentTemplateApiModel? template,
-            out string resolvedTier,
-            out string errorMessage);
-
-        int? ResolveEffectiveBaseEnvironmentId(
-            int? requestBaseEnvironmentId,
-            EnvironmentTemplateApiModel? template);
-
         Dictionary<string, string?> GetBaseEnvironmentParameterValues(
             int componentId,
             int? baseEnvironmentId,
             ClaimsPrincipal user,
             out HashSet<string> dorcPropertyOnlyKeys);
+
+        IReadOnlyCollection<string> CollectInheritedSharedHostNames(
+            int? baseEnvironmentId,
+            IEnumerable<ComponentApiModel> projectComponents,
+            ClaimsPrincipal user);
+
+        Dictionary<int, ComponentApiModel> GetProjectComponentsById(int projectId);
 
         List<ComponentApiModel> GetTargetComponents(
             int projectId,
@@ -109,7 +106,7 @@ namespace Dorc.Api.Ephemeral
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
         }
 
-        public bool TryResolveNonProdTier(
+        public static bool TryResolveNonProdTier(
             string? requestedTier,
             EnvironmentTemplateApiModel? template,
             out string resolvedTier,
@@ -151,7 +148,7 @@ namespace Dorc.Api.Ephemeral
             return true;
         }
 
-        public int? ResolveEffectiveBaseEnvironmentId(
+        public static int? ResolveEffectiveBaseEnvironmentId(
             int? requestBaseEnvironmentId,
             EnvironmentTemplateApiModel? template)
         {
@@ -180,6 +177,63 @@ namespace Dorc.Api.Ephemeral
             OverlayCatalogBaseInputs(componentId, baseEnvironmentId.Value, result, dorcPropertyOnlyKeys);
             return result;
         }
+
+        public IReadOnlyCollection<string> CollectInheritedSharedHostNames(
+            int? baseEnvironmentId,
+            IEnumerable<ComponentApiModel> projectComponents,
+            ClaimsPrincipal user)
+        {
+            if (!baseEnvironmentId.HasValue || baseEnvironmentId.Value <= 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            var hostNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var rawBaseProperties = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            var unusedPropertyOnlyKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            PopulateBaseDorcProperties(baseEnvironmentId.Value, user, rawBaseProperties, unusedPropertyOnlyKeys);
+            hostNames.UnionWith(ExtractInheritedSharedHostNames(rawBaseProperties));
+
+            var seenComponentIds = new HashSet<int>();
+            foreach (var component in projectComponents)
+            {
+                if (!component.ComponentId.HasValue || !seenComponentIds.Add(component.ComponentId.Value))
+                {
+                    continue;
+                }
+
+                var catalogInputs = _requestsPersistentSource.GetCatalogEnvironmentInputs(
+                    component.ComponentId.Value,
+                    baseEnvironmentId.Value);
+                if (catalogInputs is null || string.IsNullOrWhiteSpace(catalogInputs.InputsJson))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var deserialized = JsonSerializer.Deserialize<Dictionary<string, string?>>(catalogInputs.InputsJson);
+                    if (deserialized is not null)
+                    {
+                        hostNames.UnionWith(ExtractInheritedSharedHostNames(deserialized));
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Malformed saved inputs are handled separately by capture/validation flows.
+                }
+            }
+
+            return hostNames;
+        }
+
+        public Dictionary<int, ComponentApiModel> GetProjectComponentsById(int projectId) =>
+            FlattenComponents(
+                    _projectsPersistentSource.GetComponentsForProject(projectId) ?? Array.Empty<ComponentApiModel>())
+                .Where(c => c.ComponentId.HasValue)
+                .DistinctBy(c => c.ComponentId!.Value)
+                .ToDictionary(c => c.ComponentId!.Value);
 
         public List<ComponentApiModel> GetTargetComponents(
             int projectId,
@@ -212,11 +266,7 @@ namespace Dorc.Api.Ephemeral
 
         public bool AreAllTemplateComponentsValidAndEnabled(int projectId, IList<int> componentIds)
         {
-            var byId = FlattenComponents(_projectsPersistentSource.GetComponentsForProject(projectId) ?? Array.Empty<ComponentApiModel>())
-                .Where(c => c.ComponentId.HasValue)
-                .DistinctBy(c => c.ComponentId!.Value)
-                .ToDictionary(c => c.ComponentId!.Value);
-
+            var byId = GetProjectComponentsById(projectId);
             return componentIds.All(id => byId.TryGetValue(id, out var comp) && comp.IsEnabled != false);
         }
 

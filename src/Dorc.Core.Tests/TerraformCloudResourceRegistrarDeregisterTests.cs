@@ -206,5 +206,37 @@ namespace Dorc.Core.Tests
             _dbSource.Received(1).DetachAndDeleteDatabaseIfOrphaned(10, 1102, null);
             _requestsSource.Received(1).DeleteTerraformInventoryProvenance(10, null);
         }
+
+        [TestMethod]
+        public void DeregisterEnvironmentResources_EmptyScopedProvenance_ProjectADestroyDoesNotDeleteProjectBProvenanceForSharedComponent()
+        {
+            var projectBProvenance = new[]
+            {
+                new TerraformInventoryProvenanceApiModel
+                {
+                    ComponentId = 7,
+                    EnvironmentId = 5,
+                    CloudResourceId = 301,
+                    DatabaseId = 401,
+                    FirstSeenResultId = 200,
+                    LastSeenResultId = 200
+                }
+            };
+
+            _requestsSource.GetTerraformInventoryForEnvironment(5, 100).Returns(Array.Empty<TerraformInventoryProvenanceApiModel>());
+            _requestsSource.GetTerraformInventoryForEnvironment(5, null).Returns(projectBProvenance);
+            _requestsSource.GetDeploymentResults(100).Returns(new DeploymentResultApiModel { Id = 100, RequestId = 1000, ComponentId = 7 });
+            _requestsSource.GetRequest(1000).Returns(new DeploymentRequestApiModel { Id = 1000, Project = "ProjectA" });
+            _requestsSource.GetTerraformInventoryProvenanceForComponent(5, 7, "ProjectA")
+                .Returns(Array.Empty<TerraformInventoryProvenanceApiModel>());
+
+            _registrar.DeregisterEnvironmentResources(5, 100);
+
+            _requestsSource.Received(1).GetTerraformInventoryProvenanceForComponent(5, 7, "ProjectA");
+            _cloudSource.DidNotReceive().DetachAndDeleteIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _dbSource.DidNotReceive().DetachAndDeleteDatabaseIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenanceForComponent(5, 7, Arg.Any<string?>());
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(5, Arg.Any<int?>());
+        }
     }
 }

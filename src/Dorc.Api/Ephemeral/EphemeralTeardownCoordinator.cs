@@ -19,8 +19,8 @@ namespace Dorc.Api.Ephemeral
         private readonly ILogger<EphemeralTeardownCoordinator> _log;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IEnvironmentTemplatesPersistentSource _environmentTemplatesPersistentSource;
-        private readonly IRequestsPersistentSource _requestsPersistentSource;
         private readonly IEphemeralTeardownPlanner _teardownPlanner;
+        private readonly IEphemeralRequestActivityReader _requestActivityReader;
         private readonly IEphemeralAccessAuthorizer _authorizer;
         private readonly IEphemeralRequestSubmitter _requestSubmitter;
         private readonly Func<DateTimeOffset> _timeProvider;
@@ -29,16 +29,16 @@ namespace Dorc.Api.Ephemeral
             ILogger<EphemeralTeardownCoordinator> log,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IEnvironmentTemplatesPersistentSource environmentTemplatesPersistentSource,
-            IRequestsPersistentSource requestsPersistentSource,
             IEphemeralTeardownPlanner teardownPlanner,
+            IEphemeralRequestActivityReader requestActivityReader,
             IEphemeralAccessAuthorizer authorizer,
             IEphemeralRequestSubmitter requestSubmitter)
             : this(
                 log,
                 environmentsPersistentSource,
                 environmentTemplatesPersistentSource,
-                requestsPersistentSource,
                 teardownPlanner,
+                requestActivityReader,
                 authorizer,
                 requestSubmitter,
                 timeProvider: null)
@@ -49,8 +49,8 @@ namespace Dorc.Api.Ephemeral
             ILogger<EphemeralTeardownCoordinator> log,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IEnvironmentTemplatesPersistentSource environmentTemplatesPersistentSource,
-            IRequestsPersistentSource requestsPersistentSource,
             IEphemeralTeardownPlanner teardownPlanner,
+            IEphemeralRequestActivityReader requestActivityReader,
             IEphemeralAccessAuthorizer authorizer,
             IEphemeralRequestSubmitter requestSubmitter,
             Func<DateTimeOffset>? timeProvider)
@@ -58,17 +58,20 @@ namespace Dorc.Api.Ephemeral
             _log = log;
             _environmentsPersistentSource = environmentsPersistentSource;
             _environmentTemplatesPersistentSource = environmentTemplatesPersistentSource;
-            _requestsPersistentSource = requestsPersistentSource;
             _teardownPlanner = teardownPlanner;
+            _requestActivityReader = requestActivityReader;
             _authorizer = authorizer;
             _requestSubmitter = requestSubmitter;
             _timeProvider = timeProvider ?? (() => DateTimeOffset.UtcNow);
         }
 
-        internal static bool ShouldDeleteMetadataAfterTeardown(EphemeralEnvironmentTeardownRequestApiModel? request) =>
-            request is null
-            || !request.RetainMetadataAfterTeardown
-            || request.ForceDeleteMetadataOnNoComponents;
+        internal static bool ShouldDeleteMetadataAfterTeardown(
+            bool retainMetadata,
+            bool forceDeleteOnNoComponents,
+            bool hasDestroyBatches) =>
+            hasDestroyBatches
+                ? !retainMetadata
+                : !retainMetadata || forceDeleteOnNoComponents;
 
         public async Task<EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>> TeardownAsync(
             string environmentName,
@@ -121,11 +124,15 @@ namespace Dorc.Api.Ephemeral
                 environment.EphemeralState,
                 EphemeralEnvironmentStates.TearingDown,
                 StringComparison.OrdinalIgnoreCase);
-            var hasActiveDestroy = isStrandedTearingDown &&
-                _teardownPlanner.HasActiveDestroyRequest(environment.EnvironmentName);
+            var isTeardownFailed = string.Equals(
+                environment.EphemeralState,
+                EphemeralEnvironmentStates.TeardownFailed,
+                StringComparison.OrdinalIgnoreCase);
+            var hasActiveDestroy = (isStrandedTearingDown || isTeardownFailed) &&
+                _requestActivityReader.HasActiveDestroyRequest(environment.EnvironmentName);
 
             if (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase) ||
-                (isStrandedTearingDown && hasActiveDestroy))
+                hasActiveDestroy)
             {
                 return false;
             }
@@ -152,12 +159,13 @@ namespace Dorc.Api.Ephemeral
 
             try
             {
+                var retainMetadata = request?.RetainMetadataAfterTeardown == true;
+                var forceDeleteOnNoComponents = request?.ForceDeleteMetadataOnNoComponents == true;
                 var hasInFlightCancelling = CancelInFlightNonDestroyRequests(environment, user, response);
-                var shouldDeleteMetadata = ShouldDeleteMetadataAfterTeardown(request);
 
                 if (hasInFlightCancelling)
                 {
-                    return DeferTeardownUntilCancellationSettles(environment, shouldDeleteMetadata, response);
+                    return DeferTeardownUntilCancellationSettles(environment, retainMetadata, response);
                 }
 
                 var template = environment.TemplateId.HasValue
@@ -171,10 +179,18 @@ namespace Dorc.Api.Ephemeral
 
                 if (plan.ProjectBatches.Count > 0)
                 {
+                    var shouldDeleteMetadata = ShouldDeleteMetadataAfterTeardown(
+                        retainMetadata,
+                        forceDeleteOnNoComponents,
+                        hasDestroyBatches: true);
                     await SubmitDestroyBatchesAsync(environment, plan.ProjectBatches, shouldDeleteMetadata, response, user, cancellationToken);
                 }
                 else
                 {
+                    var shouldDeleteMetadata = ShouldDeleteMetadataAfterTeardown(
+                        retainMetadata,
+                        forceDeleteOnNoComponents,
+                        hasDestroyBatches: false);
                     FinalizeNoComponentTeardown(environment, shouldDeleteMetadata, response);
                 }
 
@@ -182,12 +198,25 @@ namespace Dorc.Api.Ephemeral
             }
             catch (Exception ex)
             {
-                _log.LogError(
-                    ex,
-                    "Teardown failed for ephemeral environment '{EnvironmentName}' ({EnvironmentId}); transitioning state to TeardownFailed.",
-                    environment.EnvironmentName,
-                    environment.EnvironmentId);
-                MarkTeardownFailed(environment);
+                if (response.DestroyRequestIds.Count > 0)
+                {
+                    _log.LogError(
+                        ex,
+                        "Teardown batch submission failed after {SubmittedBatchCount} destroy batch(es) were already submitted for ephemeral environment '{EnvironmentName}' ({EnvironmentId}); keeping state TearingDown while in-flight destroy batches complete.",
+                        response.DestroyRequestIds.Count,
+                        environment.EnvironmentName,
+                        environment.EnvironmentId);
+                }
+                else
+                {
+                    _log.LogError(
+                        ex,
+                        "Teardown failed for ephemeral environment '{EnvironmentName}' ({EnvironmentId}); transitioning state to TeardownFailed.",
+                        environment.EnvironmentName,
+                        environment.EnvironmentId);
+                    MarkTeardownFailed(environment);
+                }
+
                 throw;
             }
         }
@@ -197,8 +226,7 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             EphemeralEnvironmentTeardownResponseApiModel response)
         {
-            var username = _authorizer.GetUserFullDomainName(user);
-            var decisions = _teardownPlanner.SelectInFlightNonDestroyRequests(environment.EnvironmentName);
+            var decisions = _requestActivityReader.SelectInFlightNonDestroyRequests(environment.EnvironmentName);
             var hasInFlightCancelling = false;
 
             foreach (var decision in decisions)
@@ -206,28 +234,26 @@ namespace Dorc.Api.Ephemeral
                 hasInFlightCancelling |= decision.RequiresWaitForCancellation;
                 if (decision.NextStatus is { } nextStatus)
                 {
-                    _requestsPersistentSource.UpdateRequestStatus(
-                        decision.Request.Id,
-                        nextStatus,
-                        username,
-                        _timeProvider());
+                    _requestSubmitter.CancelRequest(decision.Request.Id, nextStatus, user);
                     response.CancelledRequestIds.Add(decision.Request.Id);
                 }
             }
 
             return hasInFlightCancelling ||
-                   _teardownPlanner.HasInFlightCancellingNonDestroyRequests(environment.EnvironmentName);
+                   _requestActivityReader.HasInFlightCancellingNonDestroyRequests(environment.EnvironmentName);
         }
 
         private EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel> DeferTeardownUntilCancellationSettles(
             EnvironmentApiModel environment,
-            bool shouldDeleteMetadata,
+            bool retainMetadata,
             EphemeralEnvironmentTeardownResponseApiModel response)
         {
             _environmentsPersistentSource.UpdateEphemeralState(
                 environment.EnvironmentId,
                 EphemeralEnvironmentStates.TearingDown,
-                expiresAtUtc: shouldDeleteMetadata ? DateTime.UnixEpoch.AddSeconds(1) : DateTime.UnixEpoch);
+                expiresAtUtc: retainMetadata
+                    ? EphemeralTeardownSentinels.RetainMetadataExpiryUtc
+                    : EphemeralTeardownSentinels.DeleteMetadataExpiryUtc);
             response.EphemeralState = EphemeralEnvironmentStates.TearingDown;
             response.EnvironmentDeleted = false;
             return EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>.Ok(response);
@@ -255,10 +281,10 @@ namespace Dorc.Api.Ephemeral
 
             foreach (var batch in projectBatches)
             {
-                var provisionedRequestProps = _requestsPersistentSource.GetProvisionedRequestPropertiesForEnvironment(
+                var provisionedRequestProps = _requestSubmitter.GetProvisionedRequestProperties(
                     environment.EnvironmentId,
                     batch.Project.ProjectName);
-                var destroyProps = EphemeralTeardownPlanner.BuildDestroyBatchProperties(
+                var destroyProps = _teardownPlanner.BuildDestroyBatchProperties(
                     environment.EnvironmentId,
                     batch,
                     provisionedRequestProps,
@@ -282,8 +308,7 @@ namespace Dorc.Api.Ephemeral
 
             if (response.DestroyRequestIds.Count > 1)
             {
-                EphemeralTeardownPlanner.BackfillSiblingDestroyRequestIds(
-                    _requestsPersistentSource,
+                _teardownPlanner.BackfillSiblingDestroyRequestIds(
                     response.DestroyRequestIds,
                     batchCorrelationId);
             }

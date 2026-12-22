@@ -808,14 +808,26 @@ namespace Dorc.PersistentData.Sources
                 return Array.Empty<int>();
             }
 
+            var trimmedCorrelationId = correlationId.Trim();
             using var context = _contextFactory.GetContext();
             var completedStatus = DeploymentRequestStatus.Completed.ToString();
-            return context.DeploymentRequests
+            var candidates = context.DeploymentRequests
                 .AsNoTracking()
                 .Where(r => r.Environment == environmentName
+                    && !r.IsProd
                     && r.Status == completedStatus
                     && r.RequestDetails != null
-                    && r.RequestDetails.Contains(correlationId))
+                    && r.RequestDetails.Contains(trimmedCorrelationId)
+                    && r.RequestDetails.Contains(TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName))
+                .Select(r => new { r.Id, r.RequestDetails })
+                .ToList();
+
+            return candidates
+                .Where(r => IsDestroyRequestXml(r.RequestDetails)
+                    && HasExactPropertyValue(
+                        r.RequestDetails,
+                        TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName,
+                        trimmedCorrelationId))
                 .Select(r => r.Id)
                 .ToList();
         }

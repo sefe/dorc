@@ -359,9 +359,11 @@ namespace Dorc.PersistentData.Sources
             }
             catch (JsonException ex)
             {
+                var sanitizedTemplateName = templateName?.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
+                var sanitizedFieldName = fieldName?.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
                 _logger.LogError(ex,
                     "Environment template {TemplateId} ('{TemplateName}') has corrupt {FieldName} JSON.",
-                    templateId, templateName, fieldName);
+                    templateId, sanitizedTemplateName, sanitizedFieldName);
                 throw new InvalidDataException(
                     $"Environment template {templateId} ('{templateName}') has corrupt {fieldName} JSON.",
                     ex);

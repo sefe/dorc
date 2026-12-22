@@ -76,6 +76,7 @@ namespace Dorc.Api.Tests.Controllers
             var submitter = new EphemeralRequestSubmitter(
                 _requestService,
                 _requests,
+                _projects,
                 _claimsReader,
                 new DeploymentRequestDetailSerializer());
             var planBuilder = new EphemeralProvisionPlanBuilder(
@@ -97,7 +98,8 @@ namespace Dorc.Api.Tests.Controllers
                 _projects,
                 _environments,
                 authorizer,
-                blueprintStore);
+                blueprintStore,
+                paramResolver);
             var blueprintCapture = new EphemeralBlueprintCapture(
                 Substitute.For<ILogger<EphemeralBlueprintCapture>>(),
                 _projects,
@@ -122,12 +124,14 @@ namespace Dorc.Api.Tests.Controllers
                 authorizer,
                 planBuilder,
                 submitter);
+            var teardownPlanner = new EphemeralTeardownPlanner(_projects, _environments, _requests);
+            var requestActivityReader = new EphemeralRequestActivityReader(_requests);
             var teardownCoordinator = new EphemeralTeardownCoordinator(
                 Substitute.For<ILogger<EphemeralTeardownCoordinator>>(),
                 _environments,
                 _templates,
-                _requests,
-                new EphemeralTeardownPlanner(_projects, _environments, _requests),
+                teardownPlanner,
+                requestActivityReader,
                 authorizer,
                 submitter);
             var ttlCoordinator = new EphemeralTtlCoordinator(
@@ -136,7 +140,6 @@ namespace Dorc.Api.Tests.Controllers
                 authorizer);
 
             return new EphemeralEnvironmentsController(
-                _environments,
                 blueprintStore,
                 blueprintPortability,
                 blueprintCapture,
@@ -390,8 +393,9 @@ namespace Dorc.Api.Tests.Controllers
             var serviceTypes = registry.Select(d => d.ServiceType).ToHashSet();
 
             Assert.Contains(typeof(IEphemeralTeardownPlanner), serviceTypes);
+            Assert.Contains(typeof(IEphemeralRequestActivityReader), serviceTypes);
             Assert.Contains(typeof(IParameterValidator), serviceTypes);
-            Assert.Contains(typeof(DeploymentRequestDetailSerializer), serviceTypes);
+            Assert.Contains(typeof(IDeploymentRequestDetailSerializer), serviceTypes);
             Assert.Contains(typeof(IEphemeralAccessAuthorizer), serviceTypes);
             Assert.Contains(typeof(IEphemeralParameterResolver), serviceTypes);
             Assert.Contains(typeof(IEphemeralRequestSubmitter), serviceTypes);
@@ -768,6 +772,7 @@ namespace Dorc.Api.Tests.Controllers
             var submitter = new EphemeralRequestSubmitter(
                 _requestService,
                 _requests,
+                _projects,
                 _claimsReader,
                 new DeploymentRequestDetailSerializer());
             RequestDto? captured = null;
@@ -801,6 +806,313 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual(
                 "88",
                 captured.RequestProperties.Single(p => p.PropertyName == TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName).PropertyValue);
+        }
+
+        [TestMethod]
+        public async Task Teardown_RetainMetadataWithForceDeleteOnNoComponents_RetainsMetadataWhenBatchesExist_DeletesWhenEmpty()
+        {
+            // Non-empty destroy plan: ForceDeleteMetadataOnNoComponents MUST NOT override RetainMetadataAfterTeardown
+            var nonEmptyEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 71,
+                EnvironmentName = "eph-retain-nonempty",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            string? previousState;
+            _environments.GetEnvironment("eph-retain-nonempty").Returns(nonEmptyEnv);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(71, false, Arg.Any<DateTime>(), out previousState, false)
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-retain-nonempty").Returns(true);
+            _environments.GetMappedProjects("eph-retain-nonempty").Returns(new[]
+            {
+                new ProjectApiModel { ProjectId = 10, ProjectName = "Alpha" }
+            });
+            _projects.GetComponentsForProject(10).Returns(new[]
+            {
+                new ComponentApiModel
+                {
+                    ComponentId = 101,
+                    ComponentName = "AlphaDb",
+                    ComponentType = ComponentType.Terraform,
+                    TerraformSourceType = TerraformSourceType.Catalog,
+                    IsEnabled = true
+                }
+            });
+            _requests.GetProvisionedComponentIdsForEnvironment(71).Returns(new[] { 101 });
+            _requests.GetProvisionedProjectsForComponent(71, 101).Returns(new[] { "Alpha" });
+
+            RequestDto? capturedDestroy = null;
+            _requestService.CreateRequestAsync(
+                    Arg.Do<RequestDto>(dto => capturedDestroy = dto),
+                    _user,
+                    Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 7101, Status = "Pending" });
+
+            var controller = CreateController(_roles);
+            var nonEmptyOk = await controller.Teardown(
+                "eph-retain-nonempty",
+                new EphemeralEnvironmentTeardownRequestApiModel
+                {
+                    RetainMetadataAfterTeardown = true,
+                    ForceDeleteMetadataOnNoComponents = true
+                }) as OkObjectResult;
+
+            Assert.IsNotNull(nonEmptyOk);
+            Assert.IsNotNull(capturedDestroy);
+            var deleteProp = capturedDestroy.RequestProperties
+                .Single(p => p.PropertyName == TerraformDestroyOperationConstants.DeleteEnvironmentOnSuccessPropertyName);
+            Assert.AreEqual("false", deleteProp.PropertyValue);
+
+            // Empty destroy plan: ForceDeleteMetadataOnNoComponents deletes metadata even when RetainMetadataAfterTeardown=true
+            var emptyEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 72,
+                EnvironmentName = "eph-retain-empty",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            _environments.GetEnvironment("eph-retain-empty").Returns(emptyEnv);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(72, false, Arg.Any<DateTime>(), out previousState, false)
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-retain-empty").Returns(true);
+            _environments.GetMappedProjects("eph-retain-empty").Returns(Array.Empty<ProjectApiModel>());
+            _environments.DeleteEnvironmentInternal(72).Returns(true);
+
+            var emptyOk = await controller.Teardown(
+                "eph-retain-empty",
+                new EphemeralEnvironmentTeardownRequestApiModel
+                {
+                    RetainMetadataAfterTeardown = true,
+                    ForceDeleteMetadataOnNoComponents = true
+                }) as OkObjectResult;
+
+            Assert.IsNotNull(emptyOk);
+            var emptyResponse = (EphemeralEnvironmentTeardownResponseApiModel)emptyOk.Value!;
+            Assert.IsTrue(emptyResponse.EnvironmentDeleted);
+            Assert.AreEqual(EphemeralEnvironmentStates.TornDown, emptyResponse.EphemeralState);
+        }
+
+        [TestMethod]
+        public async Task Teardown_MultiBatchPartialFailure_KeepsTearingDownState_AndTeardownFailedWithActiveDestroyReturnsConflict()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 73,
+                EnvironmentName = "eph-partial-fail",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            string? previousState;
+            _environments.GetEnvironment("eph-partial-fail").Returns(env);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(73, false, Arg.Any<DateTime>(), out previousState, false)
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-partial-fail").Returns(true);
+            _environments.GetMappedProjects("eph-partial-fail").Returns(new[]
+            {
+                new ProjectApiModel { ProjectId = 10, ProjectName = "Alpha" },
+                new ProjectApiModel { ProjectId = 20, ProjectName = "Beta" }
+            });
+            _projects.GetComponentsForProject(10).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 101, ComponentName = "AlphaDb", ComponentType = ComponentType.Terraform, TerraformSourceType = TerraformSourceType.Catalog, IsEnabled = true }
+            });
+            _projects.GetComponentsForProject(20).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 201, ComponentName = "BetaCache", ComponentType = ComponentType.Terraform, TerraformSourceType = TerraformSourceType.Catalog, IsEnabled = true }
+            });
+            _requests.GetProvisionedComponentIdsForEnvironment(73).Returns(new[] { 101, 201 });
+            _requests.GetProvisionedProjectsForComponent(73, 101).Returns(new[] { "Alpha" });
+            _requests.GetProvisionedProjectsForComponent(73, 201).Returns(new[] { "Beta" });
+
+            var callCount = 0;
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                {
+                    callCount++;
+                    if (callCount == 1)
+                    {
+                        return new RequestStatusDto { Id = 7301, Status = "Pending" };
+                    }
+
+                    throw new InvalidOperationException("Simulated second-batch failure");
+                });
+
+            var controller = CreateController(_roles);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => controller.Teardown("eph-partial-fail"));
+
+            // Must NOT mark TeardownFailed while batch 1 (7301) is already in flight
+            _environments.DidNotReceive().UpdateEphemeralState(73, EphemeralEnvironmentStates.TeardownFailed);
+
+            // Re-claiming from TeardownFailed while an active destroy request exists must be rejected with 409 Conflict
+            var failedEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 74,
+                EnvironmentName = "eph-failed-active",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.TeardownFailed
+            };
+            _environments.GetEnvironment("eph-failed-active").Returns(failedEnv);
+            _security.CanModifyEnvironment(_user, "eph-failed-active").Returns(true);
+            var serializer = new DeploymentRequestDetailSerializer();
+            _requests.GetRequestsWithStatus(DeploymentRequestStatus.Running, false).Returns(new[]
+            {
+                new DeploymentRequestApiModel
+                {
+                    Id = 7401,
+                    EnvironmentName = "eph-failed-active",
+                    Status = DeploymentRequestStatus.Running.ToString(),
+                    RequestDetails = serializer.Serialize(new DeploymentRequestDetail
+                    {
+                        EnvironmentName = "eph-failed-active",
+                        Properties = new List<PropertyPair>
+                        {
+                            new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue)
+                        }
+                    })
+                }
+            });
+
+            var conflict = await controller.Teardown("eph-failed-active") as ConflictObjectResult;
+            Assert.IsNotNull(conflict);
+        }
+
+        [TestMethod]
+        public async Task Provision_EnvironmentWideInheritedSharedHosts_BlocksCrossComponentAndMaskedHost_AndPropagatesProperty()
+        {
+            var project = new ProjectApiModel
+            {
+                ProjectId = 10,
+                ProjectName = "Traveler",
+                BusinessVertical = "trading",
+                ApplicationCode = "trv"
+            };
+            var compA = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "SharedClusterComp",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-service-bus",
+                TerraformTemplateVersion = "1.0.0",
+                IsEnabled = true
+            };
+            var compB = new ComponentApiModel
+            {
+                ComponentId = 102,
+                ComponentName = "ConsumerComp",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-service-bus",
+                TerraformTemplateVersion = "1.0.0",
+                IsEnabled = true
+            };
+            var baseEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "Traveler-Dev",
+                IsEphemeral = false,
+                EnvironmentIsProd = false
+            };
+
+            var propertyValues = Substitute.For<IPropertyValuesPersistentSource>();
+            propertyValues.GetGlobalProperties(null).Returns(Array.Empty<PropertyValueDto>());
+            propertyValues.GetEnvironmentProperties("Traveler-Dev", null).Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "cluster_name", Secure = false },
+                    Value = "raw-base-shared-cluster"
+                }
+            });
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(new[] { compA, compB });
+            _security.CanModifyProject(_user, "Traveler").Returns(true);
+            _environments.GetEnvironment(20, _user).Returns(baseEnv);
+            _security.CanModifyEnvironment(_user, "Traveler-Dev").Returns(true);
+            _security.IsEnvironmentOwnerOrAdmin(_user, "Traveler-Dev").Returns(true);
+            _requests.GetCatalogEnvironmentInputs(101, 20).Returns(new CatalogEnvironmentInputs
+            {
+                ComponentId = 101,
+                EnvironmentId = 20,
+                InputsJson = "{\"service_name\":\"comp-a-shared-host\"}"
+            });
+            // CompB masks cluster_name with a different saved input, yet raw-base-shared-cluster must STILL be protected
+            _requests.GetCatalogEnvironmentInputs(102, 20).Returns(new CatalogEnvironmentInputs
+            {
+                ComponentId = 102,
+                EnvironmentId = 20,
+                InputsJson = "{\"cluster_name\":\"comp-b-other\"}"
+            });
+            _catalog.GetAsync("azure-service-bus", "1.0.0", Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<TerraformTemplateManifest?>(CreateServiceBusManifest()));
+
+            var controller = CreateController(_roles, propertyValuesPersistentSource: propertyValues);
+
+            // Cross-component: Component B trying to create_service=true targeting Component A's shared host must be rejected
+            var crossCompBad = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    EnvironmentName = "eph-cross-host",
+                    BaseEnvironmentId = 20,
+                    ParameterOverrides = new Dictionary<string, string>
+                    {
+                        ["ConsumerComp:create_service"] = "true",
+                        ["ConsumerComp:service_name"] = "comp-a-shared-host"
+                    }
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(crossCompBad);
+            StringAssert.Contains(crossCompBad.Value?.ToString() ?? string.Empty, "comp-a-shared-host");
+
+            // Masked raw base-env property: Component B trying to create_service=true targeting raw-base-shared-cluster must be rejected
+            var maskedBad = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    EnvironmentName = "eph-masked-host",
+                    BaseEnvironmentId = 20,
+                    ParameterOverrides = new Dictionary<string, string>
+                    {
+                        ["ConsumerComp:create_service"] = "true",
+                        ["ConsumerComp:service_name"] = "raw-base-shared-cluster"
+                    }
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(maskedBad);
+            StringAssert.Contains(maskedBad.Value?.ToString() ?? string.Empty, "raw-base-shared-cluster");
+
+            // Valid provision propagates DOrcInheritedSharedHostNames to the submitted request for TerraformRunner enforcement
+            _environments.CreateEnvironment(Arg.Any<EnvironmentApiModel>(), _user).Returns(ci =>
+            {
+                var created = ci.Arg<EnvironmentApiModel>();
+                created.EnvironmentId = 99;
+                return created;
+            });
+            RequestDto? capturedProvision = null;
+            _requestService.CreateRequestAsync(
+                    Arg.Do<RequestDto>(dto => capturedProvision = dto),
+                    _user,
+                    Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 9901, Status = "Pending" });
+
+            var ok = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    EnvironmentName = "eph-valid-host",
+                    BaseEnvironmentId = 20
+                },
+                CancellationToken.None) as OkObjectResult;
+            Assert.IsNotNull(ok);
+            Assert.IsNotNull(capturedProvision);
+            var inheritedHostsProp = capturedProvision.RequestProperties
+                .SingleOrDefault(p => p.PropertyName == TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName);
+            Assert.IsNotNull(inheritedHostsProp);
+            StringAssert.Contains(inheritedHostsProp.PropertyValue, "comp-a-shared-host");
+            StringAssert.Contains(inheritedHostsProp.PropertyValue, "raw-base-shared-cluster");
         }
     }
 }

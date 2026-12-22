@@ -368,6 +368,16 @@ export interface ParsedBlueprintOverrides {
   parseError?: string;
 }
 
+function isScalarOverrideValue(
+  value: unknown
+): value is string | number | boolean {
+  return (
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  );
+}
+
 export function parseBlueprintOverridesJson(
   raw: string | null | undefined
 ): ParsedBlueprintOverrides {
@@ -375,7 +385,7 @@ export function parseBlueprintOverridesJson(
     return { globalOverrides: {}, tierOverrides: {} };
   }
   try {
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       return {
         globalOverrides: {},
@@ -385,32 +395,41 @@ export function parseBlueprintOverridesJson(
     }
     const globalOverrides: Record<string, string> = {};
     const tierOverrides: Record<string, Record<string, string>> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (value === null || value === undefined) {
+    for (const [key, value] of Object.entries(
+      parsed as Record<string, unknown>
+    )) {
+      if (isScalarOverrideValue(value)) {
+        globalOverrides[key] = String(value);
         continue;
       }
-      if (typeof value === 'object') {
-        if (Array.isArray(value)) {
-          continue;
-        }
-        const inner: Record<string, string> = {};
-        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-          if (v !== null && v !== undefined) {
-            inner[k] = String(v);
-          }
-        }
-        tierOverrides[key.toLowerCase()] = inner;
-      } else {
-        globalOverrides[key] = String(value);
+      if (value === null || Array.isArray(value) || typeof value !== 'object') {
+        return {
+          globalOverrides: {},
+          tierOverrides: {},
+          parseError: `TierParameterOverridesJson entry '${key}' must be a scalar value or a tier object.`
+        };
       }
+      const inner: Record<string, string> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (!isScalarOverrideValue(v)) {
+          return {
+            globalOverrides: {},
+            tierOverrides: {},
+            parseError: `TierParameterOverridesJson entry '${key}.${k}' must be a scalar string, number, or boolean.`
+          };
+        }
+        inner[k] = String(v);
+      }
+      tierOverrides[key.toLowerCase()] = inner;
     }
     return { globalOverrides, tierOverrides };
   } catch (err) {
-    const detail = err instanceof Error ? `: ${err.message}` : '';
+    const rawDetail = err instanceof Error ? err.message.replace(/\.+$/, '') : '';
+    const detail = rawDetail ? `: ${rawDetail}` : '';
     return {
       globalOverrides: {},
       tierOverrides: {},
-      parseError: `Malformed TierParameterOverridesJson${detail}`
+      parseError: `Malformed TierParameterOverridesJson${detail}.`
     };
   }
 }

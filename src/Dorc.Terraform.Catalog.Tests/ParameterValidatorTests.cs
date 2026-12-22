@@ -613,20 +613,61 @@ namespace Dorc.Terraform.Catalog.Tests
                 inheritedSharedHostNames: inheritedHosts);
             Assert.IsTrue(inheritedReuse.IsValid);
 
-            // Ephemeral / low tiers reject blank service_name, shared host suffixes, and names without an ephemeral token
-            foreach (var lowTier in new[] { "dv", "ephemeral", "ephemeral-shared", "ephemeral-s" })
+            // Non-ephemeral dv environments with create_service=true are valid with dedicated or blank service_name
+            foreach (var dvServiceName in new string?[] { "ffs-dv-04-pg", "", null })
+            {
+                var dvInputs = new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["environment_tier"] = "dv",
+                };
+                if (dvServiceName is not null)
+                {
+                    dvInputs["service_name"] = dvServiceName;
+                }
+
+                var dvResult = validator.Validate(manifest, dvInputs, isEphemeral: false);
+                Assert.IsTrue(dvResult.IsValid, $"Non-ephemeral dv with service_name '{dvServiceName ?? "<omitted>"}' must be valid");
+            }
+
+            // Ambiguous bare 'pr' token (production tier) is rejected on ephemeral; PR-numbered tokens are valid
+            var prodPrRejected = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "app-pr-pg",
+                },
+                isEphemeral: true);
+            Assert.IsFalse(prodPrRejected.IsValid, "Host 'app-pr-pg' must be rejected on ephemeral environments");
+
+            foreach (var prNumberHost in new[] { "app-pr-123-pg", "app-pr123-pg" })
+            {
+                var prAllowed = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["service_name"] = prNumberHost,
+                    },
+                    isEphemeral: true);
+                Assert.IsTrue(prAllowed.IsValid, $"Host '{prNumberHost}' must be valid on ephemeral environments");
+            }
+
+            // Ephemeral tiers reject blank service_name, shared host suffixes, and names without an ephemeral token
+            foreach (var ephemeralTier in new[] { "ephemeral", "ephemeral-shared", "ephemeral-s" })
             {
                 var missingName = validator.Validate(
                     manifest,
                     new Dictionary<string, string?>
                     {
                         ["create_service"] = "true",
-                        ["environment_tier"] = lowTier,
+                        ["environment_tier"] = ephemeralTier,
                     },
                     isEphemeral: false);
-                Assert.IsFalse(missingName.IsValid, $"Missing service_name should be rejected for tier '{lowTier}'");
+                Assert.IsFalse(missingName.IsValid, $"Missing service_name should be rejected for tier '{ephemeralTier}'");
 
-                foreach (var badHost in new[] { "pg-shared", "pg-dev", "pg-non-prod", "pg-nonprod", "pg-prod", "pg-uat", "pg-sit", "dedicated-pg-qa-01" })
+                foreach (var badHost in new[] { "pg-shared", "pg-dev", "pg-non-prod", "pg-nonprod", "pg-prod", "pg-uat", "pg-sit", "dedicated-pg-qa-01", "app-pr-pg" })
                 {
                     var rejected = validator.Validate(
                         manifest,
@@ -634,13 +675,13 @@ namespace Dorc.Terraform.Catalog.Tests
                         {
                             ["create_service"] = "true",
                             ["service_name"] = badHost,
-                            ["tier"] = lowTier,
+                            ["tier"] = ephemeralTier,
                         },
                         isEphemeral: false);
-                    Assert.IsFalse(rejected.IsValid, $"Host '{badHost}' should be rejected for tier '{lowTier}'");
+                    Assert.IsFalse(rejected.IsValid, $"Host '{badHost}' should be rejected for tier '{ephemeralTier}'");
                 }
 
-                foreach (var goodHost in new[] { "pg-eph-42", "ch-ephemeral-01", "pg-pr-990", "svc-sandbox-7" })
+                foreach (var goodHost in new[] { "pg-eph-42", "ch-ephemeral-01", "pg-pr-990", "app-pr-123-pg", "svc-sandbox-7" })
                 {
                     var allowed = validator.Validate(
                         manifest,
@@ -648,12 +689,12 @@ namespace Dorc.Terraform.Catalog.Tests
                         {
                             ["create_service"] = "true",
                             ["service_name"] = goodHost,
-                            ["environment_tier"] = lowTier,
+                            ["environment_tier"] = ephemeralTier,
                         },
                         isProd: false,
                         isEphemeral: true,
                         inheritedSharedHostNames: inheritedHosts);
-                    Assert.IsTrue(allowed.IsValid, $"Host '{goodHost}' should be allowed for tier '{lowTier}'");
+                    Assert.IsTrue(allowed.IsValid, $"Host '{goodHost}' should be allowed for tier '{ephemeralTier}'");
                 }
             }
         }

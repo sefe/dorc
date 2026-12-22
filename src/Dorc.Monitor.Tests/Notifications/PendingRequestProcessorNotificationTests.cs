@@ -66,6 +66,14 @@ namespace Dorc.Monitor.Tests.Notifications
             var mockGitHubArtifactDownloader = Substitute.For<IGitHubArtifactDownloader>();
             mockGitHubArtifactDownloader.IsGitHubArtifactUrl(Arg.Any<string>()).Returns(false);
 
+            var lifecycleFinalizer = new EphemeralLifecycleFinalizer(
+                NullLogger<EphemeralLifecycleFinalizer>.Instance,
+                mockEnvironmentsPersistentSource,
+                mockManageProjectsPersistentSource,
+                mockRequestsPersistentSource,
+                new DeploymentRequestDetailSerializer(),
+                new Dorc.Core.Terraform.EphemeralRequestActivityReader(mockRequestsPersistentSource));
+
             sut = new PendingRequestProcessor(
                 mockLoggerFactory,
                 mockComponentProcessor,
@@ -73,13 +81,12 @@ namespace Dorc.Monitor.Tests.Notifications
                 mockRequestsPersistentSource,
                 mockPropertyValuesPersistentSource,
                 mockEnvironmentsPersistentSource,
-                mockManageProjectsPersistentSource,
                 mockConfigValuesPersistentSource,
                 Substitute.For<IPropertyEvaluator>(),
                 mockEventsPublisher,
                 mockNotificationSink,
                 mockGitHubArtifactDownloader,
-                new DeploymentRequestDetailSerializer());
+                lifecycleFinalizer);
         }
 
         private static RequestToProcessDto CreateRequest(List<ComponentApiModel> components)

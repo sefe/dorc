@@ -1,8 +1,9 @@
 ﻿using System.Xml.Serialization;
+using Dorc.Core.Interfaces;
 
 namespace Dorc.Core
 {
-    public class DeploymentRequestDetailSerializer
+    public class DeploymentRequestDetailSerializer : IDeploymentRequestDetailSerializer
     {
         private readonly XmlSerializer _serializer;
 

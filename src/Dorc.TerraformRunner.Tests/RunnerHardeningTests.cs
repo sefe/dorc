@@ -125,7 +125,12 @@ namespace Dorc.TerraformRunner.Tests
                         callInfo.ArgAt<IReadOnlyDictionary<string, string?>>(1),
                         callInfo.ArgAt<bool>(2)));
                 injectedValidator
-                    .Validate(manifest, Arg.Any<IReadOnlyDictionary<string, string?>>(), Arg.Any<bool>(), Arg.Any<bool>())
+                    .Validate(
+                        manifest,
+                        Arg.Any<IReadOnlyDictionary<string, string?>>(),
+                        Arg.Any<bool>(),
+                        Arg.Any<bool>(),
+                        Arg.Any<IReadOnlyCollection<string>?>())
                     .Returns(callInfo =>
                     {
                         capturedParams = callInfo.ArgAt<IReadOnlyDictionary<string, string?>>(1);
@@ -168,7 +173,12 @@ namespace Dorc.TerraformRunner.Tests
                 Assert.IsTrue(await processor.PreparePlanAsync("pipe", 1, planPath, planTextPath, lockPath, CancellationToken.None), string.Join(" | ", errors));
 
                 injectedValidator.Received(1).EnforceEphemeralInvariants(manifest, Arg.Any<IReadOnlyDictionary<string, string?>>(), true);
-                injectedValidator.Received(1).Validate(manifest, Arg.Any<IReadOnlyDictionary<string, string?>>(), true, false);
+                injectedValidator.Received(1).Validate(
+                    manifest,
+                    Arg.Any<IReadOnlyDictionary<string, string?>>(),
+                    true,
+                    false,
+                    Arg.Any<IReadOnlyCollection<string>?>());
                 Assert.IsNotNull(capturedParams);
                 Assert.AreEqual("false", capturedParams["termination_protection"]);
                 Assert.AreEqual("false", capturedParams["service_termination_protection"]);
@@ -183,6 +193,94 @@ namespace Dorc.TerraformRunner.Tests
                 Assert.Contains("node_count = 3", tfvars);
                 Assert.Contains("termination_protection = false", tfvars);
                 Assert.Contains("service_termination_protection = false", tfvars);
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        [TestMethod]
+        public async Task TerraformProcessor_PassesInheritedSharedHostsAndAllowsNonEphemeralDvCreateService()
+        {
+            var root = Path.Join(Directory.GetCurrentDirectory(), "hardening-host-" + Guid.NewGuid().ToString("N"));
+            var sourceDir = Path.Join(root, "source");
+            Directory.CreateDirectory(sourceDir);
+            File.WriteAllText(Path.Join(sourceDir, "main.tf"), "# module");
+            try
+            {
+                var manifest = new TerraformTemplateManifest(
+                    "host-mod",
+                    "1.0.0",
+                    new TerraformTemplateSource("shared-folder", sourceDir, "v1"),
+                    [
+                        new TerraformTemplateParameter("create_service", TerraformParameterType.Bool, false, null, "true", null, null, null, null),
+                        new TerraformTemplateParameter("service_name", TerraformParameterType.String, false, null, null, null, null, null, null),
+                        new TerraformTemplateParameter("environment_tier", TerraformParameterType.String, false, null, null, null, null, null, null)
+                    ],
+                    Array.Empty<TerraformTemplateOutput>(),
+                    null,
+                    Array.Empty<string>(),
+                    null,
+                    new Dictionary<string, string>(),
+                    ">= 1.5.0",
+                    null,
+                    false,
+                    null);
+
+                var catalog = Substitute.For<ITemplateCatalog>();
+                catalog.GetAsync("host-mod", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+                var validator = new ParameterValidator();
+
+                ScriptGroup BuildGroup(Dictionary<string, VariableValue> props) => new()
+                {
+                    TerraformSourceType = TerraformSourceType.Catalog,
+                    TerraformTemplateName = "host-mod",
+                    TerraformTemplateVersion = "1.0.0",
+                    ScriptsLocation = sourceDir,
+                    TerraformStateStorageAccount = "stvalid01",
+                    TerraformStateContainerName = "tfstate",
+                    TerraformStateKey = "proj/comp/env.tfstate",
+                    TerraformStateSubscriptionId = "11111111-1111-1111-1111-111111111111",
+                    TerraformGitBranch = "main",
+                    TerraformResolvedGitSha = "approved-sha",
+                    CommonProperties = props
+                };
+
+                // 1. Comma/semicolon-separated DOrcInheritedSharedHostNames rejects create_service=true targeting inherited host
+                var inheritedCsvGroup = BuildGroup(new Dictionary<string, VariableValue>
+                {
+                    [TerraformDestroyOperationConstants.IsEphemeralPropertyName] = new() { Value = "true", Type = typeof(string) },
+                    [TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName] = new() { Value = "other-host; parent-pg-eph-01, third-host", Type = typeof(string) },
+                    ["create_service"] = new() { Value = true, Type = typeof(bool) },
+                    ["service_name"] = new() { Value = "parent-pg-eph-01", Type = typeof(string) }
+                });
+                var csvProcessor = new RecordingProcessor(root, CreateMockLogger(), new StubPipeClient(inheritedCsvGroup), catalog, validator);
+                Assert.IsFalse(await csvProcessor.PreparePlanAsync(
+                    "pipe", 1, Path.Join(root, "p1.bin"), Path.Join(root, "p1.txt"), Path.Join(root, "l1.hcl"), CancellationToken.None));
+
+                // 2. JSON-array DOrcInheritedSharedHostNames rejects create_service=true targeting inherited host
+                var inheritedJsonGroup = BuildGroup(new Dictionary<string, VariableValue>
+                {
+                    [TerraformDestroyOperationConstants.IsEphemeralPropertyName] = new() { Value = "true", Type = typeof(string) },
+                    [TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName] = new() { Value = "[\"parent-ch-eph-02\"]", Type = typeof(string) },
+                    ["create_service"] = new() { Value = true, Type = typeof(bool) },
+                    ["service_name"] = new() { Value = "PARENT-CH-EPH-02", Type = typeof(string) }
+                });
+                var jsonProcessor = new RecordingProcessor(root, CreateMockLogger(), new StubPipeClient(inheritedJsonGroup), catalog, validator);
+                Assert.IsFalse(await jsonProcessor.PreparePlanAsync(
+                    "pipe", 2, Path.Join(root, "p2.bin"), Path.Join(root, "p2.txt"), Path.Join(root, "l2.hcl"), CancellationToken.None));
+
+                // 3. Non-ephemeral dv with create_service=true and dedicated service_name succeeds
+                var dvGroup = BuildGroup(new Dictionary<string, VariableValue>
+                {
+                    ["create_service"] = new() { Value = true, Type = typeof(bool) },
+                    ["environment_tier"] = new() { Value = "dv", Type = typeof(string) },
+                    ["service_name"] = new() { Value = "ffs-dv-04-pg", Type = typeof(string) }
+                });
+                var dvProcessor = new RecordingProcessor(root, CreateMockLogger(), new StubPipeClient(dvGroup), catalog, validator);
+                Assert.IsTrue(await dvProcessor.PreparePlanAsync(
+                    "pipe", 3, Path.Join(root, "p3.bin"), Path.Join(root, "p3.txt"), Path.Join(root, "l3.hcl"), CancellationToken.None));
             }
             finally
             {

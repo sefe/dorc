@@ -845,5 +845,88 @@ namespace Dorc.Core.Tests
                 TerraformStateBlobCleaner.RetryBaseDelay = originalRetryDelay;
             }
         }
+
+        [TestMethod]
+        public void HasRemainingResourcesInState_IgnoresDataSourcesAndEmptyManagedInstances_FailsClosedOtherwise()
+        {
+            const string dataOnlyState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "mode": "data",
+                      "type": "azurerm_client_config",
+                      "name": "current",
+                      "instances": [{ "schema_version": 0, "attributes": { "tenant_id": "t1" } }]
+                    }
+                  ]
+                }
+                """;
+            Assert.IsFalse(TerraformStateBlobCleaner.HasRemainingResourcesInState(dataOnlyState));
+
+            const string managedEmptyInstancesState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "mode": "managed",
+                      "type": "azurerm_resource_group",
+                      "name": "rg",
+                      "instances": []
+                    }
+                  ]
+                }
+                """;
+            Assert.IsFalse(TerraformStateBlobCleaner.HasRemainingResourcesInState(managedEmptyInstancesState));
+
+            const string managedWithInstanceState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "mode": "data",
+                      "type": "azurerm_client_config",
+                      "name": "current",
+                      "instances": [{ "schema_version": 0 }]
+                    },
+                    {
+                      "mode": "managed",
+                      "type": "azurerm_resource_group",
+                      "name": "rg",
+                      "instances": [{ "schema_version": 0, "attributes": { "id": "/subscriptions/s1/resourceGroups/rg1" } }]
+                    }
+                  ]
+                }
+                """;
+            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(managedWithInstanceState));
+
+            const string missingModeWithInstanceState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "type": "azurerm_resource_group",
+                      "name": "rg",
+                      "instances": [{ "schema_version": 0 }]
+                    }
+                  ]
+                }
+                """;
+            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(missingModeWithInstanceState));
+
+            const string managedMissingInstancesState = """
+                {
+                  "version": 4,
+                  "resources": [
+                    {
+                      "mode": "managed",
+                      "type": "azurerm_resource_group",
+                      "name": "rg"
+                    }
+                  ]
+                }
+                """;
+            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(managedMissingInstancesState));
+        }
     }
 }

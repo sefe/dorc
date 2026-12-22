@@ -213,7 +213,8 @@ public class TerraformRunnerSafetyTests
             Substitute.For<IAzureStorageAccountWorker>(), Substitute.For<IProjectsPersistentSource>(),
             Substitute.For<IGitHubHostValidator>(), Substitute.For<ICloudResourcesPersistentSource>(),
             Substitute.For<ICloudResourceAuditPersistentSource>(), Substitute.For<IEnvironmentsPersistentSource>(),
-            Substitute.For<IDatabasesPersistentSource>(), propertySource);
+            Substitute.For<IDatabasesPersistentSource>(), propertySource,
+            Substitute.For<Dorc.Core.Terraform.ITerraformStateBlobCleaner>());
         var getScriptGroup = typeof(TerraformDispatcher).GetMethod("GetScriptGroup",
             BindingFlags.Instance | BindingFlags.NonPublic)!;
         var group = (ScriptGroup)getScriptGroup.Invoke(dispatcher, new object?[]

@@ -262,4 +262,16 @@ export const ephemeralBlueprintEditorDialogStyles = css`
     align-items: center;
     gap: 8px;
   }
+
+  .overrides-parse-error-banner {
+    padding: 10px 14px;
+    border-radius: 6px;
+    border: 1px solid var(--lumo-error-color);
+    background: var(--lumo-error-color-10pct);
+    color: var(--lumo-error-text-color);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
 `;

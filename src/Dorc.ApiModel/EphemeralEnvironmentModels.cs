@@ -24,6 +24,7 @@ namespace Dorc.ApiModel
         public const string DestroyComponentIdsPropertyName = "DOrcDestroyComponentIds";
         public const string EphemeralEnvironmentIdPropertyName = "EphemeralEnvironmentId";
         public const string RunValidationRequestPropertyName = "RunValidationRequest";
+        public const string InheritedSharedHostNamesPropertyName = "DOrcInheritedSharedHostNames";
 
         private static readonly HashSet<string> ReservedLifecyclePropertySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -44,7 +45,8 @@ namespace Dorc.ApiModel
             SiblingDestroyRequestIdsPropertyName,
             DestroyComponentIdsPropertyName,
             EphemeralEnvironmentIdPropertyName,
-            RunValidationRequestPropertyName
+            RunValidationRequestPropertyName,
+            InheritedSharedHostNamesPropertyName
         };
 
         public static readonly IReadOnlyCollection<string> ReservedLifecycleProperties = ReservedLifecyclePropertySet;
@@ -91,6 +93,18 @@ namespace Dorc.ApiModel
 
         public static bool IsMultiTenantHostName(string hostName) =>
             !string.IsNullOrWhiteSpace(hostName) && MultiTenantHostNameSet.Contains(hostName.Trim());
+    }
+
+    public static class EphemeralTeardownSentinels
+    {
+        public static readonly DateTime RetainMetadataExpiryUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        public static readonly DateTime DeleteMetadataExpiryUtc = RetainMetadataExpiryUtc.AddSeconds(1);
+
+        public static bool IsDeferredTeardownSentinel(DateTime? expiresAtUtc) =>
+            expiresAtUtc.HasValue && expiresAtUtc.Value <= DeleteMetadataExpiryUtc;
+
+        public static bool ShouldRetainMetadataForDeferredTeardown(DateTime? expiresAtUtc) =>
+            expiresAtUtc.HasValue && expiresAtUtc.Value == RetainMetadataExpiryUtc;
     }
 
     public static class EphemeralEnvironmentStates

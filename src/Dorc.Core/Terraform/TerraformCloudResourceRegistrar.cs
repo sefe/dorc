@@ -72,15 +72,27 @@ namespace Dorc.Core.Terraform
 
                 var usedFallback = deploymentResultId.HasValue && scopedProvenance.Count == 0;
                 int? fallbackComponentId = null;
+                string? fallbackProjectName = null;
                 IReadOnlyList<TerraformInventoryProvenanceApiModel> provenanceRows;
                 if (usedFallback)
                 {
-                    fallbackComponentId = ResolveComponentIdForResult(deploymentResultId!.Value);
-                    provenanceRows = fallbackComponentId.HasValue
-                        ? allEnvironmentProvenance
-                            .Where(p => p.ComponentId == fallbackComponentId.Value)
-                            .ToList()
-                        : Array.Empty<TerraformInventoryProvenanceApiModel>();
+                    (fallbackComponentId, fallbackProjectName) = ResolveComponentAndProjectForResult(deploymentResultId!.Value);
+                    if (fallbackComponentId.HasValue)
+                    {
+                        provenanceRows = !string.IsNullOrWhiteSpace(fallbackProjectName)
+                            ? (_requestsPersistentSource.GetTerraformInventoryProvenanceForComponent(
+                                    environmentId,
+                                    fallbackComponentId.Value,
+                                    fallbackProjectName)
+                                ?? Array.Empty<TerraformInventoryProvenanceApiModel>())
+                            : allEnvironmentProvenance
+                                .Where(p => p.ComponentId == fallbackComponentId.Value)
+                                .ToList();
+                    }
+                    else
+                    {
+                        provenanceRows = Array.Empty<TerraformInventoryProvenanceApiModel>();
+                    }
 
                     if (!fallbackComponentId.HasValue && allEnvironmentProvenance.Count > 0)
                     {
@@ -105,7 +117,9 @@ namespace Dorc.Core.Terraform
                         .Where(p => !provenanceRows.Any(scoped =>
                             scoped.ComponentId == p.ComponentId &&
                             scoped.CloudResourceId == p.CloudResourceId &&
-                            scoped.DatabaseId == p.DatabaseId))
+                            scoped.DatabaseId == p.DatabaseId &&
+                            scoped.FirstSeenResultId == p.FirstSeenResultId &&
+                            scoped.LastSeenResultId == p.LastSeenResultId))
                         .ToList()
                     : new List<TerraformInventoryProvenanceApiModel>();
 
@@ -138,28 +152,43 @@ namespace Dorc.Core.Terraform
                 }
                 else
                 {
-                    _requestsPersistentSource.DeleteTerraformInventoryProvenanceForComponent(environmentId, fallbackComponentId!.Value);
+                    _requestsPersistentSource.DeleteTerraformInventoryProvenanceForComponent(
+                        environmentId,
+                        fallbackComponentId!.Value,
+                        fallbackProjectName);
                 }
 
                 return 0;
             });
         }
 
-        private int? ResolveComponentIdForResult(int deploymentResultId)
+        private (int? ComponentId, string? ProjectName) ResolveComponentAndProjectForResult(int deploymentResultId)
         {
             var result = _requestsPersistentSource!.GetDeploymentResults(deploymentResultId);
             if (result is not null && result.ComponentId > 0)
             {
-                return result.ComponentId;
+                string? projectName = null;
+                if (result.RequestId > 0)
+                {
+                    projectName = _requestsPersistentSource.GetRequest(result.RequestId)?.Project;
+                }
+
+                if (string.IsNullOrWhiteSpace(projectName))
+                {
+                    projectName = _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResultId)?.ProjectName;
+                }
+
+                return (result.ComponentId, string.IsNullOrWhiteSpace(projectName) ? null : projectName.Trim());
             }
 
             var receipt = _requestsPersistentSource!.GetTerraformDeploymentReceipt(deploymentResultId);
             if (receipt is not null && receipt.ComponentId > 0)
             {
-                return receipt.ComponentId;
+                var projectName = string.IsNullOrWhiteSpace(receipt.ProjectName) ? null : receipt.ProjectName.Trim();
+                return (receipt.ComponentId, projectName);
             }
 
-            return null;
+            return (null, null);
         }
 
         private void DetachResources(

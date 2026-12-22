@@ -42,7 +42,6 @@ namespace Dorc.Monitor
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly ITemplateCatalog? _templateCatalog;
         private readonly ITerraformStateBlobCleaner _stateBlobCleaner;
-        private static readonly HttpClient FallbackStateBlobCleanerHttpClient = new();
 
         [SupportedOSPlatform("windows")]
         internal Func<ProcessSecurityContextBuilder, ProcessSecurityContextBuilder.ProcessSecurityContext?> SecurityContextFactory { get; set; } = static b => b.Build();
@@ -67,10 +66,12 @@ namespace Dorc.Monitor
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IDatabasesPersistentSource databasesPersistentSource,
             IPropertiesPersistentSource propertiesPersistentSource,
+            ITerraformStateBlobCleaner stateBlobCleaner,
             ITerraformCloudResourceRegistrar? cloudResourceRegistrar = null,
-            ITemplateCatalog? templateCatalog = null,
-            ITerraformStateBlobCleaner? stateBlobCleaner = null)
+            ITemplateCatalog? templateCatalog = null)
         {
+            ArgumentNullException.ThrowIfNull(stateBlobCleaner);
+
             this.logger = logger;
             this._requestsPersistentSource = requestsPersistentSource;
             this._configValuesPersistentSource = configValuesPersistentSource;
@@ -82,7 +83,7 @@ namespace Dorc.Monitor
             this._projectsPersistentSource = projectsPersistentSource;
             _environmentsPersistentSource = environmentsPersistentSource;
             _templateCatalog = templateCatalog;
-            _stateBlobCleaner = stateBlobCleaner ?? new TerraformStateBlobCleaner(logger, FallbackStateBlobCleanerHttpClient);
+            _stateBlobCleaner = stateBlobCleaner;
             this._sourceConfigurator = new TerraformSourceConfigurator(logger, _configurationSettingsEngine, gitHubHostValidator);
             this._cloudResourceRegistrar = cloudResourceRegistrar ?? new TerraformCloudResourceRegistrar(
                 logger,

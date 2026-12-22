@@ -6,11 +6,12 @@ using Dorc.PersistentData.Sources.Interfaces;
 
 namespace Dorc.Core.Terraform
 {
-    public sealed class EphemeralTeardownPlanner : IEphemeralTeardownPlanner
+    public sealed class EphemeralTeardownPlanner : IEphemeralTeardownPlanner, IEphemeralRequestActivityReader
     {
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
+        private readonly IEphemeralRequestActivityReader _requestActivityReader;
 
         public EphemeralTeardownPlanner(
             IProjectsPersistentSource projectsPersistentSource,
@@ -20,6 +21,7 @@ namespace Dorc.Core.Terraform
             _projectsPersistentSource = projectsPersistentSource;
             _environmentsPersistentSource = environmentsPersistentSource;
             _requestsPersistentSource = requestsPersistentSource;
+            _requestActivityReader = new EphemeralRequestActivityReader(requestsPersistentSource);
         }
 
         public EphemeralTeardownPlan ResolveTeardownPlan(
@@ -59,84 +61,50 @@ namespace Dorc.Core.Terraform
             return new EphemeralTeardownPlan(batches, false);
         }
 
-        public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests()
-        {
-            var primary = _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Pending,
-                DeploymentRequestStatus.Running,
-                DeploymentRequestStatus.Requesting,
-                DeploymentRequestStatus.WaitingConfirmation,
-                isProd: false);
-            var secondary = _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Confirmed,
-                DeploymentRequestStatus.Paused,
-                DeploymentRequestStatus.Restarting,
-                isProd: false);
-            var cancelling = _requestsPersistentSource.GetRequestsWithStatus(
-                DeploymentRequestStatus.Cancelling,
-                isProd: false);
-            return primary.Concat(secondary).Concat(cancelling).ToList();
-        }
+        public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests() =>
+            _requestActivityReader.GetNonTerminalNonProdRequests();
 
         public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalRequestsForEnvironment(
             string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null)
-        {
-            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests();
-            return source
-                .Where(request => string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-        }
-
-        public bool HasActiveDestroyRequest(string environmentName) =>
-            HasActiveDestroyRequest(environmentName, GetNonTerminalNonProdRequests());
+            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
+            _requestActivityReader.GetNonTerminalRequestsForEnvironment(environmentName, nonTerminalRequests);
 
         public bool HasActiveDestroyRequest(
             string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
-        {
-            ArgumentNullException.ThrowIfNull(nonTerminalRequests);
-            return nonTerminalRequests.Any(request =>
-                string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
-                && RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails));
-        }
-
-        public IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(string environmentName) =>
-            SelectInFlightNonDestroyRequests(environmentName, GetNonTerminalNonProdRequests());
+            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
+            _requestActivityReader.HasActiveDestroyRequest(environmentName, nonTerminalRequests);
 
         public IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(
             string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
-        {
-            ArgumentNullException.ThrowIfNull(nonTerminalRequests);
-            var decisions = new List<InFlightNonDestroyRequestDecision>();
-            foreach (var request in nonTerminalRequests)
-            {
-                if (!string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
-                    || RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails))
-                {
-                    continue;
-                }
-
-                decisions.Add(ClassifyInFlightRequest(request));
-            }
-
-            return decisions;
-        }
-
-        public bool HasInFlightCancellingNonDestroyRequests(string environmentName) =>
-            HasInFlightCancellingNonDestroyRequests(environmentName, GetNonTerminalNonProdRequests());
+            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
+            _requestActivityReader.SelectInFlightNonDestroyRequests(environmentName, nonTerminalRequests);
 
         public bool HasInFlightCancellingNonDestroyRequests(
             string environmentName,
-            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
-        {
-            ArgumentNullException.ThrowIfNull(nonTerminalRequests);
-            return nonTerminalRequests.Any(request =>
-                string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
-                && !RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails)
-                && string.Equals(request.Status, DeploymentRequestStatus.Cancelling.ToString(), StringComparison.OrdinalIgnoreCase));
-        }
+            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null) =>
+            _requestActivityReader.HasInFlightCancellingNonDestroyRequests(environmentName, nonTerminalRequests);
+
+        List<RequestProperty> IEphemeralTeardownPlanner.BuildDestroyBatchProperties(
+            int environmentId,
+            EphemeralTeardownBatch batch,
+            IReadOnlyList<RequestProperty>? provisionedRequestProperties,
+            int totalBatchCount,
+            bool deleteEnvironmentOnSuccess,
+            string? batchCorrelationId,
+            IReadOnlyList<int>? priorSiblingDestroyRequestIds) =>
+            BuildDestroyBatchProperties(
+                environmentId,
+                batch,
+                provisionedRequestProperties,
+                totalBatchCount,
+                deleteEnvironmentOnSuccess,
+                batchCorrelationId,
+                priorSiblingDestroyRequestIds);
+
+        void IEphemeralTeardownPlanner.BackfillSiblingDestroyRequestIds(
+            IReadOnlyList<int> submittedRequestIds,
+            string? batchCorrelationId) =>
+            BackfillSiblingDestroyRequestIds(_requestsPersistentSource, submittedRequestIds, batchCorrelationId);
 
         public static List<RequestProperty> BuildDestroyBatchProperties(
             int environmentId,
@@ -297,25 +265,6 @@ namespace Dorc.Core.Terraform
                 "PropertyPair",
                 new XElement("Name", name),
                 new XElement("Value", value)));
-        }
-
-        private static InFlightNonDestroyRequestDecision ClassifyInFlightRequest(DeploymentRequestApiModel request)
-        {
-            if (string.Equals(request.Status, DeploymentRequestStatus.Cancelling.ToString(), StringComparison.OrdinalIgnoreCase))
-            {
-                return new InFlightNonDestroyRequestDecision(request, null, true);
-            }
-
-            var isRunning =
-                string.Equals(request.Status, DeploymentRequestStatus.Running.ToString(), StringComparison.OrdinalIgnoreCase)
-                || string.Equals(request.Status, DeploymentRequestStatus.Requesting.ToString(), StringComparison.OrdinalIgnoreCase)
-                || string.Equals(request.Status, DeploymentRequestStatus.Restarting.ToString(), StringComparison.OrdinalIgnoreCase);
-
-            var nextStatus = isRunning
-                ? DeploymentRequestStatus.Cancelling
-                : DeploymentRequestStatus.Cancelled;
-
-            return new InFlightNonDestroyRequestDecision(request, nextStatus, isRunning);
         }
 
         private List<(ProjectApiModel Project, ComponentApiModel Component)> CollectCandidateComponents(

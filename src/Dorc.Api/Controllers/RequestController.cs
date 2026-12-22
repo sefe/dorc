@@ -694,7 +694,9 @@ namespace Dorc.Api.Controllers
                 if (!canModifyEnv)
                 {
                     string username = _claimsPrincipalReader.GetUserFullDomainName(User);
-                    _log.LogInformation($"Forbidden request to {requestDto.Environment} from {username}");
+                    var sanitizedEnv = requestDto.Environment?.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
+                    var sanitizedUser = username?.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
+                    _log.LogInformation("Forbidden request to {Environment} from {Username}", sanitizedEnv, sanitizedUser);
                     return StatusCode(StatusCodes.Status403Forbidden,
                             $"Forbidden request to {requestDto.Environment} from {username}");
                 }

@@ -270,11 +270,77 @@ namespace Dorc.TerraformRunner
                 }
             }
 
-            var validation = _parameterValidator.Validate(_manifest, resolvedInputs, isEphemeral: isEphemeral, isProd: false);
+            var inheritedSharedHostNames = ParseInheritedSharedHostNames(properties);
+            var validation = _parameterValidator.Validate(
+                _manifest,
+                resolvedInputs,
+                isEphemeral: isEphemeral,
+                isProd: false,
+                inheritedSharedHostNames: inheritedSharedHostNames);
             if (!validation.IsValid)
                 throw new InvalidOperationException("Invalid Terraform catalog inputs: " +
                     string.Join("; ", validation.Errors.Select(error => error.Message)));
             return effective;
+        }
+
+        private static IReadOnlyCollection<string>? ParseInheritedSharedHostNames(
+            IDictionary<string, VariableValue> properties)
+        {
+            VariableValue? variable = null;
+            foreach (var entry in properties)
+            {
+                if (string.Equals(
+                        entry.Key,
+                        TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    variable = entry.Value;
+                    break;
+                }
+            }
+
+            if (variable?.Value is null)
+            {
+                return null;
+            }
+
+            if (variable.Value is IEnumerable<string> stringSequence)
+            {
+                var items = stringSequence
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Select(s => s.Trim())
+                    .ToList();
+                return items.Count > 0 ? items : null;
+            }
+
+            var raw = Convert.ToString(variable.Value, CultureInfo.InvariantCulture)?.Trim();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return null;
+            }
+
+            if (raw.StartsWith('['))
+            {
+                try
+                {
+                    var parsed = JsonSerializer.Deserialize<string[]>(raw);
+                    if (parsed is not null)
+                    {
+                        var items = parsed
+                            .Where(s => !string.IsNullOrWhiteSpace(s))
+                            .Select(s => s.Trim())
+                            .ToList();
+                        return items.Count > 0 ? items : null;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Fall back to delimiter splitting below.
+                }
+            }
+
+            var split = raw.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return split.Length > 0 ? split : null;
         }
 
         private static string? FormatParameterForValidation(object? value) =>
