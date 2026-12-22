@@ -154,7 +154,7 @@ namespace Dorc.Api.Ephemeral
             string resolvedBuildUrl,
             string resolvedBuildNum)
         {
-            if (resolvedBuildUrl.StartsWith(BuildDetails.CatalogSentinel, StringComparison.OrdinalIgnoreCase))
+            if (resolvedBuildUrl.StartsWith(CatalogSentinels.CatalogSchemePrefix, StringComparison.OrdinalIgnoreCase))
             {
                 return string.Empty;
             }
@@ -182,7 +182,7 @@ namespace Dorc.Api.Ephemeral
             var effectiveAllCatalog = allCatalog && !submission.HasNonCatalogValidationComponents;
             var resolvedBuildUrl = !string.IsNullOrWhiteSpace(submission.BuildUrl)
                 ? submission.BuildUrl.Trim().ReplaceLineEndings(string.Empty)
-                : ((effectiveAllCatalog || submission.IsDestroy) ? BuildDetails.CatalogSentinel : string.Empty);
+                : ((effectiveAllCatalog || submission.IsDestroy) ? CatalogSentinels.CatalogSchemePrefix : string.Empty);
 
             var extractedVstsBuildUri = TryExtractVstsBuildUri(resolvedBuildUrl);
             var resolvedVstsUrl = ResolveVstsUrl(submission, resolvedBuildUrl, extractedVstsBuildUri);
@@ -219,7 +219,7 @@ namespace Dorc.Api.Ephemeral
             string? extractedVstsBuildUri)
         {
             if (string.IsNullOrWhiteSpace(submission.BuildUrl) ||
-                resolvedBuildUrl.StartsWith(BuildDetails.CatalogSentinel, StringComparison.OrdinalIgnoreCase))
+                resolvedBuildUrl.StartsWith(CatalogSentinels.CatalogSchemePrefix, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }
@@ -238,7 +238,6 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             if (submission.IsDestroy && HasComponentsOutsideProjectGraph(submission))
             {
                 cancellationToken.ThrowIfCancellationRequested();

@@ -231,20 +231,14 @@ namespace Dorc.Monitor
                 {
                     if (submissionResult.SubmittedRequestIds.Count > 0)
                     {
-                        var deferredSentinel = EphemeralTeardownSentinels.GetDeferredTeardownSentinel(
-                            retainMetadataAfterTeardown,
-                            forceDeleteMetadataOnNoComponents);
-                        _environmentsPersistentSource.UpdateEphemeralState(
-                            environment.EnvironmentId,
-                            EphemeralEnvironmentStates.TearingDown,
-                            deferredSentinel);
-                        _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
+                        var renewed = _environmentsPersistentSource.RenewEphemeralTeardownClaim(environment.EnvironmentId, utcNow);
                         _logger.LogError(
                             submissionResult.Failure,
-                            "Partial TTL teardown submission failure for ephemeral environment '{EnvironmentName}' ({EnvironmentId}) after submitting {SubmittedCount} destroy request(s); keeping state TearingDown while earlier batches run.",
+                            "Partial TTL teardown submission failure for ephemeral environment '{EnvironmentName}' ({EnvironmentId}) after submitting {SubmittedCount} destroy request(s); teardown claim renewed={ClaimRenewed} while earlier batches run.",
                             environment.EnvironmentName,
                             environment.EnvironmentId,
-                            submissionResult.SubmittedRequestIds.Count);
+                            submissionResult.SubmittedRequestIds.Count,
+                            renewed);
                         return;
                     }
 
@@ -300,14 +294,19 @@ namespace Dorc.Monitor
                 }
             }
 
-            var claimed = isStrandedTearingDown
-                ? _environmentsPersistentSource.TryClaimExpiredEphemeralEnvironmentForTeardown(
-                    environment.EnvironmentId,
-                    utcNow,
-                    allowReclaimStrandedTearingDown: true)
-                : _environmentsPersistentSource.TryClaimExpiredEphemeralEnvironmentForTeardown(
-                    environment.EnvironmentId,
-                    utcNow);
+            var retainMetadataAfterTeardown = EphemeralTeardownSentinels.ShouldRetainMetadataForDeferredTeardown(environment.ExpiresAtUtc);
+            var forceDeleteMetadataOnNoComponents = EphemeralTeardownSentinels.ShouldForceDeleteOnNoComponentsForDeferredTeardown(environment.ExpiresAtUtc);
+            var claimExpiresAtUtc = EphemeralTeardownSentinels.GetDeferredTeardownSentinel(
+                retainMetadataAfterTeardown,
+                forceDeleteMetadataOnNoComponents);
+
+            var claimed = _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(
+                environment.EnvironmentId,
+                requireExpired: true,
+                utcNow,
+                out _,
+                allowReclaimStrandedTearingDown: isStrandedTearingDown,
+                claimExpiresAtUtc: claimExpiresAtUtc);
 
             if (!claimed)
             {

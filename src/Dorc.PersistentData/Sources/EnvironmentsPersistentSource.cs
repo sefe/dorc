@@ -1839,7 +1839,8 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             bool requireExpired,
             DateTime utcNow,
             out string? previousState,
-            bool allowReclaimStrandedTearingDown = false)
+            bool allowReclaimStrandedTearingDown = false,
+            DateTime? claimExpiresAtUtc = null)
         {
             previousState = null;
             if (environmentId <= 0)
@@ -1887,7 +1888,11 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
 
                     capturedPreviousState = environment.EphemeralState;
                     environment.EphemeralState = EphemeralEnvironmentStates.TearingDown;
-                    if (!EphemeralTeardownSentinels.IsDeferredTeardownSentinel(environment.ExpiresAtUtc))
+                    if (claimExpiresAtUtc.HasValue)
+                    {
+                        environment.ExpiresAtUtc = claimExpiresAtUtc.Value;
+                    }
+                    else if (!EphemeralTeardownSentinels.IsDeferredTeardownSentinel(environment.ExpiresAtUtc))
                     {
                         environment.ExpiresAtUtc = utcNow;
                     }

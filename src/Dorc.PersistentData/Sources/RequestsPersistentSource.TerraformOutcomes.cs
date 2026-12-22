@@ -231,20 +231,11 @@ public partial class RequestsPersistentSource
         }
     }
 
-    private static IQueryable<TerraformInventoryProvenance> FilterInventoryByComponentAndProject(
+    private static (IQueryable<int> TargetProjectResultIds, IQueryable<int> OtherProjectResultIds) BuildComponentProjectResultIdQueries(
         IDeploymentContext context,
-        IQueryable<TerraformInventoryProvenance> query,
         int componentId,
-        string? projectName)
+        string normalizedProject)
     {
-        if (string.IsNullOrWhiteSpace(projectName))
-        {
-            return Enumerable.Empty<TerraformInventoryProvenance>().AsQueryable();
-        }
-
-        var componentQuery = query.Where(row => row.ComponentId == componentId);
-        var normalizedProject = projectName.Trim();
-
         var targetProjectResultIds = context.DeploymentResults
             .Where(r => r.Component.Id == componentId &&
                         r.DeploymentRequest != null &&
@@ -268,7 +259,25 @@ public partial class RequestsPersistentSource
                               rec.ProjectName != normalizedProject)
                 .Select(rec => rec.DeploymentResultId));
 
-        return componentQuery.Where(row =>
+        return (targetProjectResultIds, otherProjectResultIds);
+    }
+
+    private static IQueryable<TerraformInventoryProvenance> FilterInventoryByComponentAndProject(
+        IDeploymentContext context,
+        IQueryable<TerraformInventoryProvenance> query,
+        int componentId,
+        string? projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+        {
+            return Enumerable.Empty<TerraformInventoryProvenance>().AsQueryable();
+        }
+
+        var (targetProjectResultIds, otherProjectResultIds) =
+            BuildComponentProjectResultIdQueries(context, componentId, projectName.Trim());
+
+        return query.Where(row =>
+            row.ComponentId == componentId &&
             (targetProjectResultIds.Contains(row.LastSeenResultId) ||
              targetProjectResultIds.Contains(row.FirstSeenResultId)) &&
             !otherProjectResultIds.Contains(row.LastSeenResultId) &&
@@ -751,8 +760,8 @@ public partial class RequestsPersistentSource
     private static bool IsNonCatalogBuildToken(string? token)
     {
         return !string.IsNullOrWhiteSpace(token) &&
-               !string.Equals(token, "catalog://bundled", StringComparison.OrdinalIgnoreCase) &&
-               !token.StartsWith("dorc-catalog://", StringComparison.OrdinalIgnoreCase);
+               !string.Equals(token, CatalogSentinels.BundledCatalogPrefix, StringComparison.OrdinalIgnoreCase) &&
+               !token.StartsWith(CatalogSentinels.CatalogSchemePrefix, StringComparison.OrdinalIgnoreCase);
     }
 
     internal static IQueryable<TerraformInventoryProvenance> FilterInventoryByDeploymentResult(
@@ -769,11 +778,6 @@ public partial class RequestsPersistentSource
                 .Select(rec => (int?)rec.ComponentId)
                 .FirstOrDefault();
 
-        if (!componentId.HasValue)
-        {
-            return query.Where(row => row.FirstSeenResultId == resultId || row.LastSeenResultId == resultId);
-        }
-
         var targetProject = context.DeploymentResults
             .Where(target => target.Id == resultId && target.DeploymentRequest != null)
             .Select(target => target.DeploymentRequest.Project)
@@ -783,23 +787,22 @@ public partial class RequestsPersistentSource
                 .Select(rec => rec.ProjectName)
                 .FirstOrDefault();
 
-        var otherProjectResultIds = context.DeploymentResults
-            .Where(r => r.Component.Id == componentId.Value &&
-                        r.DeploymentRequest != null &&
-                        r.DeploymentRequest.Project != targetProject)
-            .Select(r => r.Id)
-            .Union(context.TerraformDeploymentReceipts
-                .Where(rec => rec.ComponentId == componentId.Value &&
-                              rec.ProjectName != "" &&
-                              rec.ProjectName != targetProject)
-                .Select(rec => rec.DeploymentResultId));
+        if (!componentId.HasValue || string.IsNullOrWhiteSpace(targetProject))
+        {
+            return query.Where(row => row.FirstSeenResultId == resultId || row.LastSeenResultId == resultId);
+        }
+
+        var (targetProjectResultIds, otherProjectResultIds) =
+            BuildComponentProjectResultIdQueries(context, componentId.Value, targetProject.Trim());
 
         return query.Where(row =>
-            (row.ComponentId == componentId.Value &&
-             !otherProjectResultIds.Contains(row.LastSeenResultId) &&
-             !otherProjectResultIds.Contains(row.FirstSeenResultId)) ||
-            row.FirstSeenResultId == resultId ||
-            row.LastSeenResultId == resultId);
+            (row.FirstSeenResultId == resultId ||
+             row.LastSeenResultId == resultId ||
+             (row.ComponentId == componentId.Value &&
+              (targetProjectResultIds.Contains(row.FirstSeenResultId) ||
+               targetProjectResultIds.Contains(row.LastSeenResultId)))) &&
+            !otherProjectResultIds.Contains(row.FirstSeenResultId) &&
+            !otherProjectResultIds.Contains(row.LastSeenResultId));
     }
 
     private static readonly System.Text.RegularExpressions.Regex EphemeralEnvironmentIdXmlRegex = new(

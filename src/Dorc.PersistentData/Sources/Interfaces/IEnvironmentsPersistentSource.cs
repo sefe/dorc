@@ -46,7 +46,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         IEnumerable<EnvironmentApiModel> GetEphemeralEnvironments(int? projectId, IPrincipal? user);
         IEnumerable<EnvironmentApiModel> GetExpiredEphemeralEnvironments(DateTime utcNow, bool allowReclaimStrandedTearingDown = false);
         bool TryClaimExpiredEphemeralEnvironmentForTeardown(int environmentId, DateTime utcNow, bool allowReclaimStrandedTearingDown = false);
-        bool TryClaimEphemeralEnvironmentForTeardown(int environmentId, bool requireExpired, DateTime utcNow, out string? previousState, bool allowReclaimStrandedTearingDown = false);
+        bool TryClaimEphemeralEnvironmentForTeardown(int environmentId, bool requireExpired, DateTime utcNow, out string? previousState, bool allowReclaimStrandedTearingDown = false, DateTime? claimExpiresAtUtc = null);
         bool RenewEphemeralTeardownClaim(int environmentId, DateTime utcNow);
         bool TryTransitionEphemeralState(string environmentName, IReadOnlyCollection<string> allowedCurrentStates, string nextState, int? expectedEnvironmentId = null);
         EnvironmentApiModel? UpdateEphemeralState(int environmentId, string ephemeralState, DateTime? expiresAtUtc = null);

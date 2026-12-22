@@ -540,7 +540,9 @@ namespace Dorc.Core.Terraform
 
                 if (!doc.RootElement.TryGetProperty("version", out var version)
                     || version.ValueKind != JsonValueKind.Number
-                    || !version.TryGetInt32(out _))
+                    || !version.TryGetInt32(out var stateVersion)
+                    || stateVersion < 1
+                    || stateVersion > 4)
                 {
                     return true;
                 }

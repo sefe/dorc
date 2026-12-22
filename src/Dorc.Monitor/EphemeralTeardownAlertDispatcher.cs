@@ -288,7 +288,8 @@ namespace Dorc.Monitor
         private readonly object _syncRoot = new();
         private readonly HashSet<int> _loggedTeardownFailedEnvironmentIds = new();
         private readonly HashSet<int> _alertedTeardownFailedEnvironmentIds = new();
-        private readonly HashSet<int> _inFlightAlertEnvironmentIds = new();
+        private readonly Dictionary<int, long> _episodeGenerations = new();
+        private readonly Dictionary<int, long> _inFlightAlertGenerations = new();
 
         public Action<EnvironmentApiModel, string>? OnTeardownFailedAlert { get; set; }
 
@@ -326,15 +327,19 @@ namespace Dorc.Monitor
         {
             ArgumentNullException.ThrowIfNull(environment);
 
+            long generation;
             bool isFirstNotificationForEpisode;
             lock (_syncRoot)
             {
+                generation = _episodeGenerations.GetValueOrDefault(environment.EnvironmentId);
                 if (_alertedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId) ||
-                    !_inFlightAlertEnvironmentIds.Add(environment.EnvironmentId))
+                    (_inFlightAlertGenerations.TryGetValue(environment.EnvironmentId, out var inFlightGeneration) &&
+                     inFlightGeneration == generation))
                 {
                     return;
                 }
 
+                _inFlightAlertGenerations[environment.EnvironmentId] = generation;
                 isFirstNotificationForEpisode = AddBoundedAlertTrackingId(
                     _loggedTeardownFailedEnvironmentIds,
                     environment.EnvironmentId);
@@ -358,10 +363,17 @@ namespace Dorc.Monitor
             {
                 lock (_syncRoot)
                 {
-                    var wasInFlight = _inFlightAlertEnvironmentIds.Remove(environment.EnvironmentId);
-                    if (delivered && wasInFlight && _loggedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId))
+                    if (_episodeGenerations.GetValueOrDefault(environment.EnvironmentId) == generation)
                     {
-                        AddBoundedAlertTrackingId(_alertedTeardownFailedEnvironmentIds, environment.EnvironmentId);
+                        var wasInFlightForGeneration =
+                            _inFlightAlertGenerations.TryGetValue(environment.EnvironmentId, out var inFlightGeneration) &&
+                            inFlightGeneration == generation &&
+                            _inFlightAlertGenerations.Remove(environment.EnvironmentId);
+
+                        if (delivered && wasInFlightForGeneration && _loggedTeardownFailedEnvironmentIds.Contains(environment.EnvironmentId))
+                        {
+                            AddBoundedAlertTrackingId(_alertedTeardownFailedEnvironmentIds, environment.EnvironmentId);
+                        }
                     }
                 }
             }
@@ -408,11 +420,60 @@ namespace Dorc.Monitor
         {
             lock (_syncRoot)
             {
-                _loggedTeardownFailedEnvironmentIds.RemoveWhere(id => !currentFailedIds.Contains(id));
-                _alertedTeardownFailedEnvironmentIds.RemoveWhere(id => !currentFailedIds.Contains(id));
+                var prunedIds = new HashSet<int>();
+                foreach (var id in _loggedTeardownFailedEnvironmentIds)
+                {
+                    if (!currentFailedIds.Contains(id))
+                    {
+                        prunedIds.Add(id);
+                    }
+                }
+
+                foreach (var id in _alertedTeardownFailedEnvironmentIds)
+                {
+                    if (!currentFailedIds.Contains(id))
+                    {
+                        prunedIds.Add(id);
+                    }
+                }
+
+                foreach (var id in _inFlightAlertGenerations.Keys)
+                {
+                    if (!currentFailedIds.Contains(id))
+                    {
+                        prunedIds.Add(id);
+                    }
+                }
+
+                foreach (var id in prunedIds)
+                {
+                    _loggedTeardownFailedEnvironmentIds.Remove(id);
+                    _alertedTeardownFailedEnvironmentIds.Remove(id);
+                    _inFlightAlertGenerations.Remove(id);
+                    _episodeGenerations[id] = _episodeGenerations.GetValueOrDefault(id) + 1;
+                }
 
                 TrimAlertSetToCap(_loggedTeardownFailedEnvironmentIds);
                 TrimAlertSetToCap(_alertedTeardownFailedEnvironmentIds);
+                TrimGenerationMapToCap(_episodeGenerations, currentFailedIds);
+            }
+        }
+
+        private void TrimGenerationMapToCap(Dictionary<int, long> generations, HashSet<int> currentFailedIds)
+        {
+            if (generations.Count <= MaxTrackedAlertEnvironmentIds)
+            {
+                return;
+            }
+
+            var excessCount = generations.Count - MaxTrackedAlertEnvironmentIds;
+            foreach (var id in generations.Keys
+                         .Where(id => !currentFailedIds.Contains(id) && !_inFlightAlertGenerations.ContainsKey(id))
+                         .OrderBy(x => x)
+                         .Take(excessCount)
+                         .ToList())
+            {
+                generations.Remove(id);
             }
         }
 

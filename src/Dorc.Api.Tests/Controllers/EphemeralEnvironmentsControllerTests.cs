@@ -1777,7 +1777,7 @@ namespace Dorc.Api.Tests.Controllers
 
             // Conflict when TryClaimEphemeralEnvironmentForTeardown returns false (already TearingDown with active destroy request or TornDown)
             string? dummyPrevState;
-            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(10, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>())
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(10, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>(), Arg.Any<DateTime?>())
                 .Returns(false);
             Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10"));
 
@@ -1787,7 +1787,7 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10"));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.Ready;
 
-            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(10, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>())
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(10, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>(), Arg.Any<DateTime?>())
                 .Returns(true);
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(10).Returns(new[] { 1, 2 });
 
@@ -1952,7 +1952,7 @@ namespace Dorc.Api.Tests.Controllers
                 TemplateId = null
             };
             _environmentsPersistentSource.GetEnvironment("eph-no-tf").Returns(envWithoutTemplate);
-            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(11, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>())
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(11, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>(), Arg.Any<DateTime?>())
                 .Returns(true);
             _securityPrivilegesChecker.CanModifyEnvironment(_user, "eph-no-tf").Returns(true);
             _environmentsPersistentSource.GetMappedProjects("eph-no-tf").Returns(Array.Empty<ProjectApiModel>());
@@ -2058,7 +2058,7 @@ namespace Dorc.Api.Tests.Controllers
                 EphemeralState = EphemeralEnvironmentStates.Provisioning
             });
             _securityPrivilegesChecker.CanModifyEnvironment(_user, "eph-unprov-no-tpl").Returns(true);
-            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(112, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>()).Returns(true);
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(112, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>(), Arg.Any<DateTime?>()).Returns(true);
             _environmentsPersistentSource.GetMappedProjects("eph-unprov-no-tpl").Returns(new[]
             {
                 new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" }
@@ -2102,7 +2102,13 @@ namespace Dorc.Api.Tests.Controllers
                 "eph-no-tf",
                 new EphemeralEnvironmentTeardownRequestApiModel { RetainMetadataAfterTeardown = true }) as OkObjectResult;
             Assert.IsNotNull(noTfCancellingRetainOk);
-            _environmentsPersistentSource.Received(1).UpdateEphemeralState(11, EphemeralEnvironmentStates.TearingDown, DateTime.UnixEpoch);
+            _environmentsPersistentSource.Received(1).TryClaimEphemeralEnvironmentForTeardown(
+                11,
+                Arg.Is(false),
+                Arg.Any<DateTime>(),
+                out _,
+                Arg.Any<bool>(),
+                Arg.Is<DateTime?>(EphemeralTeardownSentinels.RetainMetadataExpiryUtc));
             _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
                 "eph-no-tf",
                 Arg.Any<IReadOnlyCollection<DeploymentRequestStatus>>(),

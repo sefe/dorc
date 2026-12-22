@@ -135,7 +135,19 @@ namespace Dorc.PersistentData.Sources
                 .ToList();
         }
 
-        public bool HasRequestWithProperty(string environmentName, string propertyName, string propertyValue)
+        private static readonly string[] FailedOrCancelledRequestStatuses =
+        {
+            DeploymentRequestStatus.Failed.ToString(),
+            DeploymentRequestStatus.Errored.ToString(),
+            DeploymentRequestStatus.Cancelled.ToString(),
+            DeploymentRequestStatus.Abandoned.ToString()
+        };
+
+        public bool HasRequestWithProperty(
+            string environmentName,
+            string propertyName,
+            string propertyValue,
+            bool excludeFailedAndCancelled = false)
         {
             if (string.IsNullOrWhiteSpace(environmentName)
                 || string.IsNullOrWhiteSpace(propertyName)
@@ -148,12 +160,20 @@ namespace Dorc.PersistentData.Sources
             var trimmedValue = propertyValue.Trim();
 
             using var context = _contextFactory.GetContext();
-            var candidates = context.DeploymentRequests
+            var query = context.DeploymentRequests
                 .AsNoTracking()
                 .Where(r => r.Environment == environmentName
+                    && !r.IsProd
                     && r.RequestDetails != null
                     && r.RequestDetails.Contains(trimmedName)
-                    && r.RequestDetails.Contains(trimmedValue))
+                    && r.RequestDetails.Contains(trimmedValue));
+
+            if (excludeFailedAndCancelled)
+            {
+                query = query.Where(r => r.Status == null || !FailedOrCancelledRequestStatuses.Contains(r.Status));
+            }
+
+            var candidates = query
                 .Select(r => r.RequestDetails)
                 .ToList();
 

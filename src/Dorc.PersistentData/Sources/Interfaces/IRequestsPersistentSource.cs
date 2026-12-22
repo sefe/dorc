@@ -22,7 +22,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
             string environmentName,
             IReadOnlyCollection<DeploymentRequestStatus> statuses,
             bool nonProdOnly = true);
-        bool HasRequestWithProperty(string environmentName, string propertyName, string propertyValue);
+        bool HasRequestWithProperty(string environmentName, string propertyName, string propertyValue, bool excludeFailedAndCancelled = false);
         IEnumerable<DeploymentResultApiModel> GetDeploymentResultsForRequest(int requestId);
         IEnumerable<DeploymentResultApiModel> GetDeploymentResultsForRequest(int requestId, int componentId);
         string GetRequestLog(int id);

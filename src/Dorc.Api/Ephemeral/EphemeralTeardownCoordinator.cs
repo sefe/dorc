@@ -87,13 +87,24 @@ namespace Dorc.Api.Ephemeral
                 return precheckError;
             }
 
-            if (!TryClaimForTeardown(environment!))
+            var retainMetadata = request?.RetainMetadataAfterTeardown == true;
+            var forceDeleteOnNoComponents = request?.ForceDeleteMetadataOnNoComponents == true;
+            var policySentinel = EphemeralTeardownSentinels.GetDeferredTeardownSentinel(
+                retainMetadata,
+                forceDeleteOnNoComponents);
+
+            if (!TryClaimForTeardown(environment!, policySentinel))
             {
                 return EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>.Conflict(
                     "Environment is already tearing down or torn down.");
             }
 
-            return await ExecuteClaimedTeardownAsync(environment!, request, user, cancellationToken);
+            return await ExecuteClaimedTeardownAsync(
+                environment!,
+                retainMetadata,
+                forceDeleteOnNoComponents,
+                user,
+                cancellationToken);
         }
 
         private EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>? ValidateTeardownEligibility(
@@ -118,7 +129,7 @@ namespace Dorc.Api.Ephemeral
                 : EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>.Forbidden();
         }
 
-        private bool TryClaimForTeardown(EnvironmentApiModel environment)
+        private bool TryClaimForTeardown(EnvironmentApiModel environment, DateTime policySentinel)
         {
             var isStrandedTearingDown = string.Equals(
                 environment.EphemeralState,
@@ -142,12 +153,14 @@ namespace Dorc.Api.Ephemeral
                 requireExpired: false,
                 _timeProvider().UtcDateTime,
                 out _,
-                allowReclaimStrandedTearingDown: isStrandedTearingDown);
+                allowReclaimStrandedTearingDown: isStrandedTearingDown,
+                claimExpiresAtUtc: policySentinel);
         }
 
         private async Task<EphemeralOutcome<EphemeralEnvironmentTeardownResponseApiModel>> ExecuteClaimedTeardownAsync(
             EnvironmentApiModel environment,
-            EphemeralEnvironmentTeardownRequestApiModel? request,
+            bool retainMetadata,
+            bool forceDeleteOnNoComponents,
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
@@ -159,16 +172,6 @@ namespace Dorc.Api.Ephemeral
 
             try
             {
-                var retainMetadata = request?.RetainMetadataAfterTeardown == true;
-                var forceDeleteOnNoComponents = request?.ForceDeleteMetadataOnNoComponents == true;
-                var teardownPolicySentinel = EphemeralTeardownSentinels.GetDeferredTeardownSentinel(
-                    retainMetadata,
-                    forceDeleteOnNoComponents);
-                _environmentsPersistentSource.UpdateEphemeralState(
-                    environment.EnvironmentId,
-                    EphemeralEnvironmentStates.TearingDown,
-                    expiresAtUtc: teardownPolicySentinel);
-
                 var hasInFlightCancelling = CancelInFlightNonDestroyRequests(environment, user, response);
 
                 if (hasInFlightCancelling)
@@ -195,6 +198,7 @@ namespace Dorc.Api.Ephemeral
                 }
                 else
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var shouldDeleteMetadata = ShouldDeleteMetadataAfterTeardown(
                         retainMetadata,
                         forceDeleteOnNoComponents,

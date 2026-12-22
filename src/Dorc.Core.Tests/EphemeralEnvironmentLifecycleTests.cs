@@ -3272,18 +3272,20 @@ namespace Dorc.Core.Tests
 
             Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty(
                 TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName));
-            Assert.AreEqual("TeardownPolicy", TerraformDestroyOperationConstants.TeardownPolicyPropertyName);
-            Assert.AreEqual("KeepRecord", TerraformDestroyOperationConstants.TeardownPolicyKeepRecordValue);
 
             var childXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName}</Name><Value>42</Value></PropertyPair></Properties></DeploymentRequestDetail>";
             var substringXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName}</Name><Value>420</Value></PropertyPair></Properties></DeploymentRequestDetail>";
 
-            Assert.IsTrue(TerraformRequestXmlInspector.TryGetPropertyValue(
+            Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty(
+                TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName));
+            Assert.IsTrue(CatalogSentinels.TryParseBuildIdFromUri("https://dev.azure.com/org/proj/_apis/build/Builds/12345?api-version=7.0", out var parsedBuildId));
+            Assert.AreEqual(12345, parsedBuildId);
+            Assert.IsFalse(CatalogSentinels.TryParseBuildIdFromUri("catalog://bundled", out _));
+            Assert.IsTrue(TerraformRequestXmlInspector.HasExactPropertyValue(
                 childXml,
                 TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
-                out var extracted));
-            Assert.AreEqual("42", extracted);
-            Assert.IsFalse(TerraformRequestXmlInspector.TryGetPropertyValue("<broken", "X", out _));
+                "42"));
+            Assert.IsFalse(TerraformRequestXmlInspector.HasExactPropertyValue("<broken", "X", "1"));
 
             var requests = new List<DeploymentRequest>
             {
@@ -3316,8 +3318,138 @@ namespace Dorc.Core.Tests
 
             Assert.IsTrue(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "42"));
             Assert.IsTrue(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "420"));
+            Assert.IsFalse(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "420", excludeFailedAndCancelled: true));
+            Assert.IsTrue(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "42", excludeFailedAndCancelled: true));
             Assert.IsFalse(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "4"));
             Assert.IsFalse(sut.HasRequestWithProperty(" ", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "42"));
+
+            // Production requests are always excluded from HasRequestWithProperty
+            var prodOnlyXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName}</Name><Value>999</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            requests.Add(new DeploymentRequest
+            {
+                Id = 6,
+                Environment = "eph-q",
+                IsProd = true,
+                Status = DeploymentRequestStatus.Completed.ToString(),
+                RequestDetails = prodOnlyXml
+            });
+            Assert.IsFalse(sut.HasRequestWithProperty("eph-q", TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, "999"));
+        }
+
+        [TestMethod]
+        public void FilterInventoryByDeploymentResult_PositiveOwnershipExcludesOtherProjectUnattributedAndMixedRows()
+        {
+            var sharedComponent = new Component { Id = 70, Name = "Shared-Infra" };
+            var reqProjA = new DeploymentRequest { Id = 7001, Project = "ProjectA", Environment = "eph-70", RequestDetails = "<DeploymentRequestDetail />" };
+            var reqProjB = new DeploymentRequest { Id = 7002, Project = "ProjectB", Environment = "eph-70", RequestDetails = "<DeploymentRequestDetail />" };
+            var reqNoProject = new DeploymentRequest { Id = 7003, Project = "", Environment = "eph-70", RequestDetails = "<DeploymentRequestDetail />" };
+
+            var results = new List<DeploymentResult>
+            {
+                new() { Id = 710, Component = sharedComponent, DeploymentRequest = reqProjA },
+                new() { Id = 711, Component = sharedComponent, DeploymentRequest = reqProjA },
+                new() { Id = 720, Component = sharedComponent, DeploymentRequest = reqProjB },
+                new() { Id = 730, Component = sharedComponent, DeploymentRequest = reqNoProject }
+            };
+
+            var provenance = new List<TerraformInventoryProvenance>
+            {
+                // Project A row (exact resultId 710)
+                new() { EnvironmentId = 700, ComponentId = 70, CloudResourceId = 801, FirstSeenResultId = 710, LastSeenResultId = 710 },
+                // Project A row from earlier Project A result 711 on same component
+                new() { EnvironmentId = 700, ComponentId = 70, CloudResourceId = 802, FirstSeenResultId = 711, LastSeenResultId = 711 },
+                // Project B row
+                new() { EnvironmentId = 700, ComponentId = 70, CloudResourceId = 803, FirstSeenResultId = 720, LastSeenResultId = 720 },
+                // Unattributed row (resultId 999 not in DeploymentResults or Receipts)
+                new() { EnvironmentId = 700, ComponentId = 70, CloudResourceId = 804, FirstSeenResultId = 999, LastSeenResultId = 999 },
+                // Mixed-ownership row (firstSeen=Project A resultId 710, lastSeen=Project B resultId 720)
+                new() { EnvironmentId = 700, ComponentId = 70, CloudResourceId = 805, FirstSeenResultId = 710, LastSeenResultId = 720 }
+            };
+
+            var resultsSet = CreateMockDbSet(results);
+            var receiptsSet = CreateMockDbSet(new List<TerraformDeploymentReceipt>());
+            var provenanceSet = CreateMockDbSet(provenance);
+            var context = Substitute.For<IDeploymentContext>();
+            context.DeploymentResults.Returns(resultsSet);
+            context.TerraformDeploymentReceipts.Returns(receiptsSet);
+            context.TerraformInventoryProvenance.Returns(provenanceSet);
+
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
+
+            // GetTerraformInventoryForEnvironment for Project A result 710 returns ONLY Project A rows (801, 802)
+            var projARows = sut.GetTerraformInventoryForEnvironment(700, 710);
+            CollectionAssert.AreEquivalent(new[] { 801, 802 }, projARows.Select(r => r.CloudResourceId).ToArray());
+
+            // DeleteTerraformInventoryProvenance for Project A result 710 deletes ONLY Project A rows; Project B (803), unattributed (804), and mixed (805) survive
+            sut.DeleteTerraformInventoryProvenance(700, 710);
+            CollectionAssert.AreEquivalent(new[] { 803, 804, 805 }, provenance.Select(r => r.CloudResourceId).ToArray());
+
+            // When projectName is null/whitespace (result 730), ONLY exact resultId row matches (unattributed 804 survives)
+            provenance.Add(new TerraformInventoryProvenance
+            {
+                EnvironmentId = 700,
+                ComponentId = 70,
+                CloudResourceId = 806,
+                FirstSeenResultId = 730,
+                LastSeenResultId = 730
+            });
+            var noProjectRows = sut.GetTerraformInventoryForEnvironment(700, 730);
+            CollectionAssert.AreEquivalent(new[] { 806 }, noProjectRows.Select(r => r.CloudResourceId).ToArray());
+        }
+
+        [TestMethod]
+        public void TryClaimEphemeralEnvironmentForTeardown_WithClaimExpiresAtUtc_AtomicallyPersistsPolicySentinel()
+        {
+            var nowUtc = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+            var env = new Environment
+            {
+                Id = 901,
+                Name = "eph-sentinel-claim",
+                IsEphemeral = true,
+                IsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = nowUtc.AddHours(2),
+                LastUpdate = nowUtc.AddMinutes(-10)
+            };
+
+            var envs = new List<Environment> { env };
+            var envsSet = CreateMockDbSet(envs);
+            var reqsSet = CreateMockDbSet(new List<DeploymentRequest>());
+            using var dummyContext = CreateContextWithoutEnsureCreated();
+            var dbFacade = new TestDatabaseFacade(dummyContext);
+            var context = Substitute.For<IDeploymentContext>();
+            context.Environments.Returns(envsSet);
+            context.DeploymentRequests.Returns(reqsSet);
+            context.Database.Returns(dbFacade);
+            context.ChangeTracker.Returns(dummyContext.ChangeTracker);
+
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+
+            var sut = new EnvironmentsPersistentSource(
+                factory,
+                Substitute.For<ISecurityObjectFilter>(),
+                Substitute.For<IRolePrivilegesChecker>(),
+                Substitute.For<IPropertyValuesPersistentSource>(),
+                Substitute.For<ILogger<EnvironmentsPersistentSource>>(),
+                Substitute.For<IClaimsPrincipalReader>(),
+                Substitute.For<IAccessControlPersistentSource>());
+
+            var claimed = sut.TryClaimEphemeralEnvironmentForTeardown(
+                901,
+                requireExpired: false,
+                nowUtc,
+                out var previousState,
+                allowReclaimStrandedTearingDown: false,
+                claimExpiresAtUtc: EphemeralTeardownSentinels.RetainMetadataExpiryUtc);
+
+            Assert.IsTrue(claimed);
+            Assert.AreEqual(EphemeralEnvironmentStates.Ready, previousState);
+            Assert.AreEqual(EphemeralEnvironmentStates.TearingDown, env.EphemeralState);
+            Assert.AreEqual(EphemeralTeardownSentinels.RetainMetadataExpiryUtc, env.ExpiresAtUtc);
+            Assert.AreEqual(nowUtc, env.LastUpdate);
         }
     }
 }

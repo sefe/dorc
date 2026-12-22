@@ -104,19 +104,19 @@ namespace Dorc.Core.VariableResolution
                     return EvaluatePropertyValue(requestSuppliedValue);
                 }
 
-                VariableValue? propertyValue;
-                if (localProperties.ContainsKey(property))
+                VariableValue? rawValue;
+                if (localProperties.TryGetValue(property, out var localValue))
                 {
                     var isSecureLocal = _propertyValuesPersistentSource.IsCachedPropertySecure(property);
                     if (IsArrayProperty(property))
                     {
-                        return ResolveArrayPropertyValue(property, localProperties[property]!, isSecureLocal, allowExpressionEvaluation: true);
+                        return ResolveArrayPropertyValue(property, localValue!, isSecureLocal, allowExpressionEvaluation: true);
                     }
 
                     if (isSecureLocal)
-                        return localProperties[property];
+                        return localValue;
 
-                    propertyValue = EvaluatePropertyValue(localProperties[property]);
+                    rawValue = localValue;
                 }
                 else
                 {
@@ -134,7 +134,7 @@ namespace Dorc.Core.VariableResolution
                     if (isSecureRepo)
                         return variableValue;
 
-                    propertyValue = EvaluatePropertyValue(variableValue);
+                    rawValue = variableValue;
                 }
 
                 // Expression evaluation compiles and runs C#. It is applied only to values
@@ -143,10 +143,11 @@ namespace Dorc.Core.VariableResolution
                 // submit a deployment request execute code inside the Monitor process.
                 if (_requestSuppliedProperties.IsInfluenced(property, RawValueOf))
                 {
-                    return propertyValue;
+                    return EvaluatePropertyValue(rawValue);
                 }
 
-                var o = _expressionEvaluator.Evaluate(propertyValue.Value);
+                var propertyValue = EvaluateTrustedPropertyValue(rawValue);
+                var o = _expressionEvaluator.Evaluate(propertyValue!.Value);
                 return new VariableValue { Value = o, Type = o.GetType() };
             }
             catch (Exception ex)
@@ -206,10 +207,10 @@ namespace Dorc.Core.VariableResolution
                     && !_requestSuppliedProperties.IsInfluenced(property, RawValueOf);
                 foreach (var element in parsedElements)
                 {
-                    var evaluatedElement = EvaluatePropertyValue(new VariableValue { Value = element, Type = typeof(string) })!;
+                    var elementVar = new VariableValue { Value = element, Type = typeof(string) };
                     var elementObject = canEvaluateExpression
-                        ? _expressionEvaluator.Evaluate(evaluatedElement.Value)
-                        : evaluatedElement.Value;
+                        ? _expressionEvaluator.Evaluate(EvaluateTrustedPropertyValue(elementVar)!.Value)
+                        : EvaluatePropertyValue(elementVar)!.Value;
 
                     if (elementObject is string[] nestedStrings)
                     {
@@ -230,10 +231,10 @@ namespace Dorc.Core.VariableResolution
                 return new VariableValue { Value = new[] { rawString }, Type = typeof(string[]) };
             }
 
-            var evaluated = EvaluatePropertyValue(rawVariableValue)!;
-            var evaluatedObject = allowExpressionEvaluation && !_requestSuppliedProperties.IsInfluenced(property, RawValueOf)
-                ? _expressionEvaluator.Evaluate(evaluated.Value)
-                : evaluated.Value;
+            var canEvaluateSingle = allowExpressionEvaluation && !_requestSuppliedProperties.IsInfluenced(property, RawValueOf);
+            var evaluatedObject = canEvaluateSingle
+                ? _expressionEvaluator.Evaluate(EvaluateTrustedPropertyValue(rawVariableValue)!.Value)
+                : EvaluatePropertyValue(rawVariableValue)!.Value;
 
             if (evaluatedObject is string[] resolvedStringArray)
             {
@@ -320,9 +321,207 @@ namespace Dorc.Core.VariableResolution
 
         private VariableValue? EvaluatePropertyValue(VariableValue? value)
         {
-            if (!(value.Value is string s)) return value;
+            if (!(value?.Value is string s)) return value;
 
             return _propertyEvaluator.Evaluate(this, s);
+        }
+
+        private VariableValue? EvaluateTrustedPropertyValue(VariableValue? value)
+        {
+            if (!(value?.Value is string s)) return value;
+
+            if (!PropertiesLoaded())
+            {
+                LoadProperties();
+            }
+
+            var trustedResolver = new TrustedOnlyVariableResolver(
+                localProperties,
+                _arrayProperties,
+                _propertyValuesPersistentSource,
+                _propertyEvaluator,
+                _expressionEvaluator,
+                _activeResolutionPath,
+                _logger);
+            return _propertyEvaluator.Evaluate(trustedResolver, s);
+        }
+
+        private sealed class TrustedOnlyVariableResolver : IVariableResolver
+        {
+            private readonly ConcurrentDictionary<string, VariableValue?> _localProperties;
+            private readonly ConcurrentDictionary<string, bool> _arrayProperties;
+            private readonly IPropertyValuesPersistentSource _propertyValuesPersistentSource;
+            private readonly IPropertyEvaluator _propertyEvaluator;
+            private readonly PropertyExpressionEvaluator _expressionEvaluator;
+            private readonly ThreadLocal<HashSet<string>> _activeResolutionPath;
+            private readonly ILogger _logger;
+
+            public TrustedOnlyVariableResolver(
+                ConcurrentDictionary<string, VariableValue?> localProperties,
+                ConcurrentDictionary<string, bool> arrayProperties,
+                IPropertyValuesPersistentSource propertyValuesPersistentSource,
+                IPropertyEvaluator propertyEvaluator,
+                PropertyExpressionEvaluator expressionEvaluator,
+                ThreadLocal<HashSet<string>> activeResolutionPath,
+                ILogger logger)
+            {
+                _localProperties = localProperties;
+                _arrayProperties = arrayProperties;
+                _propertyValuesPersistentSource = propertyValuesPersistentSource;
+                _propertyEvaluator = propertyEvaluator;
+                _expressionEvaluator = expressionEvaluator;
+                _activeResolutionPath = activeResolutionPath;
+                _logger = logger;
+            }
+
+            public VariableValue? GetPropertyValue(string property)
+            {
+                if (string.IsNullOrEmpty(property))
+                {
+                    return null;
+                }
+
+                var resolutionPath = _activeResolutionPath.Value!;
+                if (!resolutionPath.Add(property))
+                {
+                    _logger.LogError("Detected circular property reference during variable evaluation.");
+                    return null;
+                }
+
+                try
+                {
+                    VariableValue? rawValue;
+                    if (_localProperties.TryGetValue(property, out var localValue))
+                    {
+                        var isSecureLocal = _propertyValuesPersistentSource.IsCachedPropertySecure(property);
+                        if (IsArrayProperty(property))
+                        {
+                            return ResolveTrustedArrayPropertyValue(localValue!, isSecureLocal);
+                        }
+
+                        if (isSecureLocal)
+                        {
+                            return localValue;
+                        }
+
+                        rawValue = localValue;
+                    }
+                    else
+                    {
+                        var repositoryValue = _propertyValuesPersistentSource.GetCachedPropertyValue(property);
+                        if (repositoryValue == null)
+                        {
+                            return null;
+                        }
+
+                        var variableValue = new VariableValue { Value = repositoryValue.Value, Type = repositoryValue.Value.GetType() };
+                        var isSecureRepo = repositoryValue.Property?.Secure ?? false;
+                        if (repositoryValue.Property is { IsArray: true } || IsArrayProperty(property))
+                        {
+                            return ResolveTrustedArrayPropertyValue(variableValue, isSecureRepo);
+                        }
+
+                        if (isSecureRepo)
+                        {
+                            return variableValue;
+                        }
+
+                        rawValue = variableValue;
+                    }
+
+                    var evaluated = rawValue?.Value is string s
+                        ? _propertyEvaluator.Evaluate(this, s)
+                        : rawValue;
+                    if (evaluated == null)
+                    {
+                        return null;
+                    }
+
+                    var o = _expressionEvaluator.Evaluate(evaluated.Value);
+                    return new VariableValue { Value = o, Type = o.GetType() };
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(
+                        ex,
+                        "Failed to evaluate property '{Property}': {ErrorMessage}",
+                        SanitizeForLog(property),
+                        SanitizeForLog(ex.Message));
+                    return null;
+                }
+                finally
+                {
+                    resolutionPath.Remove(property);
+                }
+            }
+
+            private bool IsArrayProperty(string property)
+            {
+                return _arrayProperties.ContainsKey(property)
+                    || _propertyValuesPersistentSource.IsCachedPropertyArray(property);
+            }
+
+            private VariableValue ResolveTrustedArrayPropertyValue(VariableValue rawVariableValue, bool isSecure)
+            {
+                if (rawVariableValue.Value is string[] existingStringArray)
+                {
+                    return new VariableValue { Value = existingStringArray, Type = typeof(string[]) };
+                }
+
+                var rawString = Convert.ToString(rawVariableValue.Value)!;
+                if (TryParseJsonStringArray(rawString, out var parsedElements))
+                {
+                    if (isSecure)
+                    {
+                        return new VariableValue { Value = parsedElements, Type = typeof(string[]) };
+                    }
+
+                    var resolvedElements = new List<string>(parsedElements.Length);
+                    foreach (var element in parsedElements)
+                    {
+                        var evaluatedElement = _propertyEvaluator.Evaluate(this, element)!;
+                        var elementObject = _expressionEvaluator.Evaluate(evaluatedElement.Value);
+                        if (elementObject is string[] nestedStrings)
+                        {
+                            resolvedElements.AddRange(nestedStrings);
+                        }
+                        else
+                        {
+                            resolvedElements.Add(Convert.ToString(elementObject)!);
+                        }
+                    }
+
+                    return new VariableValue { Value = resolvedElements.ToArray(), Type = typeof(string[]) };
+                }
+
+                if (isSecure)
+                {
+                    return new VariableValue { Value = new[] { rawString }, Type = typeof(string[]) };
+                }
+
+                var evaluated = rawVariableValue.Value is string rawStr
+                    ? _propertyEvaluator.Evaluate(this, rawStr)!
+                    : rawVariableValue;
+                var evaluatedObject = _expressionEvaluator.Evaluate(evaluated.Value);
+                if (evaluatedObject is string[] resolvedStringArray)
+                {
+                    return new VariableValue { Value = resolvedStringArray, Type = typeof(string[]) };
+                }
+
+                return new VariableValue { Value = new[] { Convert.ToString(evaluatedObject)! }, Type = typeof(string[]) };
+            }
+
+            public bool PropertiesLoaded() => true;
+
+            public IDictionary<string, VariableValue> LoadProperties() => new Dictionary<string, VariableValue>();
+
+            public IDictionary<string, VariableValue> LocalProperties() => new Dictionary<string, VariableValue>();
+
+            public void SetPropertyValue(string property, VariableValue? value) => throw new NotSupportedException();
+
+            public void SetPropertyValue(string property, string value) => throw new NotSupportedException();
+
+            public void SetRequestSuppliedPropertyValue(string property, string value) => throw new NotSupportedException();
         }
     }
 }

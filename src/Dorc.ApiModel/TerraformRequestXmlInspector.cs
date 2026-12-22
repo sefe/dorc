@@ -46,28 +46,6 @@ namespace Dorc.ApiModel
             return false;
         }
 
-        public static bool TryGetPropertyValue(string requestDetailsXml, string propertyName, out string value)
-        {
-            value = null;
-            if (string.IsNullOrWhiteSpace(propertyName))
-            {
-                return false;
-            }
-
-            var properties = TryReadRequestProperties(requestDetailsXml);
-            for (var i = 0; i < properties.Count; i++)
-            {
-                var pair = properties[i];
-                if (string.Equals(pair.Key, propertyName, StringComparison.OrdinalIgnoreCase))
-                {
-                    value = pair.Value;
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         public static bool HasLifecycleTargetStatePropertyXml(string requestDetailsXml)
         {
             var properties = TryReadRequestProperties(requestDetailsXml);

@@ -40,7 +40,13 @@ namespace Dorc.Monitor.Tests
                 .Returns(Array.Empty<EnvironmentApiModel>());
             _environmentsPersistentSource.GetEphemeralEnvironments(Arg.Any<int?>(), Arg.Any<string?>())
                 .Returns(Array.Empty<EnvironmentApiModel>());
-            _environmentsPersistentSource.TryClaimExpiredEphemeralEnvironmentForTeardown(Arg.Any<int>(), Arg.Any<DateTime>(), Arg.Any<bool>())
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(
+                    Arg.Any<int>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<DateTime>(),
+                    out Arg.Any<string?>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<DateTime?>())
                 .Returns(true);
             _environmentsPersistentSource.DeleteEnvironmentInternal(Arg.Any<int>())
                 .Returns(true);
@@ -486,7 +492,14 @@ namespace Dorc.Monitor.Tests
                 }
             });
 
-            _environmentsPersistentSource.TryClaimExpiredEphemeralEnvironmentForTeardown(20, Arg.Any<DateTime>(), Arg.Any<bool>()).Returns(false);
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(
+                    20,
+                    true,
+                    Arg.Any<DateTime>(),
+                    out Arg.Any<string?>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<DateTime?>())
+                .Returns(false);
             _environmentsPersistentSource.DeleteEnvironmentInternal(21).Returns(false);
             _environmentsPersistentSource
                 .When(x => x.DeleteEnvironmentInternal(22))
@@ -638,7 +651,13 @@ namespace Dorc.Monitor.Tests
             // Env 24 had lockLostCts cancelled during component discovery, so pre-submit check skipped SubmitRequest for Env 24
             Assert.IsFalse(submitted.Any(r => r.Environment == "eph-throw-discovery"));
             // Env 25 was skipped because lockLostCts was cancelled during Env 24
-            _environmentsPersistentSource.DidNotReceive().TryClaimExpiredEphemeralEnvironmentForTeardown(25, Arg.Any<DateTime>(), Arg.Any<bool>());
+            _environmentsPersistentSource.DidNotReceive().TryClaimEphemeralEnvironmentForTeardown(
+                25,
+                Arg.Any<bool>(),
+                Arg.Any<DateTime>(),
+                out Arg.Any<string?>(),
+                Arg.Any<bool>(),
+                Arg.Any<DateTime?>());
         }
 
         [TestMethod]
@@ -1031,10 +1050,13 @@ namespace Dorc.Monitor.Tests
             using var sut = CreateSut();
             await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
-            _environmentsPersistentSource.DidNotReceive().TryClaimExpiredEphemeralEnvironmentForTeardown(
+            _environmentsPersistentSource.DidNotReceive().TryClaimEphemeralEnvironmentForTeardown(
                 env.EnvironmentId,
+                Arg.Any<bool>(),
                 Arg.Any<DateTime>(),
-                Arg.Any<bool>());
+                out Arg.Any<string?>(),
+                Arg.Any<bool>(),
+                Arg.Any<DateTime?>());
             _requestsPersistentSource.DidNotReceive().SubmitRequest(Arg.Any<DeploymentRequest>());
         }
 
@@ -1123,18 +1145,88 @@ namespace Dorc.Monitor.Tests
             };
 
             var firstCall = dispatcher.EmitTeardownFailedAlertOnceAsync(env, "failure-1", CancellationToken.None);
-            await publishEntered.Task;
+            try
+            {
+                await publishEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-            // Second overlapping call while first is still awaiting publisher must skip immediately
-            var secondCall = dispatcher.EmitTeardownFailedAlertOnceAsync(env, "failure-2", CancellationToken.None);
-            await secondCall;
+                // Second overlapping call while first is still awaiting publisher must skip immediately
+                var secondCall = dispatcher.EmitTeardownFailedAlertOnceAsync(env, "failure-2", CancellationToken.None);
+                await secondCall.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                gate.TrySetResult(true);
+            }
 
-            gate.SetResult(true);
-            await firstCall;
+            await firstCall.WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.AreEqual(1, publishCount);
             await publisher.Received(1).PublishTeardownFailureAlertAsync(
                 Arg.Is<EnvironmentApiModel>(e => e.EnvironmentId == 9501),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>());
+        }
+
+        [TestMethod]
+        public async Task EphemeralTeardownAlertDispatcher_PruneAndReenterWhilePriorEpisodeGated_DeliversNewEpisodeAlert()
+        {
+            var firstGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publishCount = 0;
+
+            var publisher = Substitute.For<ITeardownFailureAlertPublisher>();
+            publisher.PublishTeardownFailureAlertAsync(
+                    Arg.Any<EnvironmentApiModel>(),
+                    Arg.Any<string>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(async _ =>
+                {
+                    var callIndex = Interlocked.Increment(ref publishCount);
+                    if (callIndex == 1)
+                    {
+                        firstEntered.TrySetResult(true);
+                        return await firstGate.Task;
+                    }
+
+                    return true;
+                });
+
+            var dispatcher = new EphemeralTeardownAlertDispatcher(
+                Substitute.For<ILogger<EphemeralTeardownAlertDispatcher>>(),
+                publisher);
+
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 9502,
+                EnvironmentName = "eph-episode-generation",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.TeardownFailed
+            };
+
+            var firstEpisodeCall = dispatcher.EmitTeardownFailedAlertOnceAsync(env, "episode-1", CancellationToken.None);
+            try
+            {
+                await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                // Prune while episode 1's publisher call is still in flight
+                await dispatcher.EmitAlertsForTeardownFailedEnvironmentsAsync(
+                    Array.Empty<EnvironmentApiModel>(),
+                    CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+                // Re-enter TeardownFailed in a new episode while episode 1 is still gated -> MUST deliver a new alert
+                await dispatcher.EmitTeardownFailedAlertOnceAsync(env, "episode-2", CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                firstGate.TrySetResult(true);
+            }
+
+            await firstEpisodeCall.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(2, publishCount);
+            await publisher.Received(2).PublishTeardownFailureAlertAsync(
+                Arg.Is<EnvironmentApiModel>(e => e.EnvironmentId == 9502),
                 Arg.Any<string>(),
                 Arg.Any<CancellationToken>());
         }
@@ -1153,8 +1245,13 @@ namespace Dorc.Monitor.Tests
             };
             _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
                 .Returns(new[] { env });
-            _environmentsPersistentSource.TryClaimExpiredEphemeralEnvironmentForTeardown(
-                    env.EnvironmentId, Arg.Any<DateTime>(), false)
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(
+                    env.EnvironmentId,
+                    true,
+                    Arg.Any<DateTime>(),
+                    out Arg.Any<string?>(),
+                    false,
+                    Arg.Any<DateTime?>())
                 .Returns(true);
 
             var applyXml = new DeploymentRequestDetailSerializer().Serialize(new DeploymentRequestDetail
@@ -1256,10 +1353,98 @@ namespace Dorc.Monitor.Tests
 
             await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
-            _environmentsPersistentSource.Received(1).UpdateEphemeralState(
+            _environmentsPersistentSource.Received(1).TryClaimEphemeralEnvironmentForTeardown(
+                partialEnv.EnvironmentId,
+                true,
+                Arg.Any<DateTime>(),
+                out Arg.Any<string?>(),
+                true,
+                EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc);
+            _environmentsPersistentSource.Received(1).RenewEphemeralTeardownClaim(
+                partialEnv.EnvironmentId,
+                Arg.Any<DateTime>());
+            _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(
                 partialEnv.EnvironmentId,
                 EphemeralEnvironmentStates.TearingDown,
-                EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc);
+                Arg.Any<DateTime?>());
+        }
+
+        [TestMethod]
+        public async Task ReapExpiredEnvironmentsAsync_PartialBatchFailureAfterEarlierBatchTeardownFailed_DoesNotOverwriteTeardownFailed()
+        {
+            var currentState = EphemeralEnvironmentStates.Ready;
+            var partialEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 9703,
+                EnvironmentName = "eph-partial-teardown-failed-race",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-5)
+            };
+
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { partialEnv });
+            _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(
+                    partialEnv.EnvironmentId,
+                    true,
+                    Arg.Any<DateTime>(),
+                    out Arg.Any<string?>(),
+                    false,
+                    EphemeralTeardownSentinels.DeleteMetadataExpiryUtc)
+                .Returns(_ =>
+                {
+                    currentState = EphemeralEnvironmentStates.TearingDown;
+                    return true;
+                });
+            _environmentsPersistentSource.RenewEphemeralTeardownClaim(partialEnv.EnvironmentId, Arg.Any<DateTime>())
+                .Returns(_ => string.Equals(currentState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase));
+            _environmentsPersistentSource.GetMappedProjects(partialEnv.EnvironmentName)
+                .Returns(new[]
+                {
+                    new ProjectApiModel { ProjectId = 973, ProjectName = "ProjA" },
+                    new ProjectApiModel { ProjectId = 974, ProjectName = "ProjB" }
+                });
+            _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(partialEnv.EnvironmentId)
+                .Returns((IReadOnlyList<int>)null!);
+            _projectsPersistentSource.GetComponentsForProject(973).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 11, ComponentName = "CA", ComponentType = ComponentType.Terraform, IsEnabled = true }
+            });
+            _projectsPersistentSource.GetComponentsForProject(974).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 12, ComponentName = "CB", ComponentType = ComponentType.Terraform, IsEnabled = true }
+            });
+
+            var submitAttempt = 0;
+            _requestsPersistentSource.SubmitRequest(Arg.Any<DeploymentRequest>())
+                .Returns(_ =>
+                {
+                    if (++submitAttempt == 1)
+                    {
+                        // Simulate earlier batch already failing and moving environment to TeardownFailed
+                        currentState = EphemeralEnvironmentStates.TeardownFailed;
+                        return 97301;
+                    }
+
+                    return 0;
+                });
+
+            using var sut = CreateSut();
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            Assert.AreEqual(EphemeralEnvironmentStates.TeardownFailed, currentState);
+            _environmentsPersistentSource.Received(1).RenewEphemeralTeardownClaim(
+                partialEnv.EnvironmentId,
+                Arg.Any<DateTime>());
+            _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(
+                partialEnv.EnvironmentId,
+                EphemeralEnvironmentStates.TearingDown,
+                Arg.Any<DateTime?>());
+            _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(
+                partialEnv.EnvironmentName,
+                EphemeralEnvironmentStates.TearingDown,
+                Arg.Any<DateTime?>());
         }
     }
 }

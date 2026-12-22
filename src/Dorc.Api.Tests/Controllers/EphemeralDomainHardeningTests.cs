@@ -343,7 +343,8 @@ namespace Dorc.Api.Tests.Controllers
                     Arg.Is(false),
                     Arg.Any<DateTime>(),
                     out previousState,
-                    Arg.Any<bool>())
+                    Arg.Any<bool>(),
+                    Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-cancelling").Returns(true);
 
@@ -367,7 +368,14 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsNull(response.DestroyRequestId);
             Assert.HasCount(0, response.DestroyRequestIds);
             await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
-            _environments.Received(1).UpdateEphemeralState(55, EphemeralEnvironmentStates.TearingDown, DateTime.UnixEpoch);
+            _environments.Received(1).TryClaimEphemeralEnvironmentForTeardown(
+                55,
+                Arg.Is(false),
+                Arg.Any<DateTime>(),
+                out _,
+                Arg.Any<bool>(),
+                Arg.Is<DateTime?>(EphemeralTeardownSentinels.RetainMetadataExpiryUtc));
+            _environments.DidNotReceive().UpdateEphemeralState(55, EphemeralEnvironmentStates.TearingDown, Arg.Any<DateTime?>());
             _environments.DidNotReceive().UpdateEphemeralState("eph-cancelling", EphemeralEnvironmentStates.TeardownFailed);
         }
 
@@ -386,7 +394,9 @@ namespace Dorc.Api.Tests.Controllers
             Assert.Contains(typeof(IEphemeralTeardownPlanner), serviceTypes);
             Assert.Contains(typeof(IEphemeralRequestActivityReader), serviceTypes);
             var activityReaderDescriptor = registry.Single(d => d.ServiceType == typeof(IEphemeralRequestActivityReader));
-            Assert.AreEqual(Microsoft.Extensions.DependencyInjection.ServiceLifetime.Singleton, activityReaderDescriptor.Lifetime);
+            var activityReaderInstance = activityReaderDescriptor.ImplementationInstance as Lamar.IoC.Instances.Instance;
+            Assert.IsNotNull(activityReaderInstance);
+            Assert.AreEqual(Microsoft.Extensions.DependencyInjection.ServiceLifetime.Scoped, activityReaderInstance.Lifetime);
             Assert.Contains(typeof(IParameterValidator), serviceTypes);
             Assert.Contains(typeof(IDeploymentRequestDetailSerializer), serviceTypes);
             Assert.Contains(typeof(IEphemeralAccessAuthorizer), serviceTypes);
@@ -461,7 +471,7 @@ namespace Dorc.Api.Tests.Controllers
             };
             string? previousState;
             _environments.GetEnvironment("eph-multi").Returns(env);
-            _environments.TryClaimEphemeralEnvironmentForTeardown(60, false, Arg.Any<DateTime>(), out previousState, false)
+            _environments.TryClaimEphemeralEnvironmentForTeardown(60, false, Arg.Any<DateTime>(), out previousState, false, Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-multi").Returns(true);
             _environments.GetMappedProjects("eph-multi").Returns(new[]
@@ -582,7 +592,7 @@ namespace Dorc.Api.Tests.Controllers
             };
             string? previousState;
             _environments.GetEnvironment("eph-flags").Returns(env);
-            _environments.TryClaimEphemeralEnvironmentForTeardown(61, false, Arg.Any<DateTime>(), out previousState, false)
+            _environments.TryClaimEphemeralEnvironmentForTeardown(61, false, Arg.Any<DateTime>(), out previousState, false, Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-flags").Returns(true);
             _environments.GetMappedProjects("eph-flags").Returns(Array.Empty<ProjectApiModel>());
@@ -615,7 +625,7 @@ namespace Dorc.Api.Tests.Controllers
             };
             string? previousState;
             _environments.GetEnvironment("eph-del-fail").Returns(env);
-            _environments.TryClaimEphemeralEnvironmentForTeardown(62, false, Arg.Any<DateTime>(), out previousState, false)
+            _environments.TryClaimEphemeralEnvironmentForTeardown(62, false, Arg.Any<DateTime>(), out previousState, false, Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-del-fail").Returns(true);
             _environments.GetMappedProjects("eph-del-fail").Returns(Array.Empty<ProjectApiModel>());
@@ -814,7 +824,7 @@ namespace Dorc.Api.Tests.Controllers
             };
             string? previousState;
             _environments.GetEnvironment("eph-retain-nonempty").Returns(nonEmptyEnv);
-            _environments.TryClaimEphemeralEnvironmentForTeardown(71, false, Arg.Any<DateTime>(), out previousState, false)
+            _environments.TryClaimEphemeralEnvironmentForTeardown(71, false, Arg.Any<DateTime>(), out previousState, false, Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-retain-nonempty").Returns(true);
             _environments.GetMappedProjects("eph-retain-nonempty").Returns(new[]
@@ -866,7 +876,7 @@ namespace Dorc.Api.Tests.Controllers
                 EphemeralState = EphemeralEnvironmentStates.Ready
             };
             _environments.GetEnvironment("eph-retain-empty").Returns(emptyEnv);
-            _environments.TryClaimEphemeralEnvironmentForTeardown(72, false, Arg.Any<DateTime>(), out previousState, false)
+            _environments.TryClaimEphemeralEnvironmentForTeardown(72, false, Arg.Any<DateTime>(), out previousState, false, Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-retain-empty").Returns(true);
             _environments.GetMappedProjects("eph-retain-empty").Returns(Array.Empty<ProjectApiModel>());
@@ -898,7 +908,7 @@ namespace Dorc.Api.Tests.Controllers
             };
             string? previousState;
             _environments.GetEnvironment("eph-partial-fail").Returns(env);
-            _environments.TryClaimEphemeralEnvironmentForTeardown(73, false, Arg.Any<DateTime>(), out previousState, false)
+            _environments.TryClaimEphemeralEnvironmentForTeardown(73, false, Arg.Any<DateTime>(), out previousState, false, Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-partial-fail").Returns(true);
             _environments.GetMappedProjects("eph-partial-fail").Returns(new[]
@@ -1282,7 +1292,7 @@ namespace Dorc.Api.Tests.Controllers
             };
             string? previousState;
             _environments.GetEnvironment("eph-cancel-policy").Returns(env);
-            _environments.TryClaimEphemeralEnvironmentForTeardown(81, false, Arg.Any<DateTime>(), out previousState, false)
+            _environments.TryClaimEphemeralEnvironmentForTeardown(81, false, Arg.Any<DateTime>(), out previousState, false, Arg.Any<DateTime?>())
                 .Returns(true);
             _security.CanModifyEnvironment(_user, "eph-cancel-policy").Returns(true);
             _environments.GetMappedProjects("eph-cancel-policy").Returns(new[]
@@ -1322,12 +1332,65 @@ namespace Dorc.Api.Tests.Controllers
                     },
                     cts.Token));
 
-            _environments.Received(1).UpdateEphemeralState(
+            _environments.Received(1).TryClaimEphemeralEnvironmentForTeardown(
                 81,
-                EphemeralEnvironmentStates.TearingDown,
+                false,
+                Arg.Any<DateTime>(),
+                out _,
+                false,
                 EphemeralTeardownSentinels.RetainWithForceDeleteNoComponentsExpiryUtc);
+            _environments.DidNotReceive().UpdateEphemeralState(81, EphemeralEnvironmentStates.TearingDown, Arg.Any<DateTime?>());
             _environments.DidNotReceive().UpdateEphemeralState(81, EphemeralEnvironmentStates.TeardownFailed);
             _environments.DidNotReceive().UpdateEphemeralState("eph-cancel-policy", EphemeralEnvironmentStates.TeardownFailed);
+        }
+
+        [TestMethod]
+        public async Task Teardown_EmptyPlanWhenCancelled_ThrowsWithoutFinalizingOrDeleting_AndPassesPolicySentinelToClaim()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 82,
+                EnvironmentName = "eph-empty-cancel",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            string? previousState;
+            _environments.GetEnvironment("eph-empty-cancel").Returns(env);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(
+                    82,
+                    false,
+                    Arg.Any<DateTime>(),
+                    out previousState,
+                    false,
+                    Arg.Any<DateTime?>())
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-empty-cancel").Returns(true);
+            _environments.GetMappedProjects("eph-empty-cancel").Returns(Array.Empty<ProjectApiModel>());
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            var controller = CreateController(_roles);
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
+                controller.Teardown(
+                    "eph-empty-cancel",
+                    new EphemeralEnvironmentTeardownRequestApiModel
+                    {
+                        RetainMetadataAfterTeardown = false,
+                        ForceDeleteMetadataOnNoComponents = false
+                    },
+                    cts.Token));
+
+            _environments.Received(1).TryClaimEphemeralEnvironmentForTeardown(
+                82,
+                false,
+                Arg.Any<DateTime>(),
+                out _,
+                false,
+                EphemeralTeardownSentinels.DeleteMetadataExpiryUtc);
+            _environments.DidNotReceive().DeleteEnvironmentInternal(82);
+            _environments.DidNotReceive().UpdateEphemeralState(82, EphemeralEnvironmentStates.TornDown);
+            _environments.DidNotReceive().UpdateEphemeralState(82, EphemeralEnvironmentStates.TeardownFailed);
         }
 
         [TestMethod]

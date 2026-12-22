@@ -718,6 +718,7 @@ namespace Dorc.Monitor.Tests
                 });
 
             // When teardown has already claimed the environment (TearingDown), chained validation request is NOT submitted
+            mockEnvironmentsPersistentSource.ClearReceivedCalls();
             var tearingDownEnv = new EnvironmentApiModel
             {
                 EnvironmentId = 70,
@@ -733,9 +734,16 @@ namespace Dorc.Monitor.Tests
                 DeploymentRequestStatus.Completed,
                 sourceRequest: new DeploymentRequestApiModel { UserName = "alice" });
             mockRequestsPersistentSource.Received(1).SubmitRequest(Arg.Any<Dorc.PersistentData.Model.DeploymentRequest>());
+            Assert.AreEqual(EphemeralEnvironmentStates.TearingDown, tearingDownEnv.EphemeralState);
+            mockEnvironmentsPersistentSource.DidNotReceive().TryTransitionEphemeralState(
+                "eph-pr-70",
+                Arg.Any<IReadOnlyCollection<string>>(),
+                EphemeralEnvironmentStates.Testing,
+                Arg.Any<int?>());
 
             // When TryTransitionEphemeralState returns false after durable pre-transition submission (e.g. replay/superseded),
             // finalization completes cleanly without setting EphemeralState to Testing.
+            mockEnvironmentsPersistentSource.ClearReceivedCalls();
             ephEnv.EphemeralState = EphemeralEnvironmentStates.Provisioning;
             mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
                 "eph-pr-70",
@@ -749,6 +757,13 @@ namespace Dorc.Monitor.Tests
                 DeploymentRequestStatus.Completed,
                 sourceRequest: new DeploymentRequestApiModel { UserName = "alice" });
             Assert.AreEqual(EphemeralEnvironmentStates.Provisioning, ephEnv.EphemeralState);
+            mockEnvironmentsPersistentSource.Received(1).TryTransitionEphemeralState(
+                "eph-pr-70",
+                Arg.Is<IReadOnlyCollection<string>>(states =>
+                    states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                    states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
+                EphemeralEnvironmentStates.Testing,
+                Arg.Any<int?>());
             mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
                 Arg.Any<string>(),
                 Arg.Any<IReadOnlyCollection<string>>(),
@@ -1888,7 +1903,7 @@ namespace Dorc.Monitor.Tests
                 comp1,
                 DeploymentResultStatus.Failed.ToString(),
                 100);
-            mockEventsPublisher.Received(1).PublishResultStatusChangedAsync(
+            _ = mockEventsPublisher.Received(1).PublishResultStatusChangedAsync(
                 Arg.Is<DeploymentResultEventData>(e => e.Status == DeploymentResultStatus.Failed.ToString()));
 
             // Remaining Pending component is cancelled
@@ -2633,18 +2648,24 @@ namespace Dorc.Monitor.Tests
                 EphemeralState = EphemeralEnvironmentStates.Provisioning
             };
 
+            var startedAt = new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero);
+            var expectedAttemptKey = $"8070:{startedAt.UtcDateTime.Ticks}";
+
             Dorc.PersistentData.Model.DeploymentRequest? submittedRequest = null;
             mockRequestsPersistentSource.HasRequestWithProperty(
                     "eph-deferred-idempotent",
-                    TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
-                    "8070")
+                    TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName,
+                    expectedAttemptKey,
+                    excludeFailedAndCancelled: true)
                 .Returns(false);
             mockRequestsPersistentSource.SubmitRequest(Arg.Do<Dorc.PersistentData.Model.DeploymentRequest>(r => submittedRequest = r))
                 .Returns(9301);
             mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
                     "eph-deferred-idempotent",
                     Arg.Is<IReadOnlyCollection<string>>(states =>
-                        states.Count == 1 && states.Contains(EphemeralEnvironmentStates.Provisioning)),
+                        states.Count == 2 &&
+                        states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                        states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
                     EphemeralEnvironmentStates.Testing,
                     807)
                 .Returns(true);
@@ -2664,20 +2685,30 @@ namespace Dorc.Monitor.Tests
                 detail,
                 isDestroyRequest: false,
                 DeploymentRequestStatus.Completed,
-                sourceRequest: new DeploymentRequestApiModel { Id = 8070, Project = "Proj", UserName = "tester" });
+                sourceRequest: new DeploymentRequestApiModel
+                {
+                    Id = 8070,
+                    Project = "Proj",
+                    UserName = "tester",
+                    StartedTime = startedAt
+                });
 
             Assert.IsNotNull(submittedRequest);
             var submittedDetail = new DeploymentRequestDetailSerializer().Deserialize(submittedRequest!.RequestDetails);
             var stampedParentId = submittedDetail.Properties.FirstOrDefault(p =>
                 string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, StringComparison.OrdinalIgnoreCase))?.Value;
+            var stampedAttemptKey = submittedDetail.Properties.FirstOrDefault(p =>
+                string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName, StringComparison.OrdinalIgnoreCase))?.Value;
             Assert.AreEqual("8070", stampedParentId);
+            Assert.AreEqual(expectedAttemptKey, stampedAttemptKey);
 
-            // Duplicate replay when child already exists (even if terminal Completed): skips SubmitRequest
+            // Duplicate replay of same attempt when child already exists (active or Completed): skips SubmitRequest
             mockRequestsPersistentSource.ClearReceivedCalls();
             mockRequestsPersistentSource.HasRequestWithProperty(
                     "eph-deferred-idempotent",
-                    TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
-                    "8070")
+                    TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName,
+                    expectedAttemptKey,
+                    excludeFailedAndCancelled: true)
                 .Returns(true);
             ephEnv.EphemeralState = EphemeralEnvironmentStates.Provisioning;
 
@@ -2686,10 +2717,117 @@ namespace Dorc.Monitor.Tests
                 detail,
                 isDestroyRequest: false,
                 DeploymentRequestStatus.Completed,
-                sourceRequest: new DeploymentRequestApiModel { Id = 8070, Project = "Proj", UserName = "tester" });
+                sourceRequest: new DeploymentRequestApiModel
+                {
+                    Id = 8070,
+                    Project = "Proj",
+                    UserName = "tester",
+                    StartedTime = startedAt
+                });
 
             Assert.AreEqual(DeploymentRequestStatus.Completed, replayStatus);
+            Assert.AreEqual(EphemeralEnvironmentStates.Testing, ephEnv.EphemeralState);
             mockRequestsPersistentSource.DidNotReceive().SubmitRequest(Arg.Any<Dorc.PersistentData.Model.DeploymentRequest>());
+        }
+
+        [TestMethod]
+        public void UpdateEphemeralEnvironmentLifecycleState_DeferredValidation_ParentRestartAfterFailedChild_SubmitsFreshValidationAndRecoversFromProvisionFailed()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 809,
+                EnvironmentName = "eph-deferred-restart",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.ProvisionFailed
+            };
+
+            var firstAttemptStarted = new DateTimeOffset(2026, 12, 22, 11, 0, 0, TimeSpan.Zero);
+            var restartedAttemptStarted = new DateTimeOffset(2026, 12, 22, 11, 15, 0, TimeSpan.Zero);
+            var firstAttemptKey = $"8090:{firstAttemptStarted.UtcDateTime.Ticks}";
+            var restartedAttemptKey = $"8090:{restartedAttemptStarted.UtcDateTime.Ticks}";
+
+            var submittedRequests = new List<Dorc.PersistentData.Model.DeploymentRequest>();
+            mockRequestsPersistentSource.HasRequestWithProperty(
+                    "eph-deferred-restart",
+                    TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName,
+                    firstAttemptKey,
+                    excludeFailedAndCancelled: true)
+                .Returns(false);
+            mockRequestsPersistentSource.HasRequestWithProperty(
+                    "eph-deferred-restart",
+                    TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName,
+                    restartedAttemptKey,
+                    excludeFailedAndCancelled: true)
+                .Returns(false);
+            mockRequestsPersistentSource.SubmitRequest(Arg.Do<Dorc.PersistentData.Model.DeploymentRequest>(r => submittedRequests.Add(r)))
+                .Returns(9401, 9402);
+            mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
+                    "eph-deferred-restart",
+                    Arg.Is<IReadOnlyCollection<string>>(states =>
+                        states.Count == 2 &&
+                        states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                        states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
+                    EphemeralEnvironmentStates.Testing,
+                    809)
+                .Returns(true);
+
+            var detail = new DeploymentRequestDetail
+            {
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.IsEphemeralPropertyName, "true"),
+                    new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "809"),
+                    new(TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, "SmokeTest")
+                }
+            };
+
+            // 1) Replay after a Failed/Cancelled validation child (excludeFailedAndCancelled: true returns false) recovers ProvisionFailed -> Testing
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: false,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel
+                {
+                    Id = 8090,
+                    Project = "Proj",
+                    UserName = "tester",
+                    StartedTime = firstAttemptStarted
+                });
+
+            Assert.HasCount(1, submittedRequests);
+            Assert.AreEqual(EphemeralEnvironmentStates.Testing, ephEnv.EphemeralState);
+
+            // 2) Parent request restarted in place with a new StartedTime -> new attemptKey -> submits a fresh validation child
+            ephEnv.EphemeralState = EphemeralEnvironmentStates.Provisioning;
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: false,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel
+                {
+                    Id = 8090,
+                    Project = "Proj",
+                    UserName = "tester",
+                    StartedTime = restartedAttemptStarted
+                });
+
+            Assert.HasCount(2, submittedRequests);
+            Assert.AreEqual(EphemeralEnvironmentStates.Testing, ephEnv.EphemeralState);
+            var restartedDetail = new DeploymentRequestDetailSerializer().Deserialize(submittedRequests[1].RequestDetails);
+            var stampedRestartAttemptKey = restartedDetail.Properties.FirstOrDefault(p =>
+                string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName, StringComparison.OrdinalIgnoreCase))?.Value;
+            Assert.AreEqual(restartedAttemptKey, stampedRestartAttemptKey);
+            mockEnvironmentsPersistentSource.Received(2).TryTransitionEphemeralState(
+                "eph-deferred-restart",
+                Arg.Is<IReadOnlyCollection<string>>(states =>
+                    states.Count == 2 &&
+                    states.Contains(EphemeralEnvironmentStates.Provisioning) &&
+                    states.Contains(EphemeralEnvironmentStates.ProvisionFailed)),
+                EphemeralEnvironmentStates.Testing,
+                809);
         }
 
         [TestMethod]
@@ -2706,8 +2844,9 @@ namespace Dorc.Monitor.Tests
 
             mockRequestsPersistentSource.HasRequestWithProperty(
                     "eph-deferred-submit-zero",
-                    TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
-                    "8080")
+                    TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName,
+                    Arg.Any<string>(),
+                    excludeFailedAndCancelled: true)
                 .Returns(false);
             mockRequestsPersistentSource.SubmitRequest(Arg.Any<Dorc.PersistentData.Model.DeploymentRequest>())
                 .Returns(0);

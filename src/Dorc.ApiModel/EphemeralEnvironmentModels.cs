@@ -26,6 +26,7 @@ namespace Dorc.ApiModel
         public const string RunValidationRequestPropertyName = "RunValidationRequest";
         public const string InheritedSharedHostNamesPropertyName = "DOrcInheritedSharedHostNames";
         public const string ValidationParentRequestIdPropertyName = "DOrcValidationParentRequestId";
+        public const string ValidationParentAttemptKeyPropertyName = "DOrcValidationParentAttemptKey";
         public const string TeardownPolicyPropertyName = "TeardownPolicy";
         public const string TeardownPolicyKeepRecordValue = "KeepRecord";
 
@@ -50,7 +51,8 @@ namespace Dorc.ApiModel
             EphemeralEnvironmentIdPropertyName,
             RunValidationRequestPropertyName,
             InheritedSharedHostNamesPropertyName,
-            ValidationParentRequestIdPropertyName
+            ValidationParentRequestIdPropertyName,
+            ValidationParentAttemptKeyPropertyName
         };
 
         public static readonly IReadOnlyCollection<string> ReservedLifecycleProperties = ReservedLifecyclePropertySet;

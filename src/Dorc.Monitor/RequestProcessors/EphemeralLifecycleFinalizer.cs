@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using Dorc.ApiModel;
 using Dorc.Core;
 using Dorc.Core.Interfaces;
@@ -12,14 +11,6 @@ namespace Dorc.Monitor.RequestProcessors
 {
     public sealed class EphemeralLifecycleFinalizer : IEphemeralLifecycleFinalizer
     {
-        private const string CatalogBundledSentinel = "catalog://bundled";
-        private const string CatalogSchemePrefix = "dorc-catalog://";
-
-        private static readonly Regex BuildIdRegex = new(
-            @"(?:[?&]buildId=|/_apis/build/Builds/)(\d+)",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant,
-            TimeSpan.FromSeconds(1));
-
         private readonly ILogger<EphemeralLifecycleFinalizer> _logger;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IManageProjectsPersistentSource _manageProjectsPersistentSource;
@@ -356,21 +347,11 @@ namespace Dorc.Monitor.RequestProcessors
                     "Cannot submit deferred validation request for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}) because source request is null; marking ProvisionFailed.",
                     environment.EnvironmentName,
                     environment.EnvironmentId);
-                if (_environmentsPersistentSource.TryTransitionEphemeralState(
-                        environment.EnvironmentName,
-                        new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
-                        EphemeralEnvironmentStates.ProvisionFailed,
-                        expectedEnvironmentId))
-                {
-                    environment.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
-                }
-
+                TryMarkProvisionFailed(environment, expectedEnvironmentId);
                 return;
             }
 
-            if (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase))
+            if (IsTeardownState(environment.EphemeralState))
             {
                 _logger.LogInformation(
                     "Skipping deferred validation submission for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}) because state is '{EphemeralState}'.",
@@ -380,41 +361,26 @@ namespace Dorc.Monitor.RequestProcessors
                 return;
             }
 
-            if (!HasExistingValidationChildRequest(environment.EnvironmentName, sourceRequest.Id))
+            var attemptKey = BuildValidationAttemptKey(sourceRequest);
+            if (!EnsureDeferredValidationChildSubmitted(
+                    environment,
+                    requestDetail,
+                    sourceRequest,
+                    deferredValidationTokens,
+                    attemptKey,
+                    expectedEnvironmentId))
             {
-                try
-                {
-                    SubmitDeferredValidationRequest(environment, requestDetail, sourceRequest, deferredValidationTokens);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(
-                        ex,
-                        "Failed to submit deferred validation request for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}); marking ProvisionFailed without transitioning to Testing.",
-                        environment.EnvironmentName,
-                        environment.EnvironmentId);
-                    if (_environmentsPersistentSource.TryTransitionEphemeralState(
-                            environment.EnvironmentName,
-                            new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
-                            EphemeralEnvironmentStates.ProvisionFailed,
-                            expectedEnvironmentId))
-                    {
-                        environment.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
-                    }
-                    return;
-                }
-            }
-            else
-            {
-                _logger.LogInformation(
-                    "Deferred validation child request already exists for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}); skipping duplicate submission.",
-                    environment.EnvironmentName,
-                    environment.EnvironmentId);
+                return;
             }
 
+            TransitionEnvironmentToTesting(environment, expectedEnvironmentId);
+        }
+
+        private void TransitionEnvironmentToTesting(EnvironmentApiModel environment, int? expectedEnvironmentId)
+        {
             if (_environmentsPersistentSource.TryTransitionEphemeralState(
                     environment.EnvironmentName,
-                    new[] { EphemeralEnvironmentStates.Provisioning },
+                    new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
                     EphemeralEnvironmentStates.Testing,
                     expectedEnvironmentId))
             {
@@ -429,7 +395,72 @@ namespace Dorc.Monitor.RequestProcessors
             }
         }
 
-        private bool HasExistingValidationChildRequest(string environmentName, int sourceRequestId)
+        private bool EnsureDeferredValidationChildSubmitted(
+            EnvironmentApiModel environment,
+            DeploymentRequestDetail requestDetail,
+            DeploymentRequestApiModel sourceRequest,
+            IReadOnlyList<string> deferredValidationTokens,
+            string attemptKey,
+            int? expectedEnvironmentId)
+        {
+            if (HasExistingValidationChildRequest(environment.EnvironmentName, sourceRequest.Id, attemptKey))
+            {
+                _logger.LogInformation(
+                    "Deferred validation child request already exists for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}, AttemptKey: {AttemptKey}); skipping duplicate submission.",
+                    environment.EnvironmentName,
+                    environment.EnvironmentId,
+                    attemptKey);
+                return true;
+            }
+
+            try
+            {
+                SubmitDeferredValidationRequest(environment, requestDetail, sourceRequest, deferredValidationTokens, attemptKey);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to submit deferred validation request for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}); marking ProvisionFailed without transitioning to Testing.",
+                    environment.EnvironmentName,
+                    environment.EnvironmentId);
+                TryMarkProvisionFailed(environment, expectedEnvironmentId);
+                return false;
+            }
+        }
+
+        private void TryMarkProvisionFailed(EnvironmentApiModel environment, int? expectedEnvironmentId)
+        {
+            if (_environmentsPersistentSource.TryTransitionEphemeralState(
+                    environment.EnvironmentName,
+                    new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
+                    EphemeralEnvironmentStates.ProvisionFailed,
+                    expectedEnvironmentId))
+            {
+                environment.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Skipped transitioning ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}) to ProvisionFailed; environment state was left unchanged (e.g., concurrent TearingDown).",
+                    environment.EnvironmentName,
+                    environment.EnvironmentId);
+            }
+        }
+
+        private static bool IsTeardownState(string? ephemeralState) =>
+            string.Equals(ephemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ephemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ephemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase);
+
+        private static string BuildValidationAttemptKey(DeploymentRequestApiModel sourceRequest)
+        {
+            var attemptTimestamp = sourceRequest.StartedTime ?? sourceRequest.RequestedTime ?? DateTimeOffset.MinValue;
+            return FormattableString.Invariant($"{sourceRequest.Id}:{attemptTimestamp.UtcDateTime.Ticks}");
+        }
+
+        private bool HasExistingValidationChildRequest(string environmentName, int sourceRequestId, string attemptKey)
         {
             if (string.IsNullOrWhiteSpace(environmentName) || sourceRequestId <= 0)
             {
@@ -438,15 +469,17 @@ namespace Dorc.Monitor.RequestProcessors
 
             return _requestsPersistentSource.HasRequestWithProperty(
                 environmentName,
-                TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
-                sourceRequestId.ToString(CultureInfo.InvariantCulture));
+                TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName,
+                attemptKey,
+                excludeFailedAndCancelled: true);
         }
 
         private void SubmitDeferredValidationRequest(
             EnvironmentApiModel environment,
             DeploymentRequestDetail requestDetail,
             DeploymentRequestApiModel sourceRequest,
-            IReadOnlyList<string> deferredValidationTokens)
+            IReadOnlyList<string> deferredValidationTokens,
+            string attemptKey)
         {
             var resolvedComponentNames = ResolveDeferredValidationComponentNames(
                 environment.EnvironmentName,
@@ -455,7 +488,8 @@ namespace Dorc.Monitor.RequestProcessors
             var validationProperties = BuildDeferredValidationProperties(
                 requestDetail,
                 environment.EnvironmentId,
-                sourceRequest.Id);
+                sourceRequest.Id,
+                attemptKey);
             var userName = !string.IsNullOrWhiteSpace(sourceRequest.UserName)
                 ? sourceRequest.UserName
                 : "system:ephemeral-validation";
@@ -565,7 +599,7 @@ namespace Dorc.Monitor.RequestProcessors
 
             return IsUsableDropLocation(deferredBuildUrl)
                 ? deferredBuildUrl!.Trim()
-                : CatalogBundledSentinel;
+                : CatalogSentinels.BundledCatalogPrefix;
         }
 
         private static string ResolveValidationBuildUri(string? sourceBuildUri, string? deferredBuildUrl)
@@ -584,7 +618,8 @@ namespace Dorc.Monitor.RequestProcessors
         private static List<PropertyPair> BuildDeferredValidationProperties(
             DeploymentRequestDetail requestDetail,
             int environmentId,
-            int sourceRequestId)
+            int sourceRequestId,
+            string attemptKey)
         {
             var validationProperties = requestDetail.Properties
                 .Where(p => !string.Equals(p.Name, TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, StringComparison.OrdinalIgnoreCase) &&
@@ -592,7 +627,8 @@ namespace Dorc.Monitor.RequestProcessors
                             !string.Equals(p.Name, TerraformDestroyOperationConstants.DeferredValidationBuildUrlPropertyName, StringComparison.OrdinalIgnoreCase) &&
                             !string.Equals(p.Name, TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, StringComparison.OrdinalIgnoreCase) &&
                             !string.Equals(p.Name, TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, StringComparison.OrdinalIgnoreCase))
+                            !string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(p.Name, TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             validationProperties.Add(new PropertyPair(
@@ -604,6 +640,9 @@ namespace Dorc.Monitor.RequestProcessors
             validationProperties.Add(new PropertyPair(
                 TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName,
                 sourceRequestId.ToString(CultureInfo.InvariantCulture)));
+            validationProperties.Add(new PropertyPair(
+                TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName,
+                attemptKey));
 
             return validationProperties;
         }
@@ -752,8 +791,8 @@ namespace Dorc.Monitor.RequestProcessors
         private static bool IsCatalogSentinelValue(string? value)
         {
             return string.IsNullOrWhiteSpace(value) ||
-                   string.Equals(value, CatalogBundledSentinel, StringComparison.OrdinalIgnoreCase) ||
-                   value.StartsWith(CatalogSchemePrefix, StringComparison.OrdinalIgnoreCase);
+                   string.Equals(value, CatalogSentinels.BundledCatalogPrefix, StringComparison.OrdinalIgnoreCase) ||
+                   value.StartsWith(CatalogSentinels.CatalogSchemePrefix, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string NormalizeBuildUriValue(string? rawBuildUrl)
@@ -764,9 +803,8 @@ namespace Dorc.Monitor.RequestProcessors
             }
 
             var trimmed = rawBuildUrl.Trim();
-            var match = BuildIdRegex.Match(trimmed);
-            return match.Success
-                ? $"vstfs:///Build/Build/{match.Groups[1].Value}"
+            return TryExtractBuildId(trimmed, out var buildId)
+                ? FormattableString.Invariant($"vstfs:///Build/Build/{buildId}")
                 : trimmed;
         }
 
@@ -785,8 +823,31 @@ namespace Dorc.Monitor.RequestProcessors
 
             return !((trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                       trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
-                     BuildIdRegex.IsMatch(trimmed) &&
+                     TryExtractBuildId(trimmed, out _) &&
                      !trimmed.Contains("/artifacts", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool TryExtractBuildId(string rawBuildUrl, out int buildId)
+        {
+            if (CatalogSentinels.TryParseBuildIdFromUri(rawBuildUrl, out buildId))
+            {
+                return true;
+            }
+
+            if (Uri.TryCreate(rawBuildUrl, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Query))
+            {
+                foreach (var segment in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (segment.StartsWith("buildId=", StringComparison.OrdinalIgnoreCase) &&
+                        int.TryParse(segment["buildId=".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out buildId))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            buildId = 0;
+            return false;
         }
 
         internal static int? GetExpectedEphemeralEnvironmentId(DeploymentRequestDetail? requestDetail)

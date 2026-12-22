@@ -972,5 +972,45 @@ namespace Dorc.Core.Tests
                 """;
             Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(nonStringModeWithEmptyInstancesState));
         }
+
+        [TestMethod]
+        [DataRow(5)]
+        [DataRow(0)]
+        [DataRow(-1)]
+        public async Task DeleteStateBlobAsync_UnsupportedStateVersion_FailsClosedAndDoesNotDelete(int unsupportedVersion)
+        {
+            var stateJson = $"{{\"version\":{unsupportedVersion},\"resources\":[]}}";
+            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(stateJson));
+
+            var deleteCalled = false;
+            var cleaner = new TerraformStateBlobCleaner(
+                NullLogger.Instance,
+                null,
+                new HttpClient(new DelegateHttpMessageHandler((req, _) =>
+                {
+                    if (req.Method == HttpMethod.Get)
+                    {
+                        var resp = new HttpResponseMessage(HttpStatusCode.OK)
+                        {
+                            Content = new StringContent(stateJson, Encoding.UTF8, "application/json")
+                        };
+                        resp.Headers.ETag = new EntityTagHeaderValue("\"0x8D1\"");
+                        return Task.FromResult(resp);
+                    }
+
+                    if (req.Method == HttpMethod.Delete)
+                    {
+                        deleteCalled = true;
+                    }
+
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Accepted));
+                })),
+                key => key == "ARM_ACCESS_TOKEN" ? "tok" : null);
+
+            var result = await cleaner.DeleteStateBlobAsync("stvalid01", "tfstate", "proj/comp/env.tfstate");
+            Assert.AreEqual(TerraformStateBlobCleanupOutcome.Failed, result.Outcome);
+            Assert.IsFalse(result.BlobRemoved);
+            Assert.IsFalse(deleteCalled);
+        }
     }
 }
