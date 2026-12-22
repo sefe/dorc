@@ -3278,8 +3278,16 @@ namespace Dorc.Core.Tests
 
             Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty(
                 TerraformDestroyOperationConstants.ValidationParentAttemptKeyPropertyName));
+            Assert.IsTrue(CatalogSentinels.TryParseBuildIdFromUri("vstfs:///Build/Build/12345", out var vstsBuildId));
+            Assert.AreEqual(12345, vstsBuildId);
             Assert.IsTrue(CatalogSentinels.TryParseBuildIdFromUri("https://dev.azure.com/org/proj/_apis/build/Builds/12345?api-version=7.0", out var parsedBuildId));
             Assert.AreEqual(12345, parsedBuildId);
+            Assert.IsTrue(CatalogSentinels.TryParseBuildIdFromUri("https://dev.azure.com/org/proj/_build/results?buildId=67890&view=results", out var webBuildId));
+            Assert.AreEqual(67890, webBuildId);
+            Assert.IsTrue(CatalogSentinels.TryParseBuildIdFromUri("https://dev.azure.com/org/proj/_build/results?view=logs&buildId=54321", out var querySecondBuildId));
+            Assert.AreEqual(54321, querySecondBuildId);
+            Assert.IsFalse(CatalogSentinels.TryParseBuildIdFromUri("https://files.example.com/builds/12345/app.zip", out _));
+            Assert.IsFalse(CatalogSentinels.TryParseBuildIdFromUri("https://example.com/page?buildId=12345", out _));
             Assert.IsFalse(CatalogSentinels.TryParseBuildIdFromUri("catalog://bundled", out _));
             Assert.IsTrue(TerraformRequestXmlInspector.HasExactPropertyValue(
                 childXml,

@@ -803,7 +803,7 @@ namespace Dorc.Monitor.RequestProcessors
             }
 
             var trimmed = rawBuildUrl.Trim();
-            return TryExtractBuildId(trimmed, out var buildId)
+            return CatalogSentinels.TryParseBuildIdFromUri(trimmed, out var buildId)
                 ? FormattableString.Invariant($"vstfs:///Build/Build/{buildId}")
                 : trimmed;
         }
@@ -823,31 +823,8 @@ namespace Dorc.Monitor.RequestProcessors
 
             return !((trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                       trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
-                     TryExtractBuildId(trimmed, out _) &&
+                     CatalogSentinels.TryParseBuildIdFromUri(trimmed, out _) &&
                      !trimmed.Contains("/artifacts", StringComparison.OrdinalIgnoreCase));
-        }
-
-        private static bool TryExtractBuildId(string rawBuildUrl, out int buildId)
-        {
-            if (CatalogSentinels.TryParseBuildIdFromUri(rawBuildUrl, out buildId))
-            {
-                return true;
-            }
-
-            if (Uri.TryCreate(rawBuildUrl, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Query))
-            {
-                foreach (var segment in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (segment.StartsWith("buildId=", StringComparison.OrdinalIgnoreCase) &&
-                        int.TryParse(segment["buildId=".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out buildId))
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            buildId = 0;
-            return false;
         }
 
         internal static int? GetExpectedEphemeralEnvironmentId(DeploymentRequestDetail? requestDetail)

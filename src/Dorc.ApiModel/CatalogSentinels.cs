@@ -10,7 +10,7 @@ namespace Dorc.ApiModel
         public const string CatalogSchemePrefix = "dorc-catalog://";
 
         private static readonly Regex BuildIdUriRegex = new Regex(
-            @"builds/(\d+)(?:$|[/?#])",
+            @"(?:^vstfs:///Build/Build/(?<id>\d+)(?:$|[/?#])|/_apis/build/builds/(?<id>\d+)(?:$|[/?#])|/_build/results\?(?:[^&#]*&)*buildId=(?<id>\d+)(?:$|[&#]))",
             RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant,
             TimeSpan.FromSeconds(1));
 
@@ -22,8 +22,8 @@ namespace Dorc.ApiModel
                 return false;
             }
 
-            var match = BuildIdUriRegex.Match(buildUri);
-            return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out buildId);
+            var match = BuildIdUriRegex.Match(buildUri.Trim());
+            return match.Success && int.TryParse(match.Groups["id"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out buildId);
         }
     }
 }

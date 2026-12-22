@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 using Dorc.Api.Interfaces;
 using Dorc.Api.Model;
 using Dorc.ApiModel;
@@ -336,12 +335,8 @@ namespace Dorc.Api.Ephemeral
                 return null;
             }
 
-            var match = Regex.Match(
-                rawBuildUrl,
-                @"(?:[?&]buildId=|/_apis/build/Builds/)(\d+)",
-                RegexOptions.IgnoreCase);
-            return match.Success
-                ? $"vstfs:///Build/Build/{match.Groups[1].Value}"
+            return CatalogSentinels.TryParseBuildIdFromUri(rawBuildUrl, out var buildId)
+                ? FormattableString.Invariant($"vstfs:///Build/Build/{buildId}")
                 : null;
         }
     }

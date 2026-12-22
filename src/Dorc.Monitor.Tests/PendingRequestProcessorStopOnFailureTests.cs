@@ -2210,6 +2210,8 @@ namespace Dorc.Monitor.Tests
             SetupOrderedComponents(components);
             mockPropertyEvaluator.Evaluate(Arg.Any<IVariableResolver>(), Arg.Any<string>())
                 .Returns(ci => new VariableValue { Value = ci.ArgAt<string>(1), Type = typeof(string) });
+            mockPropertyEvaluator.Evaluate(Arg.Any<Func<string, VariableValue?>>(), Arg.Any<string>())
+                .Returns(ci => new VariableValue { Value = ci.ArgAt<string>(1), Type = typeof(string) });
 
             IDictionary<string, VariableValue>? capturedProps = null;
             mockComponentProcessor.DeployComponentAsync(
