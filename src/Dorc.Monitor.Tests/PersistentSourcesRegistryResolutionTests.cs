@@ -40,6 +40,9 @@ namespace Dorc.Monitor.Tests
             Assert.IsNotNull(provider.GetRequiredService<IApiRegistrationsPersistentSource>());
             Assert.IsNotNull(provider.GetRequiredService<IEnvironmentTemplatesPersistentSource>());
             Assert.IsNotNull(provider.GetRequiredService<Dorc.Core.Terraform.IEphemeralTeardownPlanner>());
+            Assert.IsNotNull(provider.GetRequiredService<Dorc.Core.Terraform.ITerraformStateBlobCleaner>());
+            Assert.IsNotNull(provider.GetRequiredService<IEphemeralTeardownAlertDispatcher>());
+            Assert.IsNotNull(provider.GetRequiredService<IEphemeralDestroyBatchSubmitter>());
 
             var alertPublisher = provider.GetRequiredService<ITeardownFailureAlertPublisher>();
             Assert.IsNotNull(alertPublisher);

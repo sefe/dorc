@@ -365,6 +365,7 @@ export function formatTtlSummary(
 export interface ParsedBlueprintOverrides {
   globalOverrides: Record<string, string>;
   tierOverrides: Record<string, Record<string, string>>;
+  parseError?: string;
 }
 
 export function parseBlueprintOverridesJson(
@@ -376,7 +377,11 @@ export function parseBlueprintOverridesJson(
   try {
     const parsed = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { globalOverrides: {}, tierOverrides: {} };
+      return {
+        globalOverrides: {},
+        tierOverrides: {},
+        parseError: 'TierParameterOverridesJson must be a JSON object.'
+      };
     }
     const globalOverrides: Record<string, string> = {};
     const tierOverrides: Record<string, Record<string, string>> = {};
@@ -400,8 +405,13 @@ export function parseBlueprintOverridesJson(
       }
     }
     return { globalOverrides, tierOverrides };
-  } catch {
-    return { globalOverrides: {}, tierOverrides: {} };
+  } catch (err) {
+    const detail = err instanceof Error ? `: ${err.message}` : '';
+    return {
+      globalOverrides: {},
+      tierOverrides: {},
+      parseError: `Malformed TierParameterOverridesJson${detail}`
+    };
   }
 }
 

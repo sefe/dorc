@@ -823,14 +823,7 @@ namespace Dorc.Monitor
                 var pendingRequestProcessor = this.serviceProvider.GetService(typeof(IPendingRequestProcessor)) as IPendingRequestProcessor;
                 if (pendingRequestProcessor == null)
                     throw new ArgumentNullException(nameof(pendingRequestProcessor));
-                if (pendingRequestProcessor is IAsyncPendingRequestProcessor asyncPendingRequestProcessor)
-                {
-                    await asyncPendingRequestProcessor.ExecuteAsync(requestToExecute, requestCancellationToken, loggerFactory);
-                }
-                else
-                {
-                    pendingRequestProcessor.Execute(requestToExecute, requestCancellationToken, loggerFactory);
-                }
+                await pendingRequestProcessor.ExecuteAsync(requestToExecute, requestCancellationToken, loggerFactory);
             }
             catch (Exception exception)
             {

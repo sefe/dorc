@@ -12,6 +12,13 @@ namespace Dorc.Terraform.Catalog
             bool isEphemeral,
             bool isProd = false);
 
+        ParameterValidationResult Validate(
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string?> suppliedValues,
+            bool isEphemeral,
+            bool isProd,
+            IReadOnlyCollection<string>? inheritedSharedHostNames);
+
         IReadOnlyDictionary<string, string?> EnforceEphemeralInvariants(
             TerraformTemplateManifest manifest,
             IReadOnlyDictionary<string, string?> suppliedValues,

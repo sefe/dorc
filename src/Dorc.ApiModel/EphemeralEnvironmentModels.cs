@@ -19,6 +19,7 @@ namespace Dorc.ApiModel
         public const string EphemeralTargetStatePropertyName = "EphemeralTargetState";
         public const string DestroyOrderPreReversedPropertyName = "DOrcDestroyOrderPreReversed";
         public const string DestroyBatchCountPropertyName = "DOrcDestroyBatchCount";
+        public const string DestroyBatchCorrelationPropertyName = "DOrcDestroyBatchCorrelationId";
         public const string SiblingDestroyRequestIdsPropertyName = "DOrcSiblingDestroyRequestIds";
         public const string DestroyComponentIdsPropertyName = "DOrcDestroyComponentIds";
         public const string EphemeralEnvironmentIdPropertyName = "EphemeralEnvironmentId";
@@ -39,6 +40,7 @@ namespace Dorc.ApiModel
             EphemeralTargetStatePropertyName,
             DestroyOrderPreReversedPropertyName,
             DestroyBatchCountPropertyName,
+            DestroyBatchCorrelationPropertyName,
             SiblingDestroyRequestIdsPropertyName,
             DestroyComponentIdsPropertyName,
             EphemeralEnvironmentIdPropertyName,

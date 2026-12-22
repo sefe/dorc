@@ -24,10 +24,26 @@ namespace Dorc.Core.Terraform
 
         IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalNonProdRequests();
 
+        IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalRequestsForEnvironment(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null);
+
         bool HasActiveDestroyRequest(string environmentName);
+
+        bool HasActiveDestroyRequest(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests);
 
         IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(string environmentName);
 
+        IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests);
+
         bool HasInFlightCancellingNonDestroyRequests(string environmentName);
+
+        bool HasInFlightCancellingNonDestroyRequests(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests);
     }
 }

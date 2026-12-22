@@ -41,6 +41,8 @@ namespace Dorc.Monitor
         private readonly ITerraformCloudResourceRegistrar _cloudResourceRegistrar;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly ITemplateCatalog? _templateCatalog;
+        private readonly ITerraformStateBlobCleaner _stateBlobCleaner;
+        private static readonly HttpClient FallbackStateBlobCleanerHttpClient = new();
 
         [SupportedOSPlatform("windows")]
         internal Func<ProcessSecurityContextBuilder, ProcessSecurityContextBuilder.ProcessSecurityContext?> SecurityContextFactory { get; set; } = static b => b.Build();
@@ -66,7 +68,8 @@ namespace Dorc.Monitor
             IDatabasesPersistentSource databasesPersistentSource,
             IPropertiesPersistentSource propertiesPersistentSource,
             ITerraformCloudResourceRegistrar? cloudResourceRegistrar = null,
-            ITemplateCatalog? templateCatalog = null)
+            ITemplateCatalog? templateCatalog = null,
+            ITerraformStateBlobCleaner? stateBlobCleaner = null)
         {
             this.logger = logger;
             this._requestsPersistentSource = requestsPersistentSource;
@@ -79,6 +82,7 @@ namespace Dorc.Monitor
             this._projectsPersistentSource = projectsPersistentSource;
             _environmentsPersistentSource = environmentsPersistentSource;
             _templateCatalog = templateCatalog;
+            _stateBlobCleaner = stateBlobCleaner ?? new TerraformStateBlobCleaner(logger, FallbackStateBlobCleanerHttpClient);
             this._sourceConfigurator = new TerraformSourceConfigurator(logger, _configurationSettingsEngine, gitHubHostValidator);
             this._cloudResourceRegistrar = cloudResourceRegistrar ?? new TerraformCloudResourceRegistrar(
                 logger,
@@ -438,12 +442,13 @@ namespace Dorc.Monitor
                                 break;
 
                             case TerraformRunnerOperations.ApplyDestroyPlan:
-                                CompleteApplyDestroyPlan(
+                                await CompleteApplyDestroyPlanAsync(
                                     component,
                                     deploymentResult,
                                     environmentName,
                                     sourceArchiveFilePath,
                                     postApplyOutcome!,
+                                    scriptGroup,
                                     cancellationToken);
                                 break;
                         }
@@ -619,12 +624,13 @@ namespace Dorc.Monitor
             logger.LogInformation("Terraform plan applied for component {Component}. Completed.", component.ComponentName);
         }
 
-        internal void CompleteApplyDestroyPlan(
+        internal async Task CompleteApplyDestroyPlanAsync(
             ComponentApiModel component,
             DeploymentResultApiModel deploymentResult,
             string environmentName,
             string sourceArchiveFilePath,
             Dorc.PersistentData.Model.TerraformDeploymentOutcome postApplyOutcome,
+            ScriptGroup? scriptGroup,
             CancellationToken cancellationToken)
         {
             var targetEnvironmentId = _environmentsPersistentSource.GetEnvironment(environmentName)?.EnvironmentId ?? 0;
@@ -673,6 +679,30 @@ namespace Dorc.Monitor
             }
 
             _requestsPersistentSource.SaveTerraformDeploymentOutcome(postApplyOutcome);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var cleanupResult = await _stateBlobCleaner.DeleteStateBlobAsync(
+                scriptGroup?.TerraformStateStorageAccount,
+                scriptGroup?.TerraformStateContainerName,
+                scriptGroup?.TerraformStateKey,
+                scriptGroup?.CommonProperties,
+                cancellationToken);
+
+            if (!cleanupResult.Succeeded)
+            {
+                logger.LogError(
+                    "Failed to delete Terraform state blob '{StateKey}' from storage account '{StorageAccount}' container '{ContainerName}' for component '{Component}' in environment '{Environment}' (result {DeploymentResultId}): outcome {Outcome}, reason: {Reason}.",
+                    scriptGroup?.TerraformStateKey,
+                    scriptGroup?.TerraformStateStorageAccount,
+                    scriptGroup?.TerraformStateContainerName,
+                    component.ComponentName,
+                    environmentName,
+                    deploymentResult.Id,
+                    cleanupResult.Outcome,
+                    cleanupResult.Reason);
+                throw new InvalidOperationException(
+                    $"Failed to delete Terraform state blob '{scriptGroup?.TerraformStateKey}' for component '{component.ComponentName}': {cleanupResult.Reason ?? cleanupResult.Outcome.ToString()}");
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             _requestsPersistentSource.UpdateResultStatus(

@@ -551,16 +551,111 @@ namespace Dorc.Terraform.Catalog.Tests
                 isEphemeral: true);
             Assert.IsTrue(reuseHost.IsValid);
 
-            // create_service = true against a dedicated host is allowed.
-            var dedicatedHost = validator.Validate(
+            // create_service = true against an ephemeral-scoped dedicated host is allowed on ephemeral environments.
+            var dedicatedEphemeralHost = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "dedicated-pg-eph-01",
+                },
+                isEphemeral: true);
+            Assert.IsTrue(dedicatedEphemeralHost.IsValid);
+
+            // create_service = true against a non-ephemeral dedicated host is allowed on non-ephemeral higher tiers.
+            var dedicatedQaHost = validator.Validate(
                 manifest,
                 new Dictionary<string, string?>
                 {
                     ["create_service"] = "true",
                     ["service_name"] = "dedicated-pg-qa-01",
                 },
-                isEphemeral: true);
-            Assert.IsTrue(dedicatedHost.IsValid);
+                isEphemeral: false);
+            Assert.IsTrue(dedicatedQaHost.IsValid);
+        }
+
+        [TestMethod]
+        public void ValidateHostIsolation_RejectsInheritedSharedHostsAndNonEphemeralLowTierServiceNames()
+        {
+            var manifest = Manifest(
+                Param("create_service", TerraformParameterType.Bool, required: false) with { Default = "true" },
+                Param("service_name", TerraformParameterType.String, required: false),
+                Param("environment_tier", TerraformParameterType.String, required: false),
+                Param("tier", TerraformParameterType.String, required: false));
+
+            var inheritedHosts = new[] { " ", "parent-aiven-pg-01", "shared-ch-cluster" };
+
+            // Inherited base-environment shared host name rejected (case-insensitive) even when not ephemeral
+            var inheritedReject = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "PARENT-AIVEN-PG-01",
+                },
+                isProd: false,
+                isEphemeral: false,
+                inheritedSharedHostNames: inheritedHosts);
+            Assert.IsFalse(inheritedReject.IsValid);
+            Assert.IsTrue(inheritedReject.Errors.Any(e =>
+                e.ParameterName == "create_service" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+            // create_service = false against inherited host is allowed
+            var inheritedReuse = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "false",
+                    ["service_name"] = "parent-aiven-pg-01",
+                },
+                isProd: false,
+                isEphemeral: true,
+                inheritedSharedHostNames: inheritedHosts);
+            Assert.IsTrue(inheritedReuse.IsValid);
+
+            // Ephemeral / low tiers reject blank service_name, shared host suffixes, and names without an ephemeral token
+            foreach (var lowTier in new[] { "dv", "ephemeral", "ephemeral-shared", "ephemeral-s" })
+            {
+                var missingName = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["environment_tier"] = lowTier,
+                    },
+                    isEphemeral: false);
+                Assert.IsFalse(missingName.IsValid, $"Missing service_name should be rejected for tier '{lowTier}'");
+
+                foreach (var badHost in new[] { "pg-shared", "pg-dev", "pg-non-prod", "pg-nonprod", "pg-prod", "pg-uat", "pg-sit", "dedicated-pg-qa-01" })
+                {
+                    var rejected = validator.Validate(
+                        manifest,
+                        new Dictionary<string, string?>
+                        {
+                            ["create_service"] = "true",
+                            ["service_name"] = badHost,
+                            ["tier"] = lowTier,
+                        },
+                        isEphemeral: false);
+                    Assert.IsFalse(rejected.IsValid, $"Host '{badHost}' should be rejected for tier '{lowTier}'");
+                }
+
+                foreach (var goodHost in new[] { "pg-eph-42", "ch-ephemeral-01", "pg-pr-990", "svc-sandbox-7" })
+                {
+                    var allowed = validator.Validate(
+                        manifest,
+                        new Dictionary<string, string?>
+                        {
+                            ["create_service"] = "true",
+                            ["service_name"] = goodHost,
+                            ["environment_tier"] = lowTier,
+                        },
+                        isProd: false,
+                        isEphemeral: true,
+                        inheritedSharedHostNames: inheritedHosts);
+                    Assert.IsTrue(allowed.IsValid, $"Host '{goodHost}' should be allowed for tier '{lowTier}'");
+                }
+            }
         }
 
         [TestMethod]

@@ -22,26 +22,29 @@ namespace Dorc.Api.Ephemeral
     public sealed class EphemeralCatalogSchemaProvider : IEphemeralCatalogSchemaProvider
     {
         private readonly IProjectsPersistentSource _projectsPersistentSource;
-        private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IEnvironmentTemplatesPersistentSource _environmentTemplatesPersistentSource;
         private readonly ITemplateCatalog _templateCatalog;
         private readonly IEphemeralAccessAuthorizer _authorizer;
         private readonly IEphemeralParameterResolver _parameterResolver;
+        private readonly IEphemeralProvisionPlanBuilder _planBuilder;
+        private readonly IEphemeralBlueprintCapture _blueprintCapture;
 
         public EphemeralCatalogSchemaProvider(
             IProjectsPersistentSource projectsPersistentSource,
-            IEnvironmentsPersistentSource environmentsPersistentSource,
             IEnvironmentTemplatesPersistentSource environmentTemplatesPersistentSource,
             ITemplateCatalog templateCatalog,
             IEphemeralAccessAuthorizer authorizer,
-            IEphemeralParameterResolver parameterResolver)
+            IEphemeralParameterResolver parameterResolver,
+            IEphemeralProvisionPlanBuilder planBuilder,
+            IEphemeralBlueprintCapture blueprintCapture)
         {
             _projectsPersistentSource = projectsPersistentSource;
-            _environmentsPersistentSource = environmentsPersistentSource;
             _environmentTemplatesPersistentSource = environmentTemplatesPersistentSource;
             _templateCatalog = templateCatalog;
             _authorizer = authorizer;
             _parameterResolver = parameterResolver;
+            _planBuilder = planBuilder;
+            _blueprintCapture = blueprintCapture;
         }
 
         public async Task<EphemeralOutcome<EnvironmentBlueprintSchemaContextApiModel>> GetSchemaContextAsync(
@@ -98,7 +101,10 @@ namespace Dorc.Api.Ephemeral
                 response.Components.Add(schema);
             }
 
-            PopulateTemplateHealth(project, allComponents, manifestByComponentId, user, response);
+            var templates = _environmentTemplatesPersistentSource.GetTemplatesForProject(project.ProjectId)
+                ?? Array.Empty<EnvironmentTemplateApiModel>();
+            response.TemplateHealth.AddRange(
+                _blueprintCapture.EvaluateTemplateHealth(project, templates, allComponents, manifestByComponentId, user));
             return EphemeralOutcome<EnvironmentBlueprintSchemaContextApiModel>.Ok(response);
         }
 
@@ -125,7 +131,7 @@ namespace Dorc.Api.Ephemeral
                 return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.Forbidden();
             }
 
-            var templateOutcome = ResolveTemplateForPreview(request);
+            var templateOutcome = _planBuilder.ResolveProjectTemplate(request.ProjectId, request.TemplateId);
             if (templateOutcome.Kind != EphemeralOutcomeKind.Ok)
             {
                 return new EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>(
@@ -242,138 +248,6 @@ namespace Dorc.Api.Ephemeral
             };
         }
 
-        private void PopulateTemplateHealth(
-            ProjectApiModel project,
-            List<ComponentApiModel> allComponents,
-            Dictionary<int, TerraformTemplateManifest?> manifestByComponentId,
-            ClaimsPrincipal user,
-            EnvironmentBlueprintSchemaContextApiModel response)
-        {
-            var componentById = allComponents.ToDictionary(c => c.ComponentId!.Value);
-            var templates = _environmentTemplatesPersistentSource.GetTemplatesForProject(project.ProjectId)
-                ?? Array.Empty<EnvironmentTemplateApiModel>();
-
-            foreach (var template in templates)
-            {
-                var warnings = EvaluateTemplateHealthWarnings(project, template, componentById, manifestByComponentId, user);
-                response.TemplateHealth.Add(new EnvironmentBlueprintHealthStatusApiModel
-                {
-                    TemplateId = template.Id,
-                    TemplateName = template.Name,
-                    IsHealthy = warnings.Count == 0,
-                    Warnings = warnings
-                });
-            }
-        }
-
-        private List<string> EvaluateTemplateHealthWarnings(
-            ProjectApiModel project,
-            EnvironmentTemplateApiModel template,
-            Dictionary<int, ComponentApiModel> componentById,
-            Dictionary<int, TerraformTemplateManifest?> manifestByComponentId,
-            ClaimsPrincipal user)
-        {
-            var warnings = new List<string>();
-            var referencedIds = (template.ProvisionComponentIds ?? Array.Empty<int>())
-                .Concat(template.ValidationComponentIds ?? Array.Empty<int>())
-                .Distinct();
-
-            foreach (var compId in referencedIds)
-            {
-                CheckReferencedComponentHealth(project.ProjectName, compId, componentById, manifestByComponentId, warnings);
-            }
-
-            CheckBaseEnvironmentHealth(template.BaseEnvironmentId, user, warnings);
-            CheckOverridesJsonHealth(template.TierParameterOverridesJson, warnings);
-            return warnings;
-        }
-
-        private static void CheckReferencedComponentHealth(
-            string projectName,
-            int compId,
-            Dictionary<int, ComponentApiModel> componentById,
-            Dictionary<int, TerraformTemplateManifest?> manifestByComponentId,
-            List<string> warnings)
-        {
-            if (!componentById.TryGetValue(compId, out var comp))
-            {
-                warnings.Add($"Component ID {compId} is missing from project '{projectName}'.");
-                return;
-            }
-
-            if (comp.IsEnabled == false)
-            {
-                warnings.Add($"Component '{comp.ComponentName}' (ID {compId}) is disabled.");
-            }
-
-            if (EphemeralParameterResolver.IsCatalogTerraformComponent(comp) &&
-                manifestByComponentId.TryGetValue(compId, out var resolvedManifest) &&
-                resolvedManifest is null)
-            {
-                warnings.Add($"Catalog manifest '{comp.TerraformTemplateName}@{comp.TerraformTemplateVersion}' for component '{comp.ComponentName}' could not be resolved.");
-            }
-        }
-
-        private void CheckBaseEnvironmentHealth(int? baseEnvironmentId, ClaimsPrincipal user, List<string> warnings)
-        {
-            if (!baseEnvironmentId.HasValue)
-            {
-                return;
-            }
-
-            var baseEnv = _environmentsPersistentSource.GetEnvironment(baseEnvironmentId.Value, user)
-                ?? _environmentsPersistentSource.GetEnvironment(baseEnvironmentId.Value);
-            if (baseEnv is null)
-            {
-                warnings.Add($"Base environment (ID {baseEnvironmentId.Value}) no longer exists.");
-            }
-            else if (baseEnv.EnvironmentIsProd || baseEnv.IsEphemeral)
-            {
-                warnings.Add($"Base environment '{baseEnv.EnvironmentName}' cannot be a production or ephemeral environment.");
-            }
-        }
-
-        private static void CheckOverridesJsonHealth(string? overridesJson, List<string> warnings)
-        {
-            if (string.IsNullOrWhiteSpace(overridesJson))
-            {
-                return;
-            }
-
-            try
-            {
-                _ = EphemeralParameterResolver.ExtractOverrideKeys(overridesJson);
-            }
-            catch (ArgumentException)
-            {
-                warnings.Add("TierParameterOverridesJson is not valid JSON.");
-            }
-        }
-
-        private EphemeralOutcome<EnvironmentTemplateApiModel?> ResolveTemplateForPreview(
-            EphemeralEnvironmentTierPreviewRequestApiModel request)
-        {
-            if (!request.TemplateId.HasValue)
-            {
-                return EphemeralOutcome<EnvironmentTemplateApiModel?>.Ok(null);
-            }
-
-            var template = _environmentTemplatesPersistentSource.GetTemplateById(request.TemplateId.Value);
-            if (template is null)
-            {
-                return EphemeralOutcome<EnvironmentTemplateApiModel?>.NotFound(
-                    $"Environment template with ID {request.TemplateId.Value} was not found.");
-            }
-
-            if (template.ProjectId != request.ProjectId)
-            {
-                return EphemeralOutcome<EnvironmentTemplateApiModel?>.BadRequest(
-                    "Template does not belong to the specified project.");
-            }
-
-            return EphemeralOutcome<EnvironmentTemplateApiModel?>.Ok(template);
-        }
-
         private async Task<EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>> BuildTierPreviewResponseAsync(
             EphemeralEnvironmentTierPreviewRequestApiModel request,
             ProjectApiModel project,
@@ -386,23 +260,11 @@ namespace Dorc.Api.Ephemeral
                 return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(tierError);
             }
 
-            Dictionary<string, string?> mergedOverrides;
-            HashSet<string> templateOverrideKeys;
-            try
+            var overridesOutcome = _planBuilder.MergeAndValidateOverrides(template, request.ParameterOverrides, resolvedTier);
+            if (overridesOutcome.Kind != EphemeralOutcomeKind.Ok)
             {
-                mergedOverrides = EphemeralParameterResolver.MergeParameterOverrides(
-                    template?.TierParameterOverridesJson, request.ParameterOverrides, resolvedTier);
-                templateOverrideKeys = EphemeralParameterResolver.ExtractOverrideKeys(template?.TierParameterOverridesJson);
-            }
-            catch (ArgumentException ex)
-            {
-                return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(ex.Message);
-            }
-
-            if (templateOverrideKeys.Any(EphemeralParameterResolver.IsLikelySensitiveParameterName))
-            {
-                return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(
-                    EphemeralParameterResolver.SensitiveOverrideRejectedMessage);
+                return new EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>(
+                    overridesOutcome.Kind, ErrorMessage: overridesOutcome.ErrorMessage);
             }
 
             var baseEnvironmentId = _parameterResolver.ResolveEffectiveBaseEnvironmentId(request.BaseEnvironmentId, template);
@@ -418,9 +280,38 @@ namespace Dorc.Api.Ephemeral
                 : request.EnvironmentName.Trim().ReplaceLineEndings(string.Empty);
             var targetComponents = ResolvePreviewTargetComponents(project.ProjectId, template);
 
-            return await EvaluateComponentPreviewsAsync(
-                project, envName, resolvedTier, baseEnvironmentId, request.ParameterOverrides,
-                mergedOverrides, templateOverrideKeys, targetComponents, user, cancellationToken);
+            var preparedOutcome = await _planBuilder.PrepareCatalogInputsAsync(
+                project, envName, resolvedTier, baseEnvironmentId, overridesOutcome.Value!, targetComponents, user, cancellationToken);
+            if (preparedOutcome.Kind != EphemeralOutcomeKind.Ok)
+            {
+                return new EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>(
+                    preparedOutcome.Kind, ErrorMessage: preparedOutcome.ErrorMessage);
+            }
+
+            var prepared = preparedOutcome.Value!;
+            var unknownOverride = EphemeralParameterResolver.FindUnmatchedOverrideKey(
+                request.ParameterOverrides,
+                overridesOutcome.Value!.MergedOverrides,
+                prepared.Select(x => (x.Component, x.Manifest)).ToList());
+            if (unknownOverride is not null)
+            {
+                return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(
+                    $"Parameter override '{unknownOverride}' does not match any target component parameter.");
+            }
+
+            var response = new EphemeralEnvironmentTierPreviewResponseApiModel
+            {
+                EnvironmentTier = resolvedTier,
+                IsEphemeral = true
+            };
+            foreach (var item in prepared)
+            {
+                item.Preview.ResolvedParameters = EphemeralParameterResolver.RedactSensitiveParameters(
+                    item.Manifest, item.Preview.ResolvedParameters);
+                response.ComponentPreviews.Add(item.Preview);
+            }
+
+            return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.Ok(response);
         }
 
         private List<ComponentApiModel> ResolvePreviewTargetComponents(int projectId, EnvironmentTemplateApiModel? template)
@@ -437,74 +328,6 @@ namespace Dorc.Api.Ephemeral
             }
 
             return targetComponents;
-        }
-
-        private async Task<EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>> EvaluateComponentPreviewsAsync(
-            ProjectApiModel project,
-            string envName,
-            string resolvedTier,
-            int? baseEnvironmentId,
-            IDictionary<string, string>? requestOverrides,
-            Dictionary<string, string?> mergedOverrides,
-            HashSet<string> templateOverrideKeys,
-            List<ComponentApiModel> targetComponents,
-            ClaimsPrincipal user,
-            CancellationToken cancellationToken)
-        {
-            var response = new EphemeralEnvironmentTierPreviewResponseApiModel
-            {
-                EnvironmentTier = resolvedTier,
-                IsEphemeral = true
-            };
-            var resolvedCatalogComponents = new List<(ComponentApiModel Component, TerraformTemplateManifest Manifest)>();
-
-            foreach (var component in targetComponents.Where(EphemeralParameterResolver.IsCatalogTerraformComponent))
-            {
-                var manifest = await _templateCatalog.GetAsync(
-                    component.TerraformTemplateName, component.TerraformTemplateVersion, cancellationToken);
-                if (manifest is null)
-                {
-                    if (mergedOverrides.Count > 0)
-                    {
-                        return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(
-                            $"Catalog template manifest '{component.TerraformTemplateName}@{component.TerraformTemplateVersion}' could not be resolved to validate parameter overrides.");
-                    }
-
-                    continue;
-                }
-
-                if (manifest.Parameters.Any(p => p.Sensitive && templateOverrideKeys.Any(k =>
-                    EphemeralParameterResolver.DoesOverrideKeyTargetParameter(k, component.ComponentName, p.Name))))
-                {
-                    return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(
-                        EphemeralParameterResolver.SensitiveOverrideRejectedMessage);
-                }
-
-                resolvedCatalogComponents.Add((component, manifest));
-                var baseInputs = _parameterResolver.GetBaseEnvironmentParameterValues(
-                    component.ComponentId!.Value, baseEnvironmentId, user, out _);
-                var preview = _parameterResolver.BuildComponentPreview(
-                    component, manifest, envName, project, resolvedTier, mergedOverrides, baseInputs);
-                var validationError = _parameterResolver.ValidateResolvedComponentParameters(
-                    component, manifest, preview.ResolvedParameters);
-                if (validationError is not null)
-                {
-                    return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(validationError);
-                }
-
-                preview.ResolvedParameters = EphemeralParameterResolver.RedactSensitiveParameters(manifest, preview.ResolvedParameters);
-                response.ComponentPreviews.Add(preview);
-            }
-
-            var unknownOverride = EphemeralParameterResolver.FindUnmatchedOverrideKey(
-                requestOverrides, mergedOverrides, resolvedCatalogComponents);
-            if (unknownOverride is not null)
-            {
-                return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.BadRequest(
-                    $"Parameter override '{unknownOverride}' does not match any target component parameter.");
-            }
-
-            return EphemeralOutcome<EphemeralEnvironmentTierPreviewResponseApiModel>.Ok(response);
         }
     }
 }

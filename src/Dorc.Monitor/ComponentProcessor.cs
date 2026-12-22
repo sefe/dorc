@@ -336,7 +336,7 @@ namespace Dorc.Monitor
                 if (IsUserRequestedCancellation(requestId))
                 {
                     deploymentResultStatus = DeploymentResultStatus.Cancelled;
-                    _logger.LogInformation($"Processing of the component '{component.ComponentName}' is cancelled.");
+                    _logger.LogInformation("Processing of the component '{ComponentName}' is cancelled.", component.ComponentName);
                 }
                 else
                 {

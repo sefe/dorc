@@ -12,16 +12,6 @@ namespace Dorc.PersistentData.Sources
 {
     public class EnvironmentTemplatesPersistentSource : IEnvironmentTemplatesPersistentSource
     {
-        private static readonly HashSet<string> DisallowedDefaultTiers = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "pr",
-            "dr",
-            "prd",
-            "live",
-            "prod",
-            "production"
-        };
-
         private readonly IDeploymentContextFactory _contextFactory;
         private readonly ILogger<EnvironmentTemplatesPersistentSource> _logger;
 
@@ -294,9 +284,9 @@ namespace Dorc.PersistentData.Sources
                 throw new ArgumentException("MaxTtlMinutes must be greater than or equal to DefaultTtlMinutes.", nameof(model));
             }
 
-            if (model.MaxTtlMinutes > 10080)
+            if (model.MaxTtlMinutes > EphemeralEnvironmentPolicy.AbsoluteMaxTtlMinutes)
             {
-                throw new ArgumentException("MaxTtlMinutes cannot exceed 10080 minutes (7 days).", nameof(model));
+                throw new ArgumentException($"MaxTtlMinutes cannot exceed {EphemeralEnvironmentPolicy.AbsoluteMaxTtlMinutes} minutes (7 days).", nameof(model));
             }
 
             if (!string.IsNullOrWhiteSpace(model.TierParameterOverridesJson))
@@ -316,7 +306,7 @@ namespace Dorc.PersistentData.Sources
             }
 
             var tier = NormalizeTier(model.DefaultTier);
-            if (DisallowedDefaultTiers.Contains(tier))
+            if (EphemeralEnvironmentPolicy.IsBlockedProductionTier(tier))
             {
                 throw new ArgumentException($"DefaultTier cannot be a production tier ('{model.DefaultTier}').", nameof(model));
             }

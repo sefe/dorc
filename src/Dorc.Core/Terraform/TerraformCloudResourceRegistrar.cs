@@ -56,24 +56,49 @@ namespace Dorc.Core.Terraform
 
         public void DeregisterEnvironmentResources(int environmentId, int? deploymentResultId = null)
         {
-            if (environmentId <= 0)
+            if (environmentId <= 0 || _requestsPersistentSource is null)
             {
                 return;
             }
 
             _cloudResourcesPersistentSource.ExecuteMutation(() =>
             {
-                var scopedProvenance = _requestsPersistentSource?.GetTerraformInventoryForEnvironment(environmentId, deploymentResultId)
+                var scopedProvenance = _requestsPersistentSource.GetTerraformInventoryForEnvironment(environmentId, deploymentResultId)
                     ?? Array.Empty<TerraformInventoryProvenanceApiModel>();
                 var allEnvironmentProvenance = deploymentResultId.HasValue
-                    ? (_requestsPersistentSource?.GetTerraformInventoryForEnvironment(environmentId, null)
+                    ? (_requestsPersistentSource.GetTerraformInventoryForEnvironment(environmentId, null)
                         ?? Array.Empty<TerraformInventoryProvenanceApiModel>())
                     : scopedProvenance;
 
                 var usedFallback = deploymentResultId.HasValue && scopedProvenance.Count == 0;
-                var provenanceRows = usedFallback
-                    ? ResolveFallbackProvenance(allEnvironmentProvenance, deploymentResultId!.Value)
-                    : scopedProvenance;
+                int? fallbackComponentId = null;
+                IReadOnlyList<TerraformInventoryProvenanceApiModel> provenanceRows;
+                if (usedFallback)
+                {
+                    fallbackComponentId = ResolveComponentIdForResult(deploymentResultId!.Value);
+                    provenanceRows = fallbackComponentId.HasValue
+                        ? allEnvironmentProvenance
+                            .Where(p => p.ComponentId == fallbackComponentId.Value)
+                            .ToList()
+                        : Array.Empty<TerraformInventoryProvenanceApiModel>();
+
+                    if (!fallbackComponentId.HasValue && allEnvironmentProvenance.Count > 0)
+                    {
+                        logger.LogWarning(
+                            "Skipping Terraform resource deregistration fallback for environment {EnvironmentId} result {DeploymentResultId}: component identity could not be resolved from provenance, result, or receipt.",
+                            environmentId,
+                            deploymentResultId.Value);
+                    }
+                }
+                else
+                {
+                    provenanceRows = scopedProvenance;
+                }
+
+                if (provenanceRows.Count == 0)
+                {
+                    return 0;
+                }
 
                 var remainingSameEnvProvenance = deploymentResultId.HasValue
                     ? allEnvironmentProvenance
@@ -104,45 +129,20 @@ namespace Dorc.Core.Terraform
                     .Select(p => p.DatabaseId!.Value)
                     .ToHashSet();
 
-                if (!deploymentResultId.HasValue || (usedFallback && allEnvironmentProvenance.Count == 0))
-                {
-                    AddEnvironmentLinkedResources(environmentId, cloudResourceIds, databaseIds);
-                }
-
                 var detachResultId = usedFallback ? null : deploymentResultId;
                 DetachResources(environmentId, detachResultId, cloudResourceIds, databaseIds);
 
                 if (!usedFallback)
                 {
-                    _requestsPersistentSource?.DeleteTerraformInventoryProvenance(environmentId, deploymentResultId);
+                    _requestsPersistentSource.DeleteTerraformInventoryProvenance(environmentId, deploymentResultId);
                 }
-                else if (provenanceRows.Count > 0 && remainingSameEnvProvenance.Count == 0)
+                else
                 {
-                    _requestsPersistentSource!.DeleteTerraformInventoryProvenance(environmentId, null);
+                    _requestsPersistentSource.DeleteTerraformInventoryProvenanceForComponent(environmentId, fallbackComponentId!.Value);
                 }
 
                 return 0;
             });
-        }
-
-        private IReadOnlyList<TerraformInventoryProvenanceApiModel> ResolveFallbackProvenance(
-            IReadOnlyList<TerraformInventoryProvenanceApiModel> allEnvironmentProvenance,
-            int deploymentResultId)
-        {
-            if (allEnvironmentProvenance.Count == 0)
-            {
-                return Array.Empty<TerraformInventoryProvenanceApiModel>();
-            }
-
-            var componentId = ResolveComponentIdForResult(deploymentResultId);
-            if (componentId.HasValue)
-            {
-                return allEnvironmentProvenance
-                    .Where(p => p.ComponentId == componentId.Value)
-                    .ToList();
-            }
-
-            return allEnvironmentProvenance;
         }
 
         private int? ResolveComponentIdForResult(int deploymentResultId)
@@ -160,26 +160,6 @@ namespace Dorc.Core.Terraform
             }
 
             return null;
-        }
-
-        private void AddEnvironmentLinkedResources(
-            int environmentId,
-            HashSet<int> cloudResourceIds,
-            HashSet<int> databaseIds)
-        {
-            var envCloudResources = _cloudResourcesPersistentSource.GetForEnvironmentId(environmentId)
-                ?? Array.Empty<CloudResourceApiModel>();
-            foreach (var resource in envCloudResources.Where(r => r.Id > 0))
-            {
-                cloudResourceIds.Add(resource.Id);
-            }
-
-            var envDatabases = _databasesPersistentSource.GetDatabasesForEnvId(environmentId)
-                ?? Array.Empty<DatabaseApiModel>();
-            foreach (var database in envDatabases.Where(d => d.Id > 0))
-            {
-                databaseIds.Add(database.Id);
-            }
         }
 
         private void DetachResources(

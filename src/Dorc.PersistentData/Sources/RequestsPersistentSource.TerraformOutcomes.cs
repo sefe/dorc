@@ -176,6 +176,24 @@ public partial class RequestsPersistentSource
         }
     }
 
+    public void DeleteTerraformInventoryProvenanceForComponent(int environmentId, int componentId)
+    {
+        if (environmentId <= 0 || componentId <= 0)
+        {
+            return;
+        }
+
+        using var context = _contextFactory.GetContext();
+        var rows = context.TerraformInventoryProvenance
+            .Where(row => row.EnvironmentId == environmentId && row.ComponentId == componentId)
+            .ToList();
+        if (rows.Count > 0)
+        {
+            context.TerraformInventoryProvenance.RemoveRange(rows);
+            context.SaveChanges();
+        }
+    }
+
     public bool ReviewTerraformInventory(int componentId, int environmentId, int cloudResourceId, long expectedRevision)
     {
         using var context = _contextFactory.GetContext();

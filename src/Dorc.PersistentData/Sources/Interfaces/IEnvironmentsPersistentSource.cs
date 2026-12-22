@@ -51,7 +51,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         bool TryTransitionEphemeralState(string environmentName, IReadOnlyCollection<string> allowedCurrentStates, string nextState, int? expectedEnvironmentId = null);
         EnvironmentApiModel? UpdateEphemeralState(int environmentId, string ephemeralState, DateTime? expiresAtUtc = null);
         EnvironmentApiModel? UpdateEphemeralState(string environmentName, string ephemeralState, DateTime? expiresAtUtc = null);
-        EnvironmentApiModel? ExtendEphemeralTtl(int environmentId, DateTime newExpiresAtUtc, int maxTtlMinutesCap = 1440, IPrincipal? user = null);
+        EnvironmentApiModel? ExtendEphemeralTtl(int environmentId, DateTime newExpiresAtUtc, int maxTtlMinutesCap = EphemeralEnvironmentPolicy.MaxTtlMinutes, IPrincipal? user = null);
         EnvironmentApiModel? ExtendEphemeralTtl(string environmentName, DateTime newExpiresAtUtc, int maxTtlMinutesCap, IPrincipal? user = null, int? expectedEnvironmentId = null, int? additionalMinutes = null);
     }
 }

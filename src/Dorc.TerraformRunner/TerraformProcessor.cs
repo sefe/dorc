@@ -20,7 +20,6 @@ namespace Dorc.TerraformRunner
         private readonly IScriptGroupPipeClient _scriptGroupPipeClient;
         private readonly ITerraformCodeSourceProviderFactory _codeSourceFactory;
         private readonly ITemplateCatalog _catalog;
-        private readonly ITerraformStateBlobCleaner _stateBlobCleaner;
         private readonly IParameterValidator _parameterValidator;
         private TerraformTemplateManifest? _manifest;
         private IReadOnlyDictionary<string, TerraformTemplateParameter> _parameters =
@@ -59,7 +58,6 @@ namespace Dorc.TerraformRunner
             ITemplateCatalog catalog,
             ITerraformCodeSourceProviderFactory codeSourceFactory,
             string? defaultSubscriptionId = null,
-            ITerraformStateBlobCleaner? stateBlobCleaner = null,
             IParameterValidator? parameterValidator = null)
         {
             this.logger = logger;
@@ -67,7 +65,6 @@ namespace Dorc.TerraformRunner
             this._codeSourceFactory = codeSourceFactory;
             _catalog = catalog;
             this._defaultSubscriptionId = defaultSubscriptionId;
-            this._stateBlobCleaner = stateBlobCleaner ?? new TerraformStateBlobCleaner(logger);
             this._parameterValidator = parameterValidator ?? new ParameterValidator();
         }
 
@@ -981,22 +978,13 @@ namespace Dorc.TerraformRunner
                     applyArgs,
                     cancellationToken);
 
-                logger.Information($"Terraform apply completed successfully for request ID: {requestId}");
+                logger.Information("Terraform apply completed successfully for request ID: {RequestId}", requestId);
 
                 if (isDestroy)
                 {
-                    var hasConfiguredState = TerraformStateConfiguration.Resolve(scriptGroup) is not null;
-                    var blobDeleted = await _stateBlobCleaner.DeleteStateBlobIfConfiguredAsync(
-                        scriptGroup,
-                        cancellationToken);
                     logger.Information(
-                        $"Post-destroy state blob cleanup completed for request ID: {requestId} (blobDeleted={blobDeleted}).");
-                    if (hasConfiguredState && !blobDeleted)
-                    {
-                        logger.Error(
-                            $"Post-destroy state blob cleanup failed for request ID {requestId} (key '{scriptGroup.TerraformStateKey}').");
-                        return false;
-                    }
+                        "Terraform destroy apply completed for request ID: {RequestId}; state blob cleanup is deferred to Monitor.",
+                        requestId);
                 }
                 else
                 {
@@ -1009,7 +997,10 @@ namespace Dorc.TerraformRunner
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
-                logger.Error($"Terraform apply failed for request ID {requestId}: {RedactSensitiveValues(ex.Message)}");
+                logger.FileLogger.LogError(
+                    "Terraform apply failed for request ID {RequestId}: {ErrorMessage}",
+                    requestId,
+                    RedactSensitiveValues(ex.Message));
                 return false;
             }
             finally

@@ -100,6 +100,7 @@ namespace Dorc.Monitor.Tests
                 mockEventsPublisher,
                 mockNotificationSink,
                 mockGitHubArtifactDownloader,
+                new DeploymentRequestDetailSerializer(),
                 componentsPersistentSource: mockComponentsPersistentSource);
         }
 
@@ -145,7 +146,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_ComponentFailsWithStopOnFailure_StopsRemainingComponents()
+        public async Task Execute_ComponentFailsWithStopOnFailure_StopsRemainingComponents()
         {
             // Arrange
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
@@ -172,10 +173,10 @@ namespace Dorc.Monitor.Tests
                 .Returns(true);
 
             // Act
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert - comp2 was never deployed because comp1 had StopOnFailure=true
-            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
+            await mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -190,7 +191,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_ComponentFailsWithoutStopOnFailure_ContinuesRemainingComponents()
+        public async Task Execute_ComponentFailsWithoutStopOnFailure_ContinuesRemainingComponents()
         {
             // Arrange
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = false };
@@ -216,10 +217,10 @@ namespace Dorc.Monitor.Tests
                 .Returns(true);
 
             // Act
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert - comp2 WAS deployed because StopOnFailure=false
-            mockComponentProcessor.Received().DeployComponentAsync(
+            await mockComponentProcessor.Received().DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -227,7 +228,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_ComponentFailsWithStopOnFailure_CancelsPendingResults()
+        public async Task Execute_ComponentFailsWithStopOnFailure_CancelsPendingResults()
         {
             // Arrange
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
@@ -258,7 +259,7 @@ namespace Dorc.Monitor.Tests
                 .Returns(false);
 
             // Act
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert - pending result for comp2 was cancelled
             mockRequestsPersistentSource.Received().UpdateResultStatus(
@@ -267,7 +268,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_ComponentThrowsWithStopOnFailure_StopsRemainingComponents()
+        public async Task Execute_ComponentThrowsWithStopOnFailure_StopsRemainingComponents()
         {
             // Arrange - test the exception path still works
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
@@ -286,10 +287,10 @@ namespace Dorc.Monitor.Tests
                 .Returns<Task<bool>>(x => throw new InvalidOperationException("Script failed"));
 
             // Act
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert - comp2 was never deployed
-            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
+            await mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -299,7 +300,7 @@ namespace Dorc.Monitor.Tests
         // -------- GitHub artifact cleanup path --------
 
         [TestMethod]
-        public void Execute_ConfirmationResume_DoesNotDispatchUnapprovedOrCompletedSiblings()
+        public async Task Execute_ConfirmationResume_DoesNotDispatchUnapprovedOrCompletedSiblings()
         {
             var components = new List<ComponentApiModel>
             {
@@ -320,9 +321,9 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>()).Returns(true);
 
-            sut.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
-            mockComponentProcessor.Received(1).DeployComponentAsync(
+            await mockComponentProcessor.Received(1).DeployComponentAsync(
                 components[0], Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -334,7 +335,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_WhenRequestChangedBeforeStart_DoesNotDispatchOrOverwriteStatus()
+        public async Task Execute_WhenRequestChangedBeforeStart_DoesNotDispatchOrOverwriteStatus()
         {
             mockRequestsPersistentSource.SetRequestStartStatus(
                 Arg.Any<DeploymentRequestApiModel>(), Arg.Any<DeploymentRequestStatus>(), Arg.Any<DateTimeOffset>())
@@ -345,7 +346,7 @@ namespace Dorc.Monitor.Tests
             };
             SetupOrderedComponents(components);
 
-            sut.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
             Assert.IsFalse(mockComponentProcessor.ReceivedCalls().Any());
             mockRequestsPersistentSource.DidNotReceiveWithAnyArgs()
@@ -353,7 +354,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_WithGitHubArtifactDropLocation_CleansUpResolvedPathAfterDeployment()
+        public async Task Execute_WithGitHubArtifactDropLocation_CleansUpResolvedPathAfterDeployment()
         {
             // Arrange
             var artifactUrl = "https://api.github.com/repos/sefe/dorc-rabbitmq-installer/actions/artifacts/1234/zip";
@@ -389,7 +390,7 @@ namespace Dorc.Monitor.Tests
                 });
 
             // Act
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert — the downloader was consulted for the URL, extraction
             // returned our fake path, and the finally block cleaned it up
@@ -399,7 +400,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_WithGitHubArtifactDropLocation_CleansUpEvenWhenDeploymentFails()
+        public async Task Execute_WithGitHubArtifactDropLocation_CleansUpEvenWhenDeploymentFails()
         {
             // The cleanup guarantee MUST hold even on a failed deployment —
             // that's the whole point of having it in the finally block.
@@ -433,14 +434,14 @@ namespace Dorc.Monitor.Tests
                 });
 
             // Act
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert — cleanup still fires even though deployment failed
             mockGitHubArtifactDownloader.Received(1).Cleanup(resolvedLocalPath);
         }
 
         [TestMethod]
-        public void Execute_WithLocalDropLocation_DoesNotCallCleanup()
+        public async Task Execute_WithLocalDropLocation_DoesNotCallCleanup()
         {
             // Regression guard: if the DropLocation isn't a GitHub artifact URL,
             // Cleanup must NOT be called — there's nothing to clean up and
@@ -459,7 +460,7 @@ namespace Dorc.Monitor.Tests
             var dto = CreateRequest(components); // DropLocation = "C:\\Drop"
 
             // Act
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert — downloader APIs never consulted for a non-UNC/non-URL drop
             mockGitHubArtifactDownloader.DidNotReceive().DownloadAndExtract(Arg.Any<string>());
@@ -467,7 +468,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_DestroyRequest_ReversesComponentExecutionOrderAndPropagatesDestroyMarker()
+        public async Task Execute_DestroyRequest_ReversesComponentExecutionOrderAndPropagatesDestroyMarker()
         {
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>())
                 .Returns(new EnvironmentApiModel
@@ -501,7 +502,7 @@ namespace Dorc.Monitor.Tests
                 new("TerraformOperation", "Destroy")
             };
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             CollectionAssert.AreEqual(new[] { "Infra-Kafka", "Infra-Postgres" }, executedOrder);
             Assert.IsNotNull(capturedProps);
@@ -509,7 +510,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_DestroyRequest_OnNonEphemeralOrProdEnvironment_FailsImmediatelyWithoutExecutingComponents()
+        public async Task Execute_DestroyRequest_OnNonEphemeralOrProdEnvironment_FailsImmediatelyWithoutExecutingComponents()
         {
             var postgres = new ComponentApiModel { ComponentId = 1, ComponentName = "Infra-Postgres", IsEnabled = true, ComponentType = ComponentType.Terraform };
             SetupOrderedComponents(new List<ComponentApiModel> { postgres });
@@ -521,7 +522,7 @@ namespace Dorc.Monitor.Tests
             });
             var dtoNonEph = CreateRequest(new List<ComponentApiModel> { postgres });
             dtoNonEph.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
-            sut.Execute(dtoNonEph, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dtoNonEph, CancellationToken.None, mockLoggerFactory);
 
             // 2) Production ephemeral environment
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>()).Returns(new EnvironmentApiModel
@@ -530,7 +531,7 @@ namespace Dorc.Monitor.Tests
             });
             var dtoProd = CreateRequest(new List<ComponentApiModel> { postgres });
             dtoProd.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
-            sut.Execute(dtoProd, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dtoProd, CancellationToken.None, mockLoggerFactory);
 
             // 3) Ephemeral environment with IsProd request flag
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>()).Returns(new EnvironmentApiModel
@@ -540,19 +541,19 @@ namespace Dorc.Monitor.Tests
             var dtoReqProd = CreateRequest(new List<ComponentApiModel> { postgres });
             dtoReqProd.Request.IsProd = true;
             dtoReqProd.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
-            sut.Execute(dtoReqProd, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dtoReqProd, CancellationToken.None, mockLoggerFactory);
 
             // 4) Already-deleted environment (environment == null) on DestroyRequest -> completes cleanly without throwing NRE
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>()).Returns((EnvironmentApiModel?)null);
             var dtoDeletedEnv = CreateRequest(new List<ComponentApiModel> { postgres });
             dtoDeletedEnv.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
-            sut.Execute(dtoDeletedEnv, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dtoDeletedEnv, CancellationToken.None, mockLoggerFactory);
 
             // 5) Missing environment (environment == null) on non-destroy request -> throws InvalidOperationException and marks Failed
             var dtoMissingNonDestroy = CreateRequest(new List<ComponentApiModel> { postgres });
-            sut.Execute(dtoMissingNonDestroy, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dtoMissingNonDestroy, CancellationToken.None, mockLoggerFactory);
 
-            mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
+            await mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
                 default!, default!, default, default, default, default, default!, default!, default!, default);
             mockRequestsPersistentSource.Received(3).SetRequestCompletionStatus(
                 100,
@@ -572,7 +573,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_DestroyRequest_IncludesDisabledTerraformComponentsAndChainsDeferredValidationRequests()
+        public async Task Execute_DestroyRequest_IncludesDisabledTerraformComponentsAndChainsDeferredValidationRequests()
         {
             var ephEnv = new EnvironmentApiModel
             {
@@ -613,8 +614,8 @@ namespace Dorc.Monitor.Tests
                 new("TerraformOperation", "Destroy"),
                 new("EphemeralEnvironmentId", "0")
             };
-            sut.Execute(destroyDto, CancellationToken.None, mockLoggerFactory);
-            mockComponentProcessor.Received(1).DeployComponentAsync(
+            await sut.ExecuteAsync(destroyDto, CancellationToken.None, mockLoggerFactory);
+            await mockComponentProcessor.Received(1).DeployComponentAsync(
                 disabledTf, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -669,7 +670,7 @@ namespace Dorc.Monitor.Tests
                 new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "70"),
                 new("CustomProp", "Val")
             };
-            sut.Execute(deferredDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(deferredDto, CancellationToken.None, mockLoggerFactory);
             mockRequestsPersistentSource.Received(1).SubmitRequest(
                 Arg.Is<Dorc.PersistentData.Model.DeploymentRequest>(r =>
                     r.Components == "SmokeValidation|NestedSmokeValidation|999|NamedValidation" &&
@@ -696,7 +697,7 @@ namespace Dorc.Monitor.Tests
             mockEnvironmentsPersistentSource.ClearReceivedCalls();
             var siblingDestroyAfterFail = CreateRequest(new List<ComponentApiModel> { disabledTf });
             siblingDestroyAfterFail.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
-            sut.Execute(siblingDestroyAfterFail, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(siblingDestroyAfterFail, CancellationToken.None, mockLoggerFactory);
             Assert.AreEqual(DeploymentRequestStatus.Completed.ToString(), siblingDestroyAfterFail.Request.Status);
             mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(70);
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>())
@@ -1240,7 +1241,7 @@ namespace Dorc.Monitor.Tests
         [DataTestMethod]
         [DataRow(false, EphemeralEnvironmentStates.Ready)]
         [DataRow(true, EphemeralEnvironmentStates.Testing)]
-        public void Execute_EphemeralProvisioningSuccess_TransitionsStateToReadyOrTesting(bool validationTriggered, string expectedState)
+        public async Task Execute_EphemeralProvisioningSuccess_TransitionsStateToReadyOrTesting(bool validationTriggered, string expectedState)
         {
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>())
                 .Returns(new EnvironmentApiModel
@@ -1265,7 +1266,7 @@ namespace Dorc.Monitor.Tests
                 ? new List<PropertyPair> { new("RunValidationRequest", "true") }
                 : new List<PropertyPair> { new(TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, EphemeralEnvironmentStates.Ready) };
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             mockEnvironmentsPersistentSource.Received(1).TryTransitionEphemeralState(
                 "eph-pr-50",
@@ -1274,7 +1275,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_EphemeralTeardownFailure_TransitionsToTeardownFailedWithoutDeletingEnvironment()
+        public async Task Execute_EphemeralTeardownFailure_TransitionsToTeardownFailedWithoutDeletingEnvironment()
         {
             var env = new EnvironmentApiModel
             {
@@ -1306,15 +1307,15 @@ namespace Dorc.Monitor.Tests
                 new("TeardownPolicy", "DeleteEnvironment")
             };
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Infra-Postgres and Ps-Hook were never deployed because Kafka failed first during destroy (and Ps-Hook is non-Terraform)
-            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
+            await mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 postgres, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
-            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
+            await mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 psComp, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -1324,14 +1325,14 @@ namespace Dorc.Monitor.Tests
 
             // Re-running Execute when env is already TeardownFailed does not reset state to TearingDown at request start
             env.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
             mockEnvironmentsPersistentSource.DidNotReceive().UpdateEphemeralState(51, EphemeralEnvironmentStates.TearingDown);
         }
 
         [DataTestMethod]
         [DataRow("KeepRecord", false)]
         [DataRow("DeleteEnvironment", true)]
-        public void Execute_EphemeralTeardownSuccess_TransitionsToTornDownAndAppliesTeardownPolicy(string policy, bool shouldDelete)
+        public async Task Execute_EphemeralTeardownSuccess_TransitionsToTornDownAndAppliesTeardownPolicy(string policy, bool shouldDelete)
         {
             var env = new EnvironmentApiModel
             {
@@ -1359,7 +1360,7 @@ namespace Dorc.Monitor.Tests
                 new("TeardownPolicy", policy)
             };
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             if (shouldDelete)
             {
@@ -1373,7 +1374,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void UpdateEphemeralEnvironmentLifecycleState_HandlesEdgeCases()
+        public async Task UpdateEphemeralEnvironmentLifecycleState_HandlesEdgeCases()
         {
             sut.UpdateEphemeralEnvironmentLifecycleState(null, null, false, DeploymentRequestStatus.Completed);
             sut.UpdateEphemeralEnvironmentLifecycleState(
@@ -1531,7 +1532,7 @@ namespace Dorc.Monitor.Tests
                 ["DOrcIsEphemeral"] = new() { Value = "false" }
             });
             mockPropertyValuesPersistentSource.IsCachedPropertySecure(Arg.Any<string>()).Returns(true);
-            sut.Execute(delFailDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(delFailDto, CancellationToken.None, mockLoggerFactory);
             mockRequestsPersistentSource.Received().SetRequestCompletionStatus(
                 100,
                 DeploymentRequestStatus.Failed,
@@ -1577,7 +1578,7 @@ namespace Dorc.Monitor.Tests
             var crashDto = new RequestToProcessDto(
                 new DeploymentRequestApiModel { Id = 999, EnvironmentName = "eph-62", Status = DeploymentRequestStatus.Pending.ToString() },
                 new DeploymentRequestDetail { EnvironmentName = "eph-62", Components = new List<string> { "Comp1" } });
-            sut.Execute(crashDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(crashDto, CancellationToken.None, mockLoggerFactory);
             mockEnvironmentsPersistentSource.Received(1).UpdateEphemeralState(62, EphemeralEnvironmentStates.TeardownFailed);
 
             // Also cover when targetEnv.EnvironmentId <= 0 in TryMarkEphemeralTeardownFailedOnException
@@ -1632,21 +1633,21 @@ namespace Dorc.Monitor.Tests
             mockEnvironmentsPersistentSource
                 .When(x => x.UpdateEphemeralState(62, EphemeralEnvironmentStates.TeardownFailed))
                 .Do(_ => throw new InvalidOperationException("Secondary failure"));
-            sut.Execute(crashDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(crashDto, CancellationToken.None, mockLoggerFactory);
 
             // Also cover TryMarkEphemeralTeardownFailedOnException when environment is not ephemeral, or is null and fallbackEnvironmentName is looked up or blank
             tearingDownEnv.IsEphemeral = false;
-            sut.Execute(crashDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(crashDto, CancellationToken.None, mockLoggerFactory);
 
             var crashBeforeEnvLoadDto = new RequestToProcessDto(
                 new DeploymentRequestApiModel { Id = 998, EnvironmentName = "eph-62", Status = DeploymentRequestStatus.Pending.ToString() },
                 null!);
-            sut.Execute(crashBeforeEnvLoadDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(crashBeforeEnvLoadDto, CancellationToken.None, mockLoggerFactory);
 
             var crashBlankEnvDto = new RequestToProcessDto(
                 new DeploymentRequestApiModel { Id = 997, EnvironmentName = " ", Status = DeploymentRequestStatus.Pending.ToString() },
                 null!);
-            sut.Execute(crashBlankEnvDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(crashBlankEnvDto, CancellationToken.None, mockLoggerFactory);
 
             // Direct edge cases on TryMarkEphemeralTeardownFailedOnException
             sut.TryMarkEphemeralTeardownFailedOnException(
@@ -1727,7 +1728,7 @@ namespace Dorc.Monitor.Tests
                     ci.Arg<DeploymentResultApiModel>().Status = DeploymentResultStatus.Cancelled.ToString();
                     return false;
                 });
-            sut.Execute(CreateRequest(new List<ComponentApiModel> { cancelResultComp }), CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(CreateRequest(new List<ComponentApiModel> { cancelResultComp }), CancellationToken.None, mockLoggerFactory);
 
             // Cover pre-existing Failed result on non-destroy (StopOnFailure = true and false) and destroy (line 359)
             env.EphemeralState = EphemeralEnvironmentStates.Ready;
@@ -1739,11 +1740,11 @@ namespace Dorc.Monitor.Tests
                 new() { Id = 504, ComponentId = 504, RequestId = 100, Status = DeploymentResultStatus.Failed.ToString() },
                 new() { Id = 503, ComponentId = 503, RequestId = 100, Status = DeploymentResultStatus.Failed.ToString() }
             });
-            sut.Execute(CreateRequest(new List<ComponentApiModel> { preFailContComp, preFailStopComp }), CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(CreateRequest(new List<ComponentApiModel> { preFailContComp, preFailStopComp }), CancellationToken.None, mockLoggerFactory);
 
             var destroyPreFailDto = CreateRequest(new List<ComponentApiModel> { preFailContComp });
             destroyPreFailDto.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
-            sut.Execute(destroyPreFailDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(destroyPreFailDto, CancellationToken.None, mockLoggerFactory);
 
             // Cover exception thrown by DeployComponent on non-destroy (StopOnFailure = false and true) and destroy (line 420)
             env.EphemeralState = EphemeralEnvironmentStates.Ready;
@@ -1759,11 +1760,11 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns<Task<bool>>(_ => throw new InvalidOperationException("Component exploded"));
-            sut.Execute(CreateRequest(new List<ComponentApiModel> { preFailContComp, preFailStopComp }), CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(CreateRequest(new List<ComponentApiModel> { preFailContComp, preFailStopComp }), CancellationToken.None, mockLoggerFactory);
 
             var destroyThrowDto = CreateRequest(new List<ComponentApiModel> { preFailContComp });
             destroyThrowDto.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
-            sut.Execute(destroyThrowDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(destroyThrowDto, CancellationToken.None, mockLoggerFactory);
 
             // Also cover when all submitted components are disabled (orderedEnabledNonSkippedComponents is empty) and when EphemeralEnvironmentId mismatches/matches
             var disabledCompEnv = new EnvironmentApiModel
@@ -1781,7 +1782,7 @@ namespace Dorc.Monitor.Tests
             {
                 new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "9999")
             };
-            sut.Execute(mismatchIdDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(mismatchIdDto, CancellationToken.None, mockLoggerFactory);
             Assert.AreEqual(DeploymentRequestStatus.Cancelled.ToString(), mismatchIdDto.Request.Status);
 
             var zeroEnvIdDto = CreateRequest(new List<ComponentApiModel> { disabledComp });
@@ -1790,7 +1791,7 @@ namespace Dorc.Monitor.Tests
                 new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "0")
             };
             disabledCompEnv.EnvironmentId = 0;
-            sut.Execute(zeroEnvIdDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(zeroEnvIdDto, CancellationToken.None, mockLoggerFactory);
             disabledCompEnv.EnvironmentId = 65;
 
             var disabledCompDto = CreateRequest(new List<ComponentApiModel> { disabledComp });
@@ -1799,7 +1800,7 @@ namespace Dorc.Monitor.Tests
                 new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "65"),
                 new(TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, EphemeralEnvironmentStates.Ready)
             };
-            sut.Execute(disabledCompDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(disabledCompDto, CancellationToken.None, mockLoggerFactory);
             Assert.AreEqual(EphemeralEnvironmentStates.Ready, disabledCompEnv.EphemeralState);
 
             // Also cover non-destroy request cancelled when environment is already TearingDown, and inner catch when GetSubmittedComponents throws during an active TearingDown destroy request
@@ -1812,7 +1813,7 @@ namespace Dorc.Monitor.Tests
             };
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>()).Returns(innerCatchEnv);
             var nonDestroyTearingDownDto = CreateRequest(new List<ComponentApiModel> { disabledComp });
-            sut.Execute(nonDestroyTearingDownDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(nonDestroyTearingDownDto, CancellationToken.None, mockLoggerFactory);
 
             var innerCatchDto = CreateRequest(new List<ComponentApiModel> { disabledComp });
             innerCatchDto.Details.Properties = new List<PropertyPair>
@@ -1820,12 +1821,12 @@ namespace Dorc.Monitor.Tests
                 new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue)
             };
             innerCatchDto.Request.Id = 999; // triggers throw in GetSubmittedComponents(999) inside inner try
-            sut.Execute(innerCatchDto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(innerCatchDto, CancellationToken.None, mockLoggerFactory);
             Assert.AreEqual(EphemeralEnvironmentStates.TeardownFailed, innerCatchEnv.EphemeralState);
         }
 
         [TestMethod]
-        public void Execute_ResumedRequestWithCancelledComponent_MarksFailedAndHonorsStopOnFailure()
+        public async Task Execute_ResumedRequestWithCancelledComponent_MarksFailedAndHonorsStopOnFailure()
         {
             // Regression test for request 2101660 / component 4971:
             // When Monitor resumes a stale Running request whose in-flight component was left in Cancelled status,
@@ -1859,10 +1860,10 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<DeploymentResultStatus>())
                 .Returns(true);
 
-            sut.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
             // Downstream component 4972 must NOT be dispatched
-            mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
+            await mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
                 default!, default!, default, default, default, default, default!, default!, default!, default);
 
             // Interrupted Cancelled component is transitioned to Failed with formatted explanation log
@@ -1897,7 +1898,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_WhenInterruptedWhileRequestStillRunningInDb_LeavesRequestRunningForStartupRecovery()
+        public async Task Execute_WhenInterruptedWhileRequestStillRunningInDb_LeavesRequestRunningForStartupRecovery()
         {
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
             var comp2 = new ComponentApiModel { ComponentId = 2, ComponentName = "Comp2", IsEnabled = true, StopOnFailure = false };
@@ -1919,7 +1920,7 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource.ResumeInterruptedRunningRequest(100, Arg.Any<DateTimeOffset>())
                 .Returns(1);
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Request must NOT be finalized as Cancelled or Completed; instead it transitions Running -> Pending fenced by StartedTime
             mockRequestsPersistentSource.DidNotReceiveWithAnyArgs()
@@ -1931,7 +1932,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_WhenLockLossInterleavesWithUserCancelling_ReconcilesPreservedRunningResultToCancelled()
+        public async Task Execute_WhenLockLossInterleavesWithUserCancelling_ReconcilesPreservedRunningResultToCancelled()
         {
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
             var comp2 = new ComponentApiModel { ComponentId = 2, ComponentName = "Comp2", IsEnabled = true, StopOnFailure = false };
@@ -1968,7 +1969,7 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<DeploymentResultStatus>()).Returns(true);
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             // Preserved Running result must be transitioned to Cancelled using expected-status Running
             mockRequestsPersistentSource.Received(1).UpdateResultStatus(
@@ -1986,7 +1987,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_ResumedRequestWithRunningComponent_HandlesEmptyLogAndFailedEventFaultAndSkippedTransition()
+        public async Task Execute_ResumedRequestWithRunningComponent_HandlesEmptyLogAndFailedEventFaultAndSkippedTransition()
         {
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = false };
             var comp2 = new ComponentApiModel { ComponentId = 2, ComponentName = "Comp2", IsEnabled = true, StopOnFailure = true };
@@ -2027,7 +2028,7 @@ namespace Dorc.Monitor.Tests
             mockEventsPublisher.PublishResultStatusChangedAsync(Arg.Any<DeploymentResultEventData>())
                 .Returns(Task.FromException(new InvalidOperationException("event bus down")));
 
-            sut.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
             mockRequestsPersistentSource.Received(1).UpdateResultLog(
                 runningResult1,
@@ -2051,6 +2052,7 @@ namespace Dorc.Monitor.Tests
                 mockEventsPublisher,
                 mockNotificationSink,
                 mockGitHubArtifactDownloader,
+                new DeploymentRequestDetailSerializer(),
                 componentsPersistentSource: null);
 
             mockRequestsPersistentSource.GetDeploymentResultsForRequest(100)
@@ -2060,11 +2062,11 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource.GetSubmittedComponents(100)
                 .Returns(new List<ComponentApiModel> { comp1 });
 
-            sutWithoutComponentsSource.Execute(CreateRequest(new List<ComponentApiModel> { comp1 }), CancellationToken.None, mockLoggerFactory);
+            await sutWithoutComponentsSource.ExecuteAsync(CreateRequest(new List<ComponentApiModel> { comp1 }), CancellationToken.None, mockLoggerFactory);
         }
 
         [TestMethod]
-        public void Execute_WhenInterruptedAndDbCallsThrow_ReturnsCleanlyForStartupRecovery()
+        public async Task Execute_WhenInterruptedAndDbCallsThrow_ReturnsCleanlyForStartupRecovery()
         {
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
             var components = new List<ComponentApiModel> { comp1 };
@@ -2093,7 +2095,7 @@ namespace Dorc.Monitor.Tests
                     throw new OperationCanceledException();
                 });
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             mockRequestsPersistentSource.DidNotReceiveWithAnyArgs()
                 .SetRequestCompletionStatus(default, default, default, default);
@@ -2109,7 +2111,7 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource.ResumeInterruptedRunningRequest(100, Arg.Any<DateTimeOffset>())
                 .Returns(_ => throw new InvalidOperationException("DB timeout"));
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             mockRequestsPersistentSource.DidNotReceiveWithAnyArgs()
                 .SetRequestCompletionStatus(default, default, default, default);
@@ -2120,7 +2122,7 @@ namespace Dorc.Monitor.Tests
             mockEventsPublisher.PublishRequestStatusChangedAsync(Arg.Any<DeploymentRequestEventData>())
                 .Returns(Task.FromException(new InvalidOperationException("hub down")));
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             Assert.AreEqual(DeploymentRequestStatus.Pending.ToString(), dto.Request.Status);
 
@@ -2128,7 +2130,7 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource.GetRequest(100)
                 .Returns(new DeploymentRequestApiModel { Id = 100, Status = DeploymentRequestStatus.Pending.ToString() });
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             mockRequestsPersistentSource.Received(1).SetRequestCompletionStatus(
                 100,
@@ -2139,7 +2141,7 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource.GetRequest(100)
                 .Returns((DeploymentRequestApiModel?)null);
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             mockRequestsPersistentSource.Received(1).SetRequestCompletionStatus(
                 100,
@@ -2168,7 +2170,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void Execute_WithColonContainingRequestProperties_PreservesOrdinaryKeysAndSkipsComponentScopedOverrides()
+        public async Task Execute_WithColonContainingRequestProperties_PreservesOrdinaryKeysAndSkipsComponentScopedOverrides()
         {
             var comp = new ComponentApiModel
             {
@@ -2198,12 +2200,192 @@ namespace Dorc.Monitor.Tests
                 new("Infra-Postgres:sku", "B_Gen5_1")
             };
 
-            sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
             Assert.IsNotNull(capturedProps);
             Assert.IsTrue(capturedProps.ContainsKey("Logging:LogLevel:Default"));
             Assert.AreEqual("Debug", capturedProps["Logging:LogLevel:Default"].Value);
             Assert.IsFalse(capturedProps.ContainsKey("Infra-Postgres:sku"));
+        }
+
+        [TestMethod]
+        public void UpdateEphemeralEnvironmentLifecycleState_MultiBatchDestroy_ShortCircuitsCorrelationWhenExplicitSiblingsComplete()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 801,
+                EnvironmentName = "eph-shortcircuit",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("eph-shortcircuit").Returns(ephEnv);
+            mockEnvironmentsPersistentSource.DeleteEnvironmentInternal(801).Returns(true);
+            mockRequestsPersistentSource.GetRequestStatus(700)
+                .Returns(new RequestStatusDto { Id = 700, Status = DeploymentRequestStatus.Completed.ToString() });
+
+            var detail = new DeploymentRequestDetail
+            {
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue),
+                    new(TerraformDestroyOperationConstants.DestroyBatchCountPropertyName, "2"),
+                    new(TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName, "700"),
+                    new(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, "corr-700")
+                }
+            };
+
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: true,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel { Id = 701 });
+
+            mockRequestsPersistentSource.DidNotReceiveWithAnyArgs()
+                .GetCompletedDestroyRequestIdsByCorrelation(default!, default!);
+            mockRequestsPersistentSource.DidNotReceive()
+                .GetRequestsWithStatus(DeploymentRequestStatus.Completed, false);
+            mockEnvironmentsPersistentSource.Received(1).DeleteEnvironmentInternal(801);
+        }
+
+        [TestMethod]
+        public void UpdateEphemeralEnvironmentLifecycleState_MultiBatchDestroy_UsesTargetedCorrelationLookupWhenExplicitSiblingsInsufficient()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 802,
+                EnvironmentName = "eph-corr-lookup",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("eph-corr-lookup").Returns(ephEnv);
+            mockEnvironmentsPersistentSource.DeleteEnvironmentInternal(802).Returns(true);
+            mockRequestsPersistentSource.GetCompletedDestroyRequestIdsByCorrelation("eph-corr-lookup", "corr-800")
+                .Returns(new[] { 800, 801 });
+
+            var detail = new DeploymentRequestDetail
+            {
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue),
+                    new(TerraformDestroyOperationConstants.DestroyBatchCountPropertyName, "2"),
+                    new(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, "corr-800")
+                }
+            };
+
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: true,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel { Id = 801 });
+
+            mockRequestsPersistentSource.Received(1)
+                .GetCompletedDestroyRequestIdsByCorrelation("eph-corr-lookup", "corr-800");
+            mockRequestsPersistentSource.DidNotReceive()
+                .GetRequestsWithStatus(DeploymentRequestStatus.Completed, false);
+            mockEnvironmentsPersistentSource.Received(1).DeleteEnvironmentInternal(802);
+        }
+
+        [TestMethod]
+        public void UpdateEphemeralEnvironmentLifecycleState_DeferredValidationWithNullSourceRequest_DoesNotTransitionToTesting()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 803,
+                EnvironmentName = "eph-null-source",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Provisioning
+            };
+            mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
+                    "eph-null-source",
+                    Arg.Any<IReadOnlyCollection<string>>(),
+                    EphemeralEnvironmentStates.ProvisionFailed,
+                    803)
+                .Returns(true);
+
+            var detail = new DeploymentRequestDetail
+            {
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.IsEphemeralPropertyName, "true"),
+                    new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "803"),
+                    new(TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, "SmokeTest")
+                }
+            };
+
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: false,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: null);
+
+            mockEnvironmentsPersistentSource.DidNotReceive().TryTransitionEphemeralState(
+                "eph-null-source",
+                Arg.Any<IReadOnlyCollection<string>>(),
+                EphemeralEnvironmentStates.Testing,
+                Arg.Any<int?>());
+            mockEnvironmentsPersistentSource.Received(1).TryTransitionEphemeralState(
+                "eph-null-source",
+                Arg.Any<IReadOnlyCollection<string>>(),
+                EphemeralEnvironmentStates.ProvisionFailed,
+                803);
+            Assert.AreEqual(EphemeralEnvironmentStates.ProvisionFailed, ephEnv.EphemeralState);
+        }
+
+        [TestMethod]
+        public void UpdateEphemeralEnvironmentLifecycleState_DeferredValidationSubmitThrows_CompensatesBackToProvisionFailed()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 804,
+                EnvironmentName = "eph-deferred-throw",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Provisioning
+            };
+            mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
+                    "eph-deferred-throw",
+                    Arg.Any<IReadOnlyCollection<string>>(),
+                    EphemeralEnvironmentStates.Testing,
+                    804)
+                .Returns(true);
+            mockEnvironmentsPersistentSource.TryTransitionEphemeralState(
+                    "eph-deferred-throw",
+                    Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(new[] { EphemeralEnvironmentStates.Testing })),
+                    EphemeralEnvironmentStates.ProvisionFailed,
+                    804)
+                .Returns(true);
+            mockRequestsPersistentSource.SubmitRequest(Arg.Any<Dorc.PersistentData.Model.DeploymentRequest>())
+                .Returns(_ => throw new InvalidOperationException("Submit failed"));
+
+            var detail = new DeploymentRequestDetail
+            {
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.IsEphemeralPropertyName, "true"),
+                    new(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, "804"),
+                    new(TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, "SmokeTest")
+                }
+            };
+
+            sut.UpdateEphemeralEnvironmentLifecycleState(
+                ephEnv,
+                detail,
+                isDestroyRequest: false,
+                DeploymentRequestStatus.Completed,
+                sourceRequest: new DeploymentRequestApiModel { Id = 8040, Project = "Proj", UserName = "tester" });
+
+            mockEnvironmentsPersistentSource.Received(1).TryTransitionEphemeralState(
+                "eph-deferred-throw",
+                Arg.Is<IReadOnlyCollection<string>>(s => s.SequenceEqual(new[] { EphemeralEnvironmentStates.Testing })),
+                EphemeralEnvironmentStates.ProvisionFailed,
+                804);
+            Assert.AreEqual(EphemeralEnvironmentStates.ProvisionFailed, ephEnv.EphemeralState);
         }
     }
 }

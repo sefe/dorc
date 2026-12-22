@@ -46,6 +46,7 @@ namespace Dorc.Monitor.Registry
             collection.AddTransient<IScriptsAuditPersistentSource, ScriptsAuditPersistentSource>();
 
             collection.AddTransient<IEphemeralTeardownPlanner, EphemeralTeardownPlanner>();
+            collection.AddSingleton<ITerraformStateBlobCleaner, TerraformStateBlobCleaner>();
             collection.AddSingleton<DeploymentRequestDetailSerializer>();
 
             collection.AddSingleton<ITeardownFailureAlertPublisher>(sp =>
@@ -64,6 +65,8 @@ namespace Dorc.Monitor.Registry
                         sp.GetService<IDeploymentEventsPublisher>(),
                         alertLogger));
             });
+            collection.AddSingleton<IEphemeralTeardownAlertDispatcher, EphemeralTeardownAlertDispatcher>();
+            collection.AddTransient<IEphemeralDestroyBatchSubmitter, EphemeralDestroyBatchSubmitter>();
             collection.AddHostedService<EphemeralEnvironmentReaper>();
         }
     }

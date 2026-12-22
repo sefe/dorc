@@ -88,6 +88,8 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
   @state() private tierOverridesMap: Record<string, Record<string, string>> =
     {};
 
+  @state() private overridesParseError: string | null = null;
+
   @state() private customParamKey = '';
 
   @state() private customParamValue = '';
@@ -123,6 +125,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
       ephemeral: { create_service: 'false' },
       qa: { create_service: 'true' }
     };
+    this.overridesParseError = null;
     this.componentFilter = '';
     this.customParamKey = '';
     this.customParamValue = '';
@@ -157,6 +160,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
     );
     this.globalOverridesMap = parsedOverrides.globalOverrides;
     this.tierOverridesMap = parsedOverrides.tierOverrides;
+    this.overridesParseError = parsedOverrides.parseError ?? null;
     this.componentFilter = '';
     this.customParamKey = '';
     this.customParamValue = '';
@@ -393,6 +397,13 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
   private saveBlueprint = () => {
     if (!this.projectId || !this.name.trim()) {
       this.showError('Project and Blueprint Name are required.');
+      return;
+    }
+
+    if (this.overridesParseError) {
+      this.showError(
+        `${this.overridesParseError} Reset overrides explicitly before saving to avoid overwriting stored data.`
+      );
       return;
     }
 
@@ -644,6 +655,29 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
 
     return html`
       <div class="editor-container">
+        ${this.overridesParseError
+          ? html`
+              <div
+                class="overrides-parse-error-banner"
+                role="alert"
+                style="padding: 10px 14px; border-radius: 6px; border: 1px solid var(--lumo-error-color); background: var(--lumo-error-color-10pct); color: var(--lumo-error-text-color); display: flex; align-items: center; justify-content: space-between; gap: 12px;"
+              >
+                <span>
+                  <strong>Corrupt Overrides JSON:</strong>
+                  ${this.overridesParseError}. Saving is blocked to prevent
+                  silently overwriting existing overrides with an empty object.
+                </span>
+                <vaadin-button
+                  theme="small error tertiary"
+                  @click=${() => {
+                    this.overridesParseError = null;
+                  }}
+                >
+                  Discard &amp; Reset Overrides
+                </vaadin-button>
+              </div>
+            `
+          : nothing}
         <!-- Section 1: Identity & Governance -->
         <div class="section-card">
           <div class="section-header">
@@ -1125,7 +1159,9 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
         </vaadin-button>
         <vaadin-button
           theme="primary"
-          ?disabled=${this.saving || !this.name.trim()}
+          ?disabled=${this.saving ||
+          !this.name.trim() ||
+          Boolean(this.overridesParseError)}
           @click=${this.saveBlueprint}
         >
           <vaadin-icon icon="dorc:check" slot="prefix"></vaadin-icon>
@@ -1160,6 +1196,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
           this.activeTierTab,
           this.globalOverridesMap,
           this.tierOverridesMap,
+          this.overridesParseError,
           this.name,
           this.description,
           this.defaultTier,
@@ -1174,7 +1211,8 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
         ])}
         ${dialogFooterRenderer(this.renderDialogFooter, [
           this.saving,
-          this.name
+          this.name,
+          this.overridesParseError
         ])}
       ></vaadin-dialog>
     `;

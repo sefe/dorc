@@ -1,4 +1,5 @@
-﻿using Dorc.ApiModel;
+﻿using System.Data;
+using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Security;
@@ -500,34 +501,50 @@ namespace Dorc.PersistentData.Sources
 
         public void DeleteProject(int projectId)
         {
-            using (var context = _contextFactory.GetContext())
+            using var context = _contextFactory.GetContext();
+            if (context.Database is null)
             {
-                var project = context.Projects
-                    .Include(p => p.Components)
-                    .Include(p => p.Environments)
-                    .FirstOrDefault(p => p.Id == projectId);
-
-                if (project is null)
-                    throw new ArgumentException($"Project with ID {projectId} not found.");
-
-                EnvironmentTemplatesPersistentSource.PrepareProjectTemplatesForDeletion(context, projectId, project.Name);
-
-                var projectAccessControls = context.AccessControls
-                    ?.Where(ac => ac.ObjectId == project.ObjectId)
-                    .ToList();
-                if (projectAccessControls is { Count: > 0 })
-                {
-                    context.AccessControls!.RemoveRange(projectAccessControls);
-                }
-
-                // Remove relationships before deleting the project
-                project.Components.Clear();
-                project.Environments.Clear();
-
-                // Remove the project itself
-                context.Projects.Remove(project);
-                context.SaveChanges();
+                DeleteProjectCore(context, projectId);
+                return;
             }
+
+            var strategy = context.Database.CreateExecutionStrategy();
+            strategy.Execute(() =>
+            {
+                context.ChangeTracker?.Clear();
+                using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
+                DeleteProjectCore(context, projectId);
+                transaction.Commit();
+            });
+        }
+
+        private static void DeleteProjectCore(IDeploymentContext context, int projectId)
+        {
+            var project = context.Projects
+                .Include(p => p.Components)
+                .Include(p => p.Environments)
+                .FirstOrDefault(p => p.Id == projectId);
+
+            if (project is null)
+                throw new ArgumentException($"Project with ID {projectId} not found.");
+
+            EnvironmentTemplatesPersistentSource.PrepareProjectTemplatesForDeletion(context, projectId, project.Name);
+
+            var projectAccessControls = context.AccessControls
+                ?.Where(ac => ac.ObjectId == project.ObjectId)
+                .ToList();
+            if (projectAccessControls is { Count: > 0 })
+            {
+                context.AccessControls!.RemoveRange(projectAccessControls);
+            }
+
+            // Remove relationships before deleting the project
+            project.Components.Clear();
+            project.Environments.Clear();
+
+            // Remove the project itself
+            context.Projects.Remove(project);
+            context.SaveChanges();
         }
 
     }

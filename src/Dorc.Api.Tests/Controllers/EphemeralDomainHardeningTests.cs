@@ -54,49 +54,73 @@ namespace Dorc.Api.Tests.Controllers
                 .Returns("DOMAIN\\tester");
         }
 
-        private EphemeralEnvironmentsController CreateController(IRolePrivilegesChecker? roleChecker = null)
+        private EphemeralEnvironmentsController CreateController(
+            IRolePrivilegesChecker? roleChecker = null,
+            ISecurityObjectFilter? securityObjectFilter = null,
+            IPropertyValuesPersistentSource? propertyValuesPersistentSource = null)
         {
             var authorizer = new EphemeralAccessAuthorizer(
                 _security,
                 _environments,
                 _projects,
-                roleChecker);
+                roleChecker,
+                securityObjectFilter,
+                _claimsReader);
             var validator = new ParameterValidator();
             var paramResolver = new EphemeralParameterResolver(
                 _projects,
                 _environments,
                 _requests,
-                validator);
+                validator,
+                propertyValuesPersistentSource);
             var submitter = new EphemeralRequestSubmitter(
                 _requestService,
                 _requests,
-                _claimsReader);
-            var schemaProvider = new EphemeralCatalogSchemaProvider(
-                _projects,
+                _claimsReader,
+                new DeploymentRequestDetailSerializer());
+            var planBuilder = new EphemeralProvisionPlanBuilder(
                 _environments,
                 _templates,
+                _projects,
                 _catalog,
                 authorizer,
                 paramResolver);
-            var blueprintCodec = new EphemeralBlueprintCodec(
+            var blueprintStore = new EphemeralBlueprintStore(
                 _templates,
+                _projects,
+                _catalog,
+                authorizer,
+                paramResolver);
+            var blueprintPortability = new EphemeralBlueprintPortability(
+                Substitute.For<ILogger<EphemeralBlueprintPortability>>(),
+                _templates,
+                _projects,
+                _environments,
+                authorizer,
+                blueprintStore);
+            var blueprintCapture = new EphemeralBlueprintCapture(
+                Substitute.For<ILogger<EphemeralBlueprintCapture>>(),
                 _projects,
                 _environments,
                 _requests,
                 _catalog,
-                _claimsReader,
                 authorizer,
-                paramResolver);
+                blueprintStore);
+            var schemaProvider = new EphemeralCatalogSchemaProvider(
+                _projects,
+                _templates,
+                _catalog,
+                authorizer,
+                paramResolver,
+                planBuilder,
+                blueprintCapture);
             var provisioner = new EphemeralEnvironmentProvisioner(
                 Substitute.For<ILogger<EphemeralEnvironmentProvisioner>>(),
                 _environments,
-                _templates,
                 _projects,
                 _requests,
-                _catalog,
-                _claimsReader,
                 authorizer,
-                paramResolver,
+                planBuilder,
                 submitter);
             var teardownCoordinator = new EphemeralTeardownCoordinator(
                 Substitute.For<ILogger<EphemeralTeardownCoordinator>>(),
@@ -105,8 +129,7 @@ namespace Dorc.Api.Tests.Controllers
                 _requests,
                 new EphemeralTeardownPlanner(_projects, _environments, _requests),
                 authorizer,
-                submitter,
-                _claimsReader);
+                submitter);
             var ttlCoordinator = new EphemeralTtlCoordinator(
                 _environments,
                 _templates,
@@ -114,7 +137,9 @@ namespace Dorc.Api.Tests.Controllers
 
             return new EphemeralEnvironmentsController(
                 _environments,
-                blueprintCodec,
+                blueprintStore,
+                blueprintPortability,
+                blueprintCapture,
                 schemaProvider,
                 provisioner,
                 teardownCoordinator,
@@ -130,14 +155,28 @@ namespace Dorc.Api.Tests.Controllers
         [TestMethod]
         public void Authorizer_WhenRoleCheckerIsNull_DoesNotThrowAndDeniesUnauthorizedRead()
         {
-            var authorizer = new EphemeralAccessAuthorizer(_security, _environments, _projects, rolePrivilegesChecker: null);
+            var authorizer = new EphemeralAccessAuthorizer(
+                _security,
+                _environments,
+                _projects,
+                rolePrivilegesChecker: null,
+                securityObjectFilter: null,
+                claimsPrincipalReader: _claimsReader);
             var project = new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" };
 
             Assert.IsFalse(authorizer.IsAdmin(_user));
             Assert.IsFalse(authorizer.CanAccessProject(_user, project));
 
-            // User with read access to at least one project environment is authorized to read project blueprints
+            // Mapped environments with includeRead: true (AccessLevel.None) must NEVER grant access
             _projects.GetProjectEnvironments("Traveler", _user, true)
+                .Returns(new TemplateApiModel<EnvironmentApiModel>
+                {
+                    Items = new[] { new EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "Traveler-Dev" } }
+                });
+            Assert.IsFalse(authorizer.CanAccessProject(_user, project));
+
+            // Explicit non-denied write/owner access (includeRead: false) authorizes project read
+            _projects.GetProjectEnvironments("Traveler", _user, false)
                 .Returns(new TemplateApiModel<EnvironmentApiModel>
                 {
                     Items = new[] { new EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "Traveler-Dev" } }
@@ -352,14 +391,416 @@ namespace Dorc.Api.Tests.Controllers
 
             Assert.Contains(typeof(IEphemeralTeardownPlanner), serviceTypes);
             Assert.Contains(typeof(IParameterValidator), serviceTypes);
+            Assert.Contains(typeof(DeploymentRequestDetailSerializer), serviceTypes);
             Assert.Contains(typeof(IEphemeralAccessAuthorizer), serviceTypes);
             Assert.Contains(typeof(IEphemeralParameterResolver), serviceTypes);
             Assert.Contains(typeof(IEphemeralRequestSubmitter), serviceTypes);
+            Assert.Contains(typeof(IEphemeralProvisionPlanBuilder), serviceTypes);
+            Assert.Contains(typeof(IEphemeralBlueprintStore), serviceTypes);
+            Assert.Contains(typeof(IEphemeralBlueprintPortability), serviceTypes);
+            Assert.Contains(typeof(IEphemeralBlueprintCapture), serviceTypes);
             Assert.Contains(typeof(IEphemeralCatalogSchemaProvider), serviceTypes);
-            Assert.Contains(typeof(IEphemeralBlueprintCodec), serviceTypes);
             Assert.Contains(typeof(IEphemeralEnvironmentProvisioner), serviceTypes);
             Assert.Contains(typeof(IEphemeralTeardownCoordinator), serviceTypes);
             Assert.Contains(typeof(IEphemeralTtlCoordinator), serviceTypes);
+        }
+
+        [TestMethod]
+        public async Task ReadEndpoints_NonAdminWithNoAcl_Returns403EvenWhenProjectHasMappedEnvironments()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" };
+            var template = new EnvironmentTemplateApiModel { Id = 42, ProjectId = 10, Name = "Core" };
+            var mappedEnv = new EnvironmentApiModel { EnvironmentId = 1, EnvironmentName = "Traveler-Dev" };
+
+            _projects.GetProject(10).Returns(project);
+            _templates.GetTemplateById(42).Returns(template);
+            _templates.GetTemplatesForProject(10).Returns(new[] { template });
+            _projects.GetComponentsForProject(10).Returns(Array.Empty<ComponentApiModel>());
+            // Simulate fail-open includeRead: true returning all environments unconditionally
+            _projects.GetProjectEnvironments("Traveler", _user, true)
+                .Returns(new TemplateApiModel<EnvironmentApiModel> { Items = new[] { mappedEnv } });
+            _projects.GetProjectEnvironments("Traveler", _user, false)
+                .Returns(new TemplateApiModel<EnvironmentApiModel> { Items = Array.Empty<EnvironmentApiModel>() });
+            _projects.GetProjectEnvironments(10, _user).Returns(new[] { mappedEnv });
+            _projects.GetSecurityObject("Traveler").Returns(new Project { Name = "Traveler" });
+            _security.CanReadSecrets(_user, "Traveler-Dev").Returns(false);
+
+            var securityFilter = Substitute.For<ISecurityObjectFilter>();
+            securityFilter.HasPrivilege(Arg.Any<SecurityObject>(), _user, Arg.Any<AccessLevel>()).Returns(false);
+
+            var controller = CreateController(_roles, securityFilter);
+
+            Assert.IsInstanceOfType<ForbidResult>(controller.GetTemplates(10));
+            Assert.IsInstanceOfType<ForbidResult>(controller.GetTemplate(42));
+            Assert.IsInstanceOfType<ForbidResult>(controller.ExportTemplate(42));
+            Assert.IsInstanceOfType<ForbidResult>(await controller.GetTemplateSchemaContext(10, null, CancellationToken.None));
+            Assert.IsInstanceOfType<ForbidResult>(await controller.PreviewTierParameters(
+                new EphemeralEnvironmentTierPreviewRequestApiModel { ProjectId = 10 },
+                CancellationToken.None));
+
+            // Granting explicit ReadSecrets on a mapped environment authorizes project read
+            _security.CanReadSecrets(_user, "Traveler-Dev").Returns(true);
+            Assert.IsInstanceOfType<OkObjectResult>(controller.GetTemplates(10));
+
+            // Granting explicit project-level ACL via ISecurityObjectFilter also authorizes project read
+            _security.CanReadSecrets(_user, "Traveler-Dev").Returns(false);
+            securityFilter.HasPrivilege(
+                Arg.Is<SecurityObject>(o => o.Name == "Traveler"),
+                _user,
+                AccessLevel.ReadSecrets | AccessLevel.Write | AccessLevel.Owner).Returns(true);
+            Assert.IsInstanceOfType<OkObjectResult>(controller.GetTemplates(10));
+        }
+
+        [TestMethod]
+        public async Task Teardown_MultiBatch_SetsCorrelationIdAndBackfillsAllSiblingIdsIncludingBatchZero()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 60,
+                EnvironmentName = "eph-multi",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                TemplateId = null
+            };
+            string? previousState;
+            _environments.GetEnvironment("eph-multi").Returns(env);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(60, false, Arg.Any<DateTime>(), out previousState, false)
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-multi").Returns(true);
+            _environments.GetMappedProjects("eph-multi").Returns(new[]
+            {
+                new ProjectApiModel { ProjectId = 10, ProjectName = "Alpha" },
+                new ProjectApiModel { ProjectId = 20, ProjectName = "Beta" }
+            });
+            _projects.GetComponentsForProject(10).Returns(new[]
+            {
+                new ComponentApiModel
+                {
+                    ComponentId = 101,
+                    ComponentName = "AlphaDb",
+                    ComponentType = ComponentType.Terraform,
+                    TerraformSourceType = TerraformSourceType.Catalog,
+                    IsEnabled = true
+                }
+            });
+            _projects.GetComponentsForProject(20).Returns(new[]
+            {
+                new ComponentApiModel
+                {
+                    ComponentId = 201,
+                    ComponentName = "BetaCache",
+                    ComponentType = ComponentType.Terraform,
+                    TerraformSourceType = TerraformSourceType.Catalog,
+                    IsEnabled = true
+                }
+            });
+            _requests.GetProvisionedComponentIdsForEnvironment(60).Returns(new[] { 101, 201 });
+            _requests.GetProvisionedProjectsForComponent(60, 101).Returns(new[] { "Alpha" });
+            _requests.GetProvisionedProjectsForComponent(60, 201).Returns(new[] { "Beta" });
+
+            var submittedDtos = new List<RequestDto>();
+            var nextId = 5001;
+            _requestService.CreateRequestAsync(
+                    Arg.Do<RequestDto>(dto => submittedDtos.Add(dto)),
+                    _user,
+                    Arg.Any<CancellationToken>())
+                .Returns(_ => new RequestStatusDto { Id = nextId++, Status = "Pending" });
+
+            var serializer = new DeploymentRequestDetailSerializer();
+            _requests.GetRequest(5001).Returns(_ => new DeploymentRequestApiModel
+            {
+                Id = 5001,
+                EnvironmentName = "eph-multi",
+                RequestDetails = serializer.Serialize(new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-multi",
+                    Components = submittedDtos[0].Components.ToList(),
+                    Properties = submittedDtos[0].RequestProperties
+                        .Select(p => new PropertyPair(p.PropertyName, p.PropertyValue))
+                        .ToList()
+                })
+            });
+            _requests.GetRequest(5002).Returns(_ => new DeploymentRequestApiModel
+            {
+                Id = 5002,
+                EnvironmentName = "eph-multi",
+                RequestDetails = serializer.Serialize(new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-multi",
+                    Components = submittedDtos[1].Components.ToList(),
+                    Properties = submittedDtos[1].RequestProperties
+                        .Select(p => new PropertyPair(p.PropertyName, p.PropertyValue))
+                        .ToList()
+                })
+            });
+
+            var backfilledXml = new Dictionary<int, string>();
+            _requests.When(r => r.UpdateRequestDetails(Arg.Any<int>(), Arg.Any<string>()))
+                .Do(ci => backfilledXml[ci.ArgAt<int>(0)] = ci.ArgAt<string>(1));
+
+            var controller = CreateController(_roles);
+            var ok = await controller.Teardown("eph-multi") as OkObjectResult;
+
+            Assert.IsNotNull(ok);
+            var response = (EphemeralEnvironmentTeardownResponseApiModel)ok.Value!;
+            CollectionAssert.AreEqual(new[] { 5001, 5002 }, response.DestroyRequestIds);
+            Assert.HasCount(2, submittedDtos);
+
+            var corr0 = submittedDtos[0].RequestProperties
+                .SingleOrDefault(p => p.PropertyName == TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName)?.PropertyValue;
+            var corr1 = submittedDtos[1].RequestProperties
+                .SingleOrDefault(p => p.PropertyName == TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName)?.PropertyValue;
+            Assert.IsFalse(string.IsNullOrWhiteSpace(corr0));
+            Assert.AreEqual(corr0, corr1);
+
+            // Both batch[0] (5001) and batch[1] (5002) must be backfilled with their sibling destroy request IDs
+            Assert.IsTrue(backfilledXml.ContainsKey(5001));
+            Assert.IsTrue(backfilledXml.ContainsKey(5002));
+            var detail0 = serializer.Deserialize(backfilledXml[5001]);
+            var detail1 = serializer.Deserialize(backfilledXml[5002]);
+            Assert.AreEqual(
+                "5002",
+                detail0.Properties.Single(p => p.Name == TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName).Value);
+            Assert.AreEqual(
+                "5001",
+                detail1.Properties.Single(p => p.Name == TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName).Value);
+        }
+
+        [TestMethod]
+        [DataRow(false, false, true)]
+        [DataRow(false, true, true)]
+        [DataRow(true, false, false)]
+        [DataRow(true, true, true)]
+        public async Task Teardown_ShouldDeleteMetadataFlagPrecedence_IsConsistentAcrossPaths(
+            bool retainMetadata,
+            bool forceDeleteOnNoComponents,
+            bool expectedDelete)
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 61,
+                EnvironmentName = "eph-flags",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            string? previousState;
+            _environments.GetEnvironment("eph-flags").Returns(env);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(61, false, Arg.Any<DateTime>(), out previousState, false)
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-flags").Returns(true);
+            _environments.GetMappedProjects("eph-flags").Returns(Array.Empty<ProjectApiModel>());
+            _environments.DeleteEnvironmentInternal(61).Returns(true);
+
+            var controller = CreateController(_roles);
+            var ok = await controller.Teardown(
+                "eph-flags",
+                new EphemeralEnvironmentTeardownRequestApiModel
+                {
+                    RetainMetadataAfterTeardown = retainMetadata,
+                    ForceDeleteMetadataOnNoComponents = forceDeleteOnNoComponents
+                }) as OkObjectResult;
+
+            Assert.IsNotNull(ok);
+            var response = (EphemeralEnvironmentTeardownResponseApiModel)ok.Value!;
+            Assert.AreEqual(expectedDelete, response.EnvironmentDeleted);
+            Assert.AreEqual(EphemeralEnvironmentStates.TornDown, response.EphemeralState);
+        }
+
+        [TestMethod]
+        public async Task Teardown_NoComponents_WhenDeleteEnvironmentFails_MarksTeardownFailed()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 62,
+                EnvironmentName = "eph-del-fail",
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            string? previousState;
+            _environments.GetEnvironment("eph-del-fail").Returns(env);
+            _environments.TryClaimEphemeralEnvironmentForTeardown(62, false, Arg.Any<DateTime>(), out previousState, false)
+                .Returns(true);
+            _security.CanModifyEnvironment(_user, "eph-del-fail").Returns(true);
+            _environments.GetMappedProjects("eph-del-fail").Returns(Array.Empty<ProjectApiModel>());
+            _environments.DeleteEnvironmentInternal(62).Returns(false);
+
+            var controller = CreateController(_roles);
+            var ok = await controller.Teardown("eph-del-fail") as OkObjectResult;
+
+            Assert.IsNotNull(ok);
+            var response = (EphemeralEnvironmentTeardownResponseApiModel)ok.Value!;
+            Assert.IsFalse(response.EnvironmentDeleted);
+            Assert.AreEqual(EphemeralEnvironmentStates.TeardownFailed, response.EphemeralState);
+            _environments.Received(1).UpdateEphemeralState(62, EphemeralEnvironmentStates.TeardownFailed);
+            _environments.DidNotReceive().UpdateEphemeralState("eph-del-fail", EphemeralEnvironmentStates.TeardownFailed);
+            _environments.DidNotReceive().UpdateEphemeralState(62, EphemeralEnvironmentStates.TornDown);
+        }
+
+        [TestMethod]
+        public async Task Provision_InheritedBaseEnvironmentSharedHostWithCreateService_ReturnsBadRequest()
+        {
+            var project = new ProjectApiModel
+            {
+                ProjectId = 10,
+                ProjectName = "Traveler",
+                BusinessVertical = "trading",
+                ApplicationCode = "trv"
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "ServiceBus",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-service-bus",
+                TerraformTemplateVersion = "1.0.0",
+                IsEnabled = true
+            };
+            var baseEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "Traveler-Dev",
+                IsEphemeral = false,
+                EnvironmentIsProd = false
+            };
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(new[] { component });
+            _security.CanModifyProject(_user, "Traveler").Returns(true);
+            _environments.GetEnvironment(20, _user).Returns(baseEnv);
+            _security.CanModifyEnvironment(_user, "Traveler-Dev").Returns(true);
+            _security.IsEnvironmentOwnerOrAdmin(_user, "Traveler-Dev").Returns(true);
+            _requests.GetCatalogEnvironmentInputs(101, 20).Returns(new CatalogEnvironmentInputs
+            {
+                ComponentId = 101,
+                EnvironmentId = 20,
+                InputsJson = "{\"service_name\":\"aiven-pg-eph-team-cluster\"}"
+            });
+            _catalog.GetAsync("azure-service-bus", "1.0.0", Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<TerraformTemplateManifest?>(CreateServiceBusManifest()));
+
+            var controller = CreateController(_roles);
+            var result = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    EnvironmentName = "eph-inherited-host",
+                    BaseEnvironmentId = 20,
+                    ParameterOverrides = new Dictionary<string, string>
+                    {
+                        ["create_service"] = "true"
+                    }
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+
+            Assert.IsNotNull(result);
+            StringAssert.Contains(result.Value?.ToString() ?? string.Empty, "aiven-pg-eph-team-cluster");
+            _environments.DidNotReceiveWithAnyArgs().CreateEnvironment(default!, default!);
+        }
+
+        [TestMethod]
+        public async Task BlueprintPortabilityAndCapture_MalformedJson_ReturnsBadRequestInsteadOfSwallowing()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" };
+            var brokenTemplate = new EnvironmentTemplateApiModel
+            {
+                Id = 77,
+                ProjectId = 10,
+                Name = "Corrupt",
+                TierParameterOverridesJson = "{not-valid-json"
+            };
+            var sourceEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "Traveler-Dev",
+                IsEphemeral = false,
+                EnvironmentIsProd = false
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "ServiceBus",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-service-bus",
+                TerraformTemplateVersion = "1.0.0",
+                IsEnabled = true
+            };
+
+            _projects.GetProject(10).Returns(project);
+            _templates.GetTemplateById(77).Returns(brokenTemplate);
+            _security.CanModifyProject(_user, "Traveler").Returns(true);
+            _environments.GetEnvironment(20, _user).Returns(sourceEnv);
+            _security.CanModifyEnvironment(_user, "Traveler-Dev").Returns(true);
+            _security.IsEnvironmentOwnerOrAdmin(_user, "Traveler-Dev").Returns(true);
+            _projects.GetComponentsForProject(10).Returns(new[] { component });
+            _catalog.GetAsync("azure-service-bus", "1.0.0", Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult<TerraformTemplateManifest?>(CreateServiceBusManifest()));
+            _requests.GetCatalogEnvironmentInputs(101, 20).Returns(new CatalogEnvironmentInputs
+            {
+                ComponentId = 101,
+                EnvironmentId = 20,
+                InputsJson = "{corrupt-inputs"
+            });
+
+            var controller = CreateController(_roles);
+
+            var exportBad = controller.ExportTemplate(77) as BadRequestObjectResult;
+            Assert.IsNotNull(exportBad);
+            StringAssert.Contains(exportBad.Value?.ToString() ?? string.Empty, "malformed");
+
+            var captureBad = await controller.CaptureTemplateFromEnvironment(
+                new EnvironmentBlueprintCaptureFromEnvironmentRequestApiModel
+                {
+                    ProjectId = 10,
+                    BaseEnvironmentId = 20,
+                    Name = "Captured",
+                    IncludeBaseEnvironmentSavedInputsAsOverrides = true
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(captureBad);
+            StringAssert.Contains(captureBad.Value?.ToString() ?? string.Empty, "malformed");
+        }
+
+        [TestMethod]
+        public async Task RequestSubmitter_DoesNotMutateCallerRequestPropertiesAndAvoidsDuplicateEnvId()
+        {
+            var submitter = new EphemeralRequestSubmitter(
+                _requestService,
+                _requests,
+                _claimsReader,
+                new DeploymentRequestDetailSerializer());
+            RequestDto? captured = null;
+            _requestService.CreateRequestAsync(
+                    Arg.Do<RequestDto>(dto => captured = dto),
+                    _user,
+                    Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 9001, Status = "Pending" });
+
+            var callerProps = new List<RequestProperty>
+            {
+                new() { PropertyName = "Custom", PropertyValue = "Value" }
+            };
+            var requestId = await submitter.SubmitAsync(
+                new EphemeralComponentSubmission(
+                    Project: new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" },
+                    EnvironmentName: "eph-immutable",
+                    Components: new[] { new ComponentApiModel { ComponentId = 1, ComponentName = "CompA" } },
+                    RequestProperties: callerProps,
+                    EnvironmentId: 88,
+                    BuildNum: "manual",
+                    BuildUrl: "manual",
+                    BuildText: "manual"),
+                _user,
+                CancellationToken.None);
+
+            Assert.AreEqual(9001, requestId);
+            Assert.HasCount(1, callerProps);
+            Assert.IsNotNull(captured);
+            Assert.HasCount(2, captured.RequestProperties);
+            Assert.AreEqual(
+                "88",
+                captured.RequestProperties.Single(p => p.PropertyName == TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName).PropertyValue);
         }
     }
 }

@@ -214,4 +214,60 @@ describe('EphemeralBlueprintEditorDialog & Tier Policy', () => {
     );
     expect(dedicatedIsolatedRg.badgeClass).to.equal('badge-dedicated');
   });
+
+  it('surfaces parse error for malformed TierParameterOverridesJson and blocks silent overwrite on save', async () => {
+    const malformedParsed = parseBlueprintOverridesJson('{broken-json');
+    expect(malformedParsed.parseError).to.be.a('string');
+    expect(malformedParsed.parseError).to.include('Malformed');
+    expect(malformedParsed.globalOverrides).to.deep.equal({});
+    expect(malformedParsed.tierOverrides).to.deep.equal({});
+
+    const arrayParsed = parseBlueprintOverridesJson('[1, 2, 3]');
+    expect(arrayParsed.parseError).to.equal(
+      'TierParameterOverridesJson must be a JSON object.'
+    );
+
+    const validParsed = parseBlueprintOverridesJson('{}');
+    expect(validParsed.parseError).to.be.undefined;
+
+    const corruptTemplate: EnvironmentTemplateApiModel = {
+      Id: 99,
+      ProjectId: 10,
+      ProjectName: 'Traveler',
+      Name: 'Corrupt Overrides Blueprint',
+      BaseEnvironmentId: 101,
+      DefaultTier: 'ephemeral',
+      DefaultTtlMinutes: 240,
+      MaxTtlMinutes: 1440,
+      ProvisionComponentIds: [1],
+      ValidationComponentIds: [],
+      TierParameterOverridesJson: '{corrupt-json'
+    };
+
+    const el = await fixture<EphemeralBlueprintEditorDialog>(html`
+      <ephemeral-blueprint-editor-dialog></ephemeral-blueprint-editor-dialog>
+    `);
+
+    el.openEdit({
+      projectId: 10,
+      projectName: 'Traveler',
+      template: corruptTemplate,
+      nonProdEnvironments: [
+        { EnvironmentId: 101, EnvironmentName: 'Traveler-Dev' }
+      ]
+    });
+    await settle(50);
+
+    const internal = el as unknown as {
+      overridesParseError: string | null;
+      saveBlueprint: () => void;
+    };
+    expect(internal.overridesParseError).to.be.a('string');
+    expect(internal.overridesParseError).to.include('Malformed');
+
+    // Attempt to save while corrupt: must NOT call updateTemplate or silently overwrite with {}
+    internal.saveBlueprint();
+    await settle(50);
+    expect(mocks.updateTemplate.mock.calls.length).to.equal(0);
+  });
 });

@@ -180,6 +180,14 @@ public class TerraformReceiptCaptureTests
 
         var registrar = Substitute.For<ITerraformCloudResourceRegistrar>();
         var pipeServer = Substitute.For<IScriptGroupPipeServer>();
+        var stateBlobCleaner = Substitute.For<ITerraformStateBlobCleaner>();
+        stateBlobCleaner.DeleteStateBlobAsync(
+                Arg.Any<string?>(),
+                Arg.Any<string?>(),
+                Arg.Any<string?>(),
+                Arg.Any<IDictionary<string, VariableValue>?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new TerraformStateBlobCleanupResult(TerraformStateBlobCleanupOutcome.Deleted)));
         var dispatcher = new TerraformDispatcher(
             Substitute.For<ILogger<TerraformDispatcher>>(),
             requests,
@@ -195,7 +203,9 @@ public class TerraformReceiptCaptureTests
             environments,
             Substitute.For<IDatabasesPersistentSource>(),
             Substitute.For<IPropertiesPersistentSource>(),
-            registrar);
+            registrar,
+            templateCatalog: null,
+            stateBlobCleaner: stateBlobCleaner);
 
         dispatcher.SecurityContextFactory = _ => null;
         Func<TerraformRunnerProcessStarter, Dorc.Monitor.RunnerProcess.ProcessSecurityContextBuilder.ProcessSecurityContext?, int, string, CancellationToken, uint> defaultRunner = (starter, _, _, _, _) =>
@@ -273,29 +283,31 @@ public class TerraformReceiptCaptureTests
         requests.Received().SaveTerraformDeploymentOutcome(Arg.Is<TerraformDeploymentOutcome>(o =>
             o.DeploymentResultId == resultId && o.InventoryOutcome == "Deregistered" && o.ArchiveOutcome == "Succeeded"));
 
-        // 3. CompleteApplyDestroyPlan when environment is null and sourceArchive does not exist
+        // 3. CompleteApplyDestroyPlanAsync when environment is null and sourceArchive does not exist
         var outcomeMissingArchive = new TerraformDeploymentOutcome { DeploymentResultId = 56 };
-        dispatcher.CompleteApplyDestroyPlan(
+        await dispatcher.CompleteApplyDestroyPlanAsync(
             component,
             new DeploymentResultApiModel { Id = 56, RequestId = 7 },
             "missing-env",
             Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".zip"),
             outcomeMissingArchive,
+            scriptGroup: null,
             CancellationToken.None);
         registrar.Received(1).DeregisterEnvironmentResources(0, 56);
         Assert.AreEqual("Deregistered", outcomeMissingArchive.InventoryOutcome);
         Assert.AreEqual("Unavailable", outcomeMissingArchive.ArchiveOutcome);
 
-        // 3b. CompleteApplyDestroyPlan when DeregisterEnvironmentResources throws -> records InventoryOutcome = "Failed" and rethrows
+        // 3b. CompleteApplyDestroyPlanAsync when DeregisterEnvironmentResources throws -> records InventoryOutcome = "Failed" and rethrows
         registrar.When(r => r.DeregisterEnvironmentResources(0, 57))
             .Do(_ => throw new InvalidOperationException("Deregistration failed"));
         var outcomeFailedDereg = new TerraformDeploymentOutcome { DeploymentResultId = 57 };
-        Assert.Throws<InvalidOperationException>(() => dispatcher.CompleteApplyDestroyPlan(
+        await Assert.ThrowsAsync<InvalidOperationException>(() => dispatcher.CompleteApplyDestroyPlanAsync(
             component,
             new DeploymentResultApiModel { Id = 57, RequestId = 7 },
             "missing-env",
             Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".zip"),
             outcomeFailedDereg,
+            scriptGroup: null,
             CancellationToken.None));
         Assert.AreEqual("Failed", outcomeFailedDereg.InventoryOutcome);
         requests.Received(1).SaveTerraformDeploymentOutcome(outcomeFailedDereg);
@@ -704,5 +716,194 @@ public class TerraformReceiptCaptureTests
                     props,
                     null,
                     new CatalogRequestInputs { ComponentId = 999 }));
+        }
+
+        [TestMethod]
+        public async Task CompleteApplyDestroyPlanAsync_DeletesStateBlobOnlyAfterDeregistrationAndOutcomePersistence()
+        {
+            var callOrder = new List<string>();
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.When(r => r.SaveTerraformDeploymentOutcome(Arg.Any<TerraformDeploymentOutcome>()))
+                .Do(_ => callOrder.Add("SaveOutcome"));
+            requests.UpdateResultStatus(
+                    Arg.Any<DeploymentResultApiModel>(),
+                    Arg.Is<DeploymentResultStatus>(s => s.Value == DeploymentResultStatus.Complete.Value))
+                .Returns(_ =>
+                {
+                    callOrder.Add("MarkComplete");
+                    return true;
+                });
+
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment("eph-order").Returns(new EnvironmentApiModel { EnvironmentId = 301, EnvironmentName = "eph-order" });
+
+            var registrar = Substitute.For<ITerraformCloudResourceRegistrar>();
+            registrar.When(r => r.DeregisterEnvironmentResources(301, 88))
+                .Do(_ => callOrder.Add("Deregister"));
+
+            var blobCleaner = Substitute.For<ITerraformStateBlobCleaner>();
+            blobCleaner.DeleteStateBlobAsync(
+                    "sttfstate01",
+                    "tfstate",
+                    "proj/comp/eph-order.tfstate",
+                    Arg.Any<IDictionary<string, VariableValue>?>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                {
+                    callOrder.Add("DeleteBlob");
+                    return Task.FromResult(new TerraformStateBlobCleanupResult(TerraformStateBlobCleanupOutcome.Deleted));
+                });
+
+            var dispatcher = new TerraformDispatcher(
+                Substitute.For<ILogger<TerraformDispatcher>>(),
+                requests,
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<IConfigurationSettings>(),
+                Substitute.For<IDeploymentRequestProcessesPersistentSource>(),
+                Substitute.For<IScriptGroupPipeServer>(),
+                Substitute.For<IAzureStorageAccountWorker>(),
+                Substitute.For<IProjectsPersistentSource>(),
+                Substitute.For<IGitHubHostValidator>(),
+                Substitute.For<ICloudResourcesPersistentSource>(),
+                Substitute.For<ICloudResourceAuditPersistentSource>(),
+                environments,
+                Substitute.For<IDatabasesPersistentSource>(),
+                Substitute.For<IPropertiesPersistentSource>(),
+                registrar,
+                templateCatalog: null,
+                stateBlobCleaner: blobCleaner);
+
+            var scriptGroup = new ScriptGroup
+            {
+                TerraformStateStorageAccount = "sttfstate01",
+                TerraformStateContainerName = "tfstate",
+                TerraformStateKey = "proj/comp/eph-order.tfstate"
+            };
+            var outcome = new TerraformDeploymentOutcome { DeploymentResultId = 88 };
+
+            await dispatcher.CompleteApplyDestroyPlanAsync(
+                new ComponentApiModel { ComponentId = 1, ComponentName = "comp" },
+                new DeploymentResultApiModel { Id = 88, RequestId = 9 },
+                "eph-order",
+                Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".zip"),
+                outcome,
+                scriptGroup,
+                CancellationToken.None);
+
+            CollectionAssert.AreEqual(
+                new[] { "Deregister", "SaveOutcome", "DeleteBlob", "MarkComplete" },
+                callOrder,
+                $"Actual call order: [{string.Join(", ", callOrder)}]");
+        }
+
+        [TestMethod]
+        public async Task CompleteApplyDestroyPlanAsync_WhenStateBlobCleanupFails_ThrowsAndDoesNotMarkComplete()
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment("eph-blob-fail").Returns(new EnvironmentApiModel { EnvironmentId = 302, EnvironmentName = "eph-blob-fail" });
+
+            var registrar = Substitute.For<ITerraformCloudResourceRegistrar>();
+            var blobCleaner = Substitute.For<ITerraformStateBlobCleaner>();
+            blobCleaner.DeleteStateBlobAsync(
+                    "sttfstate01",
+                    "tfstate",
+                    "proj/comp/eph-blob-fail.tfstate",
+                    Arg.Any<IDictionary<string, VariableValue>?>(),
+                    Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(new TerraformStateBlobCleanupResult(
+                    TerraformStateBlobCleanupOutcome.Failed,
+                    "Non-empty state blob")));
+
+            var dispatcher = new TerraformDispatcher(
+                Substitute.For<ILogger<TerraformDispatcher>>(),
+                requests,
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<IConfigurationSettings>(),
+                Substitute.For<IDeploymentRequestProcessesPersistentSource>(),
+                Substitute.For<IScriptGroupPipeServer>(),
+                Substitute.For<IAzureStorageAccountWorker>(),
+                Substitute.For<IProjectsPersistentSource>(),
+                Substitute.For<IGitHubHostValidator>(),
+                Substitute.For<ICloudResourcesPersistentSource>(),
+                Substitute.For<ICloudResourceAuditPersistentSource>(),
+                environments,
+                Substitute.For<IDatabasesPersistentSource>(),
+                Substitute.For<IPropertiesPersistentSource>(),
+                registrar,
+                templateCatalog: null,
+                stateBlobCleaner: blobCleaner);
+
+            var scriptGroup = new ScriptGroup
+            {
+                TerraformStateStorageAccount = "sttfstate01",
+                TerraformStateContainerName = "tfstate",
+                TerraformStateKey = "proj/comp/eph-blob-fail.tfstate"
+            };
+            var outcome = new TerraformDeploymentOutcome { DeploymentResultId = 89 };
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => dispatcher.CompleteApplyDestroyPlanAsync(
+                new ComponentApiModel { ComponentId = 1, ComponentName = "comp" },
+                new DeploymentResultApiModel { Id = 89, RequestId = 9 },
+                "eph-blob-fail",
+                Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".zip"),
+                outcome,
+                scriptGroup,
+                CancellationToken.None));
+
+            registrar.Received(1).DeregisterEnvironmentResources(302, 89);
+            requests.Received(1).SaveTerraformDeploymentOutcome(outcome);
+            requests.DidNotReceive().UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(), DeploymentResultStatus.Complete);
+        }
+
+        [TestMethod]
+        public async Task CompleteApplyDestroyPlanAsync_WhenDeregistrationThrows_DoesNotDeleteStateBlob()
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment("eph-dereg-fail").Returns(new EnvironmentApiModel { EnvironmentId = 303, EnvironmentName = "eph-dereg-fail" });
+
+            var registrar = Substitute.For<ITerraformCloudResourceRegistrar>();
+            registrar.When(r => r.DeregisterEnvironmentResources(303, 90))
+                .Do(_ => throw new InvalidOperationException("DB unavailable"));
+
+            var blobCleaner = Substitute.For<ITerraformStateBlobCleaner>();
+            var dispatcher = new TerraformDispatcher(
+                Substitute.For<ILogger<TerraformDispatcher>>(),
+                requests,
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<IConfigurationSettings>(),
+                Substitute.For<IDeploymentRequestProcessesPersistentSource>(),
+                Substitute.For<IScriptGroupPipeServer>(),
+                Substitute.For<IAzureStorageAccountWorker>(),
+                Substitute.For<IProjectsPersistentSource>(),
+                Substitute.For<IGitHubHostValidator>(),
+                Substitute.For<ICloudResourcesPersistentSource>(),
+                Substitute.For<ICloudResourceAuditPersistentSource>(),
+                environments,
+                Substitute.For<IDatabasesPersistentSource>(),
+                Substitute.For<IPropertiesPersistentSource>(),
+                registrar,
+                templateCatalog: null,
+                stateBlobCleaner: blobCleaner);
+
+            var scriptGroup = new ScriptGroup
+            {
+                TerraformStateStorageAccount = "sttfstate01",
+                TerraformStateContainerName = "tfstate",
+                TerraformStateKey = "proj/comp/eph-dereg-fail.tfstate"
+            };
+            var outcome = new TerraformDeploymentOutcome { DeploymentResultId = 90 };
+
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => dispatcher.CompleteApplyDestroyPlanAsync(
+                new ComponentApiModel { ComponentId = 1, ComponentName = "comp" },
+                new DeploymentResultApiModel { Id = 90, RequestId = 9 },
+                "eph-dereg-fail",
+                Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".zip"),
+                outcome,
+                scriptGroup,
+                CancellationToken.None));
+
+            await blobCleaner.DidNotReceiveWithAnyArgs().DeleteStateBlobAsync(default, default, default, default, default);
         }
     }

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Xml.Linq;
 using Dorc.ApiModel;
 using Dorc.PersistentData.Sources;
 using Dorc.PersistentData.Sources.Interfaces;
@@ -42,7 +44,7 @@ namespace Dorc.Core.Terraform
                 return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), true);
             }
 
-            var isUnprovisioned = IsUnprovisioned(environment);
+            var isUnprovisioned = IsUnprovisioned(environment, durableOrderedIds);
             var orderedCandidateIds = BuildOrderedCandidateIds(
                 environment, template, durableOrderedIds, byId, leafTerraformComponents, isUnprovisioned, includeInventoryAndStatusFallback);
 
@@ -68,6 +70,7 @@ namespace Dorc.Core.Terraform
             var secondary = _requestsPersistentSource.GetRequestsWithStatus(
                 DeploymentRequestStatus.Confirmed,
                 DeploymentRequestStatus.Paused,
+                DeploymentRequestStatus.Restarting,
                 isProd: false);
             var cancelling = _requestsPersistentSource.GetRequestsWithStatus(
                 DeploymentRequestStatus.Cancelling,
@@ -75,17 +78,39 @@ namespace Dorc.Core.Terraform
             return primary.Concat(secondary).Concat(cancelling).ToList();
         }
 
-        public bool HasActiveDestroyRequest(string environmentName)
+        public IReadOnlyList<DeploymentRequestApiModel> GetNonTerminalRequestsForEnvironment(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel>? nonTerminalRequests = null)
         {
-            return GetNonTerminalNonProdRequests().Any(request =>
+            var source = nonTerminalRequests ?? GetNonTerminalNonProdRequests();
+            return source
+                .Where(request => string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        public bool HasActiveDestroyRequest(string environmentName) =>
+            HasActiveDestroyRequest(environmentName, GetNonTerminalNonProdRequests());
+
+        public bool HasActiveDestroyRequest(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
+        {
+            ArgumentNullException.ThrowIfNull(nonTerminalRequests);
+            return nonTerminalRequests.Any(request =>
                 string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
                 && RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails));
         }
 
-        public IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(string environmentName)
+        public IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(string environmentName) =>
+            SelectInFlightNonDestroyRequests(environmentName, GetNonTerminalNonProdRequests());
+
+        public IReadOnlyList<InFlightNonDestroyRequestDecision> SelectInFlightNonDestroyRequests(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
         {
+            ArgumentNullException.ThrowIfNull(nonTerminalRequests);
             var decisions = new List<InFlightNonDestroyRequestDecision>();
-            foreach (var request in GetNonTerminalNonProdRequests())
+            foreach (var request in nonTerminalRequests)
             {
                 if (!string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
                     || RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails))
@@ -99,12 +124,179 @@ namespace Dorc.Core.Terraform
             return decisions;
         }
 
-        public bool HasInFlightCancellingNonDestroyRequests(string environmentName)
+        public bool HasInFlightCancellingNonDestroyRequests(string environmentName) =>
+            HasInFlightCancellingNonDestroyRequests(environmentName, GetNonTerminalNonProdRequests());
+
+        public bool HasInFlightCancellingNonDestroyRequests(
+            string environmentName,
+            IReadOnlyList<DeploymentRequestApiModel> nonTerminalRequests)
         {
-            return GetNonTerminalNonProdRequests().Any(request =>
+            ArgumentNullException.ThrowIfNull(nonTerminalRequests);
+            return nonTerminalRequests.Any(request =>
                 string.Equals(request.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase)
                 && !RequestsPersistentSource.IsDestroyRequestXml(request.RequestDetails)
                 && string.Equals(request.Status, DeploymentRequestStatus.Cancelling.ToString(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static List<RequestProperty> BuildDestroyBatchProperties(
+            int environmentId,
+            EphemeralTeardownBatch batch,
+            IReadOnlyList<RequestProperty>? provisionedRequestProperties,
+            int totalBatchCount,
+            bool deleteEnvironmentOnSuccess,
+            string? batchCorrelationId,
+            IReadOnlyList<int>? priorSiblingDestroyRequestIds = null)
+        {
+            ArgumentNullException.ThrowIfNull(batch);
+
+            var destroyProperties = provisionedRequestProperties is not null
+                ? new List<RequestProperty>(provisionedRequestProperties)
+                : new List<RequestProperty>();
+
+            destroyProperties.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.PropertyName,
+                PropertyValue = TerraformDestroyOperationConstants.DestroyValue
+            });
+            destroyProperties.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.IsDestroyPropertyName,
+                PropertyValue = "true"
+            });
+            destroyProperties.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.DestroyOrderPreReversedPropertyName,
+                PropertyValue = "true"
+            });
+            destroyProperties.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.DestroyComponentIdsPropertyName,
+                PropertyValue = string.Join(",", batch.Components.Select(c => c.ComponentId))
+            });
+            destroyProperties.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.DeleteEnvironmentOnSuccessPropertyName,
+                PropertyValue = deleteEnvironmentOnSuccess ? "true" : "false"
+            });
+            destroyProperties.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName,
+                PropertyValue = environmentId.ToString(CultureInfo.InvariantCulture)
+            });
+
+            if (totalBatchCount > 1)
+            {
+                destroyProperties.Add(new RequestProperty
+                {
+                    PropertyName = TerraformDestroyOperationConstants.DestroyBatchCountPropertyName,
+                    PropertyValue = totalBatchCount.ToString(CultureInfo.InvariantCulture)
+                });
+                if (!string.IsNullOrWhiteSpace(batchCorrelationId))
+                {
+                    destroyProperties.Add(new RequestProperty
+                    {
+                        PropertyName = TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName,
+                        PropertyValue = batchCorrelationId
+                    });
+                }
+                if (priorSiblingDestroyRequestIds is { Count: > 0 })
+                {
+                    destroyProperties.Add(new RequestProperty
+                    {
+                        PropertyName = TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName,
+                        PropertyValue = string.Join(",", priorSiblingDestroyRequestIds)
+                    });
+                }
+            }
+
+            return destroyProperties;
+        }
+
+        public static void BackfillSiblingDestroyRequestIds(
+            IRequestsPersistentSource requestsPersistentSource,
+            IReadOnlyList<int> submittedRequestIds,
+            string? batchCorrelationId = null)
+        {
+            ArgumentNullException.ThrowIfNull(requestsPersistentSource);
+            ArgumentNullException.ThrowIfNull(submittedRequestIds);
+
+            if (submittedRequestIds.Count <= 1)
+            {
+                return;
+            }
+
+            foreach (var requestId in submittedRequestIds)
+            {
+                var request = requestsPersistentSource.GetRequest(requestId);
+                if (string.IsNullOrWhiteSpace(request?.RequestDetails))
+                {
+                    continue;
+                }
+
+                var siblingIds = submittedRequestIds.Where(id => id != requestId).ToList();
+                var updatedXml = UpsertDestroyBatchPropertiesInXml(
+                    request.RequestDetails,
+                    siblingIds,
+                    batchCorrelationId);
+                requestsPersistentSource.UpdateRequestDetails(requestId, updatedXml);
+            }
+        }
+
+        internal static string UpsertDestroyBatchPropertiesInXml(
+            string requestDetailsXml,
+            IReadOnlyList<int> siblingIds,
+            string? batchCorrelationId)
+        {
+            var document = XDocument.Parse(requestDetailsXml, LoadOptions.PreserveWhitespace);
+            var root = document.Root ?? throw new InvalidOperationException("RequestDetails XML has no root element.");
+            var propertiesElement = root.Element("Properties");
+            if (propertiesElement is null)
+            {
+                propertiesElement = new XElement("Properties");
+                root.Add(propertiesElement);
+            }
+
+            UpsertPropertyPair(
+                propertiesElement,
+                TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName,
+                string.Join(",", siblingIds));
+
+            if (!string.IsNullOrWhiteSpace(batchCorrelationId))
+            {
+                UpsertPropertyPair(
+                    propertiesElement,
+                    TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName,
+                    batchCorrelationId);
+            }
+
+            return document.ToString(SaveOptions.DisableFormatting);
+        }
+
+        private static void UpsertPropertyPair(XElement propertiesElement, string name, string value)
+        {
+            var existing = propertiesElement.Elements("PropertyPair")
+                .FirstOrDefault(p => string.Equals(
+                    (string?)p.Element("Name"),
+                    name,
+                    StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                var valueElement = existing.Element("Value");
+                if (valueElement is not null)
+                {
+                    valueElement.Value = value;
+                }
+                else
+                {
+                    existing.Add(new XElement("Value", value));
+                }
+                return;
+            }
+
+            propertiesElement.Add(new XElement(
+                "PropertyPair",
+                new XElement("Name", name),
+                new XElement("Value", value)));
         }
 
         private static InFlightNonDestroyRequestDecision ClassifyInFlightRequest(DeploymentRequestApiModel request)
@@ -116,7 +308,8 @@ namespace Dorc.Core.Terraform
 
             var isRunning =
                 string.Equals(request.Status, DeploymentRequestStatus.Running.ToString(), StringComparison.OrdinalIgnoreCase)
-                || string.Equals(request.Status, DeploymentRequestStatus.Requesting.ToString(), StringComparison.OrdinalIgnoreCase);
+                || string.Equals(request.Status, DeploymentRequestStatus.Requesting.ToString(), StringComparison.OrdinalIgnoreCase)
+                || string.Equals(request.Status, DeploymentRequestStatus.Restarting.ToString(), StringComparison.OrdinalIgnoreCase);
 
             var nextStatus = isRunning
                 ? DeploymentRequestStatus.Cancelling
@@ -203,11 +396,21 @@ namespace Dorc.Core.Terraform
             }
         }
 
-        private static bool IsUnprovisioned(EnvironmentApiModel environment)
+        private bool IsUnprovisioned(EnvironmentApiModel environment, IReadOnlyList<int> durableOrderedIds)
         {
-            return string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Provisioning, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ProvisionFailed, StringComparison.OrdinalIgnoreCase)
-                || environment.ExpiresAtUtc <= DateTime.UnixEpoch.AddSeconds(1);
+            if (!string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Provisioning, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ProvisionFailed, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (durableOrderedIds.Count > 0)
+            {
+                return false;
+            }
+
+            var inventory = _requestsPersistentSource.GetTerraformInventoryForEnvironment(environment.EnvironmentId);
+            return inventory is null || inventory.Count == 0;
         }
 
         private IEnumerable<int> BuildOrderedCandidateIds(

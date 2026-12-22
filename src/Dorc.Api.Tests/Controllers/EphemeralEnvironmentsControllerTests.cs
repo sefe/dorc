@@ -70,7 +70,9 @@ namespace Dorc.Api.Tests.Controllers
                 _securityPrivilegesChecker,
                 _environmentsPersistentSource,
                 _projectsPersistentSource,
-                effectiveRoleChecker);
+                effectiveRoleChecker,
+                securityObjectFilter: null,
+                _claimsPrincipalReader);
             var parameterValidator = new ParameterValidator();
             var parameterResolver = new EphemeralParameterResolver(
                 _projectsPersistentSource,
@@ -81,33 +83,51 @@ namespace Dorc.Api.Tests.Controllers
             var requestSubmitter = new EphemeralRequestSubmitter(
                 _requestService,
                 _requestsPersistentSource,
-                _claimsPrincipalReader);
-            var schemaProvider = new EphemeralCatalogSchemaProvider(
-                _projectsPersistentSource,
+                _claimsPrincipalReader,
+                new DeploymentRequestDetailSerializer());
+            var planBuilder = new EphemeralProvisionPlanBuilder(
                 _environmentsPersistentSource,
                 _environmentTemplatesPersistentSource,
+                _projectsPersistentSource,
                 _templateCatalog,
                 authorizer,
                 parameterResolver);
-            var blueprintCodec = new EphemeralBlueprintCodec(
+            var blueprintStore = new EphemeralBlueprintStore(
                 _environmentTemplatesPersistentSource,
+                _projectsPersistentSource,
+                _templateCatalog,
+                authorizer,
+                parameterResolver);
+            var blueprintPortability = new EphemeralBlueprintPortability(
+                Substitute.For<ILogger<EphemeralBlueprintPortability>>(),
+                _environmentTemplatesPersistentSource,
+                _projectsPersistentSource,
+                _environmentsPersistentSource,
+                authorizer,
+                blueprintStore);
+            var blueprintCapture = new EphemeralBlueprintCapture(
+                Substitute.For<ILogger<EphemeralBlueprintCapture>>(),
                 _projectsPersistentSource,
                 _environmentsPersistentSource,
                 _requestsPersistentSource,
                 _templateCatalog,
-                _claimsPrincipalReader,
                 authorizer,
-                parameterResolver);
+                blueprintStore);
+            var schemaProvider = new EphemeralCatalogSchemaProvider(
+                _projectsPersistentSource,
+                _environmentTemplatesPersistentSource,
+                _templateCatalog,
+                authorizer,
+                parameterResolver,
+                planBuilder,
+                blueprintCapture);
             var provisioner = new EphemeralEnvironmentProvisioner(
                 _provisionerLog,
                 _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
                 _projectsPersistentSource,
                 _requestsPersistentSource,
-                _templateCatalog,
-                _claimsPrincipalReader,
                 authorizer,
-                parameterResolver,
+                planBuilder,
                 requestSubmitter);
             var teardownCoordinator = new EphemeralTeardownCoordinator(
                 Substitute.For<ILogger<EphemeralTeardownCoordinator>>(),
@@ -119,8 +139,7 @@ namespace Dorc.Api.Tests.Controllers
                     _environmentsPersistentSource,
                     _requestsPersistentSource),
                 authorizer,
-                requestSubmitter,
-                _claimsPrincipalReader);
+                requestSubmitter);
             var ttlCoordinator = new EphemeralTtlCoordinator(
                 _environmentsPersistentSource,
                 _environmentTemplatesPersistentSource,
@@ -128,7 +147,9 @@ namespace Dorc.Api.Tests.Controllers
 
             return new EphemeralEnvironmentsController(
                 _environmentsPersistentSource,
-                blueprintCodec,
+                blueprintStore,
+                blueprintPortability,
+                blueprintCapture,
                 schemaProvider,
                 provisioner,
                 teardownCoordinator,
@@ -726,6 +747,7 @@ namespace Dorc.Api.Tests.Controllers
                 "azure-postgresql-flexible-server",
                 "database",
                 new TerraformTemplateParameter("create_service", TerraformParameterType.Bool, false, null, "true", Array.Empty<string>(), null, null, null),
+                new TerraformTemplateParameter("service_name", TerraformParameterType.String, false, null, "pg-eph-preview", Array.Empty<string>(), null, null, null),
                 new TerraformTemplateParameter("sku_name", TerraformParameterType.String, false, null, "GP_Standard_D4s_v3", Array.Empty<string>(), null, null, null),
                 new TerraformTemplateParameter("location", TerraformParameterType.String, false, null, "uksouth", Array.Empty<string>(), null, null, null, Suggest: "location"),
                 new TerraformTemplateParameter("dorc_environment", TerraformParameterType.String, false, null, null, Array.Empty<string>(), null, null, null, Suggest: "dorc_environment"),
@@ -1799,6 +1821,7 @@ namespace Dorc.Api.Tests.Controllers
             _requestsPersistentSource.GetRequestsWithStatus(
                 DeploymentRequestStatus.Confirmed,
                 DeploymentRequestStatus.Paused,
+                DeploymentRequestStatus.Restarting,
                 false).Returns(new[]
             {
                 new DeploymentRequestApiModel { Id = 6, EnvironmentName = "eph-pr-10", Status = "Confirmed", RequestDetails = applyDetails },
@@ -1905,8 +1928,9 @@ namespace Dorc.Api.Tests.Controllers
             // When provisioned component IDs cannot be resolved in any project, Teardown transitions to TeardownFailed and returns 409 Conflict
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(10).Returns(new[] { 9999 });
             Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10", null));
-            _environmentsPersistentSource.Received(1).UpdateEphemeralState("eph-pr-10", EphemeralEnvironmentStates.TeardownFailed);
+            _environmentsPersistentSource.Received(1).UpdateEphemeralState(10, EphemeralEnvironmentStates.TeardownFailed);
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(10).Returns(Array.Empty<int>());
+            _environmentsPersistentSource.DeleteEnvironmentInternal(10).Returns(true);
             Assert.IsInstanceOfType<OkObjectResult>(await _controller.Teardown("eph-pr-10", null));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.Provisioning;
             Assert.IsInstanceOfType<OkObjectResult>(await _controller.Teardown("eph-pr-10", null));
@@ -1922,7 +1946,7 @@ namespace Dorc.Api.Tests.Controllers
             _requestService.When(r => r.CreateRequestAsync(Arg.Is<RequestDto>(d => d.Environment == "eph-pr-10"), _user, Arg.Any<CancellationToken>()))
                 .Do(_ => throw new InvalidOperationException("Destroy submission failed"));
             await Assert.ThrowsAsync<InvalidOperationException>(() => _controller.Teardown("eph-pr-10", null));
-            _environmentsPersistentSource.Received(2).UpdateEphemeralState("eph-pr-10", EphemeralEnvironmentStates.TeardownFailed);
+            _environmentsPersistentSource.Received(2).UpdateEphemeralState(10, EphemeralEnvironmentStates.TeardownFailed);
 
             // Now cover Teardown when TemplateId is null, project has no Terraform components, and default metadata deletion vs RetainMetadataAfterTeardown = true
             var envWithoutTemplate = new EnvironmentApiModel

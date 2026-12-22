@@ -13,7 +13,7 @@ using System.Text;
 
 namespace Dorc.Monitor.RequestProcessors
 {
-    internal class PendingRequestProcessor : IAsyncPendingRequestProcessor
+    internal class PendingRequestProcessor : IPendingRequestProcessor
     {
         private readonly ILogger logger;
         private IVariableResolver _variableResolver;
@@ -31,6 +31,7 @@ namespace Dorc.Monitor.RequestProcessors
         private readonly IGitHubArtifactDownloader _gitHubArtifactDownloader;
         private readonly IConfigurationSettings? _configurationSettings;
         private readonly IComponentsPersistentSource _componentsPersistentSource;
+        private readonly DeploymentRequestDetailSerializer _requestDetailSerializer;
 
         public PendingRequestProcessor(
             ILoggerFactory loggerFactory,
@@ -45,13 +46,16 @@ namespace Dorc.Monitor.RequestProcessors
             IDeploymentEventsPublisher eventPublisher,
             IDeploymentNotificationSink notificationSink,
             IGitHubArtifactDownloader gitHubArtifactDownloader,
+            DeploymentRequestDetailSerializer requestDetailSerializer,
             IConfigurationSettings? configurationSettings = null,
             IComponentsPersistentSource? componentsPersistentSource = null)
         {
+            ArgumentNullException.ThrowIfNull(requestDetailSerializer);
             _loggerFactory = loggerFactory;
             _propertyEvaluator = propertyEvaluator;
             _configValuesPersistentSource = configValuesPersistentSource;
             _gitHubArtifactDownloader = gitHubArtifactDownloader;
+            _requestDetailSerializer = requestDetailSerializer;
             _configurationSettings = configurationSettings;
             _componentsPersistentSource = componentsPersistentSource!;
             this.logger = _loggerFactory.CreateLogger<PendingRequestProcessor>();
@@ -64,11 +68,6 @@ namespace Dorc.Monitor.RequestProcessors
             this.manageProjectsPersistentSource = manageProjectsPersistentSource;
             this.eventsPublisher = eventPublisher;
             _notificationSink = notificationSink;
-        }
-
-        public void Execute(RequestToProcessDto requestToExecute, CancellationToken cancellationToken, ILoggerFactory loggerFactory)
-        {
-            ExecuteAsync(requestToExecute, cancellationToken, loggerFactory).ConfigureAwait(false).GetAwaiter().GetResult();
         }
 
         public async Task ExecuteAsync(RequestToProcessDto requestToExecute, CancellationToken cancellationToken, ILoggerFactory loggerFactory)
@@ -1232,6 +1231,23 @@ namespace Dorc.Monitor.RequestProcessors
                 var deferredValidationTokens = GetDeferredValidationComponentTokens(requestDetail);
                 if (deferredValidationTokens.Count > 0)
                 {
+                    if (sourceRequest is null)
+                    {
+                        logger.LogError(
+                            "Cannot submit deferred validation request for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}) because source request is null; marking ProvisionFailed.",
+                            environment.EnvironmentName,
+                            environment.EnvironmentId);
+                        if (environmentsPersistentSource.TryTransitionEphemeralState(
+                                environment.EnvironmentName,
+                                new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
+                                EphemeralEnvironmentStates.ProvisionFailed,
+                                expectedEnvironmentId))
+                        {
+                            environment.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
+                        }
+                        return finalStatus;
+                    }
+
                     if (environmentsPersistentSource.TryTransitionEphemeralState(
                             environment.EnvironmentName,
                             new[] { EphemeralEnvironmentStates.Provisioning, EphemeralEnvironmentStates.ProvisionFailed },
@@ -1239,9 +1255,25 @@ namespace Dorc.Monitor.RequestProcessors
                             expectedEnvironmentId))
                     {
                         environment.EphemeralState = EphemeralEnvironmentStates.Testing;
-                        if (sourceRequest is not null)
+                        try
                         {
                             SubmitDeferredValidationRequest(environment, requestDetail, sourceRequest, deferredValidationTokens);
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogError(
+                                ex,
+                                "Failed to submit deferred validation request for ephemeral environment '{EnvironmentName}' (Id: {EnvironmentId}) after transitioning to Testing; compensating to ProvisionFailed.",
+                                environment.EnvironmentName,
+                                environment.EnvironmentId);
+                            if (environmentsPersistentSource.TryTransitionEphemeralState(
+                                    environment.EnvironmentName,
+                                    new[] { EphemeralEnvironmentStates.Testing },
+                                    EphemeralEnvironmentStates.ProvisionFailed,
+                                    expectedEnvironmentId))
+                            {
+                                environment.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
+                            }
                         }
                     }
                     return finalStatus;
@@ -1427,10 +1459,9 @@ namespace Dorc.Monitor.RequestProcessors
                 Properties = validationProperties
             };
 
-            var serializer = new DeploymentRequestDetailSerializer();
             requestsPersistentSource.SubmitRequest(new Dorc.PersistentData.Model.DeploymentRequest
             {
-                RequestDetails = serializer.Serialize(validationDetail),
+                RequestDetails = _requestDetailSerializer.Serialize(validationDetail),
                 UserName = userName,
                 RequestedTime = DateTimeOffset.UtcNow,
                 Project = projectName,
@@ -1587,14 +1618,15 @@ namespace Dorc.Monitor.RequestProcessors
             }
 
             var expectedSiblingCount = expectedBatchCount - 1;
-            var completedSiblingIds = CollectCompletedSiblingIds(environmentName, completedRequestId, requestDetail);
+            var completedSiblingIds = CollectCompletedSiblingIds(environmentName, completedRequestId, requestDetail, expectedSiblingCount);
             return completedSiblingIds.Count < expectedSiblingCount;
         }
 
         private HashSet<int> CollectCompletedSiblingIds(
             string? environmentName,
             int completedRequestId,
-            DeploymentRequestDetail requestDetail)
+            DeploymentRequestDetail requestDetail,
+            int expectedSiblingCount)
         {
             var completedSiblingIds = new HashSet<int>();
             var explicitSiblingIds = ParseExplicitSiblingDestroyIds(requestDetail, completedRequestId);
@@ -1607,28 +1639,23 @@ namespace Dorc.Monitor.RequestProcessors
                 }
             }
 
+            if (completedSiblingIds.Count >= expectedSiblingCount)
+            {
+                return completedSiblingIds;
+            }
+
             var batchCorrelationId = GetDestroyBatchCorrelationId(requestDetail);
             if (!string.IsNullOrWhiteSpace(batchCorrelationId) && !string.IsNullOrWhiteSpace(environmentName))
             {
-                var completedRequests = requestsPersistentSource.GetRequestsWithStatus(
-                    DeploymentRequestStatus.Completed,
-                    isProd: false) ?? Enumerable.Empty<DeploymentRequestApiModel>();
+                var correlatedCompletedIds = requestsPersistentSource.GetCompletedDestroyRequestIdsByCorrelation(
+                    environmentName,
+                    batchCorrelationId) ?? Array.Empty<int>();
 
-                foreach (var candidate in completedRequests)
+                foreach (var candidateId in correlatedCompletedIds)
                 {
-                    if (candidate.Id == completedRequestId ||
-                        !string.Equals(candidate.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase) ||
-                        !Dorc.PersistentData.Sources.RequestsPersistentSource.IsDestroyRequestXml(candidate.RequestDetails))
+                    if (candidateId != completedRequestId)
                     {
-                        continue;
-                    }
-
-                    if (string.Equals(
-                            TryExtractDestroyBatchCorrelationId(candidate.RequestDetails),
-                            batchCorrelationId,
-                            StringComparison.Ordinal))
-                    {
-                        completedSiblingIds.Add(candidate.Id);
+                        completedSiblingIds.Add(candidateId);
                     }
                 }
             }
@@ -1672,26 +1699,6 @@ namespace Dorc.Monitor.RequestProcessors
                     EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName,
                     StringComparison.OrdinalIgnoreCase))
                 ?.Value;
-        }
-
-        private string? TryExtractDestroyBatchCorrelationId(string? requestDetailsXml)
-        {
-            if (string.IsNullOrWhiteSpace(requestDetailsXml) ||
-                !requestDetailsXml.Contains(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            try
-            {
-                var detail = new DeploymentRequestDetailSerializer().Deserialize(requestDetailsXml);
-                return GetDestroyBatchCorrelationId(detail);
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Failed to deserialize RequestDetails while resolving destroy batch correlation ID.");
-                return null;
-            }
         }
 
         internal static bool ShouldDeleteEnvironmentOnTeardown(DeploymentRequestDetail? requestDetail)

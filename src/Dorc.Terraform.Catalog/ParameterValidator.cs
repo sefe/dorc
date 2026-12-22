@@ -56,16 +56,48 @@ namespace Dorc.Terraform.Catalog
             return (raw.StartsWith('-'), significant, exponent);
         }
 
+        private static readonly HashSet<string> EphemeralOrLowTierNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "dv",
+            "ephemeral",
+            "ephemeral-shared",
+            "ephemeral-s",
+        };
+
+        private static readonly string[] NonEphemeralSharedHostSuffixes =
+        {
+            "-shared",
+            "-dev",
+            "-non-prod",
+            "-nonprod",
+            "-prod",
+            "-uat",
+            "-sit",
+        };
+
+        private static readonly Regex EphemeralHostTokenPattern = new(
+            @"(?:^|[-_])(eph|ephemeral|pr|tmp|sandbox)(?:[-_0-9]|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+            RegexMatchTimeout);
+
         public ParameterValidationResult Validate(
             TerraformTemplateManifest manifest,
             IReadOnlyDictionary<string, string?> suppliedValues) =>
-            Validate(manifest, suppliedValues, isEphemeral: false, isProd: false);
+            Validate(manifest, suppliedValues, isEphemeral: false, isProd: false, inheritedSharedHostNames: null);
 
         public ParameterValidationResult Validate(
             TerraformTemplateManifest manifest,
             IReadOnlyDictionary<string, string?> suppliedValues,
             bool isEphemeral,
-            bool isProd = false)
+            bool isProd = false) =>
+            Validate(manifest, suppliedValues, isEphemeral, isProd, inheritedSharedHostNames: null);
+
+        public ParameterValidationResult Validate(
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string?> suppliedValues,
+            bool isEphemeral,
+            bool isProd,
+            IReadOnlyCollection<string>? inheritedSharedHostNames)
         {
             if (manifest is null) throw new ArgumentNullException(nameof(manifest));
             if (suppliedValues is null) throw new ArgumentNullException(nameof(suppliedValues));
@@ -77,7 +109,7 @@ namespace Dorc.Terraform.Catalog
                 ValidateEphemeralInvariants(suppliedValues, isProd, errors);
             }
 
-            ValidateHostIsolation(manifest, suppliedValues, errors);
+            ValidateHostIsolation(manifest, suppliedValues, isEphemeral, inheritedSharedHostNames, errors);
             ValidateRequired(manifest, suppliedValues, errors);
             ValidateValues(manifest, suppliedValues, errors);
             ValidateUnknown(manifest, suppliedValues, errors);
@@ -153,6 +185,8 @@ namespace Dorc.Terraform.Catalog
         private static void ValidateHostIsolation(
             TerraformTemplateManifest manifest,
             IReadOnlyDictionary<string, string?> supplied,
+            bool isEphemeral,
+            IReadOnlyCollection<string>? inheritedSharedHostNames,
             List<ParameterValidationError> errors)
         {
             var createService = ResolveEffectiveParameterValue(manifest, supplied, "create_service");
@@ -161,13 +195,57 @@ namespace Dorc.Terraform.Catalog
                 return;
             }
 
-            var serviceName = ResolveEffectiveParameterValue(manifest, supplied, "service_name");
+            var serviceName = ResolveEffectiveParameterValue(manifest, supplied, "service_name")?.Trim();
             if (EphemeralEnvironmentPolicy.IsMultiTenantHostName(serviceName))
             {
                 errors.Add(new ParameterValidationError(
                     "create_service",
                     ParameterValidationErrorKind.NotAllowed,
-                    $"Cannot set create_service = true when targeting multi-tenant host '{serviceName!.Trim()}'."));
+                    $"Cannot set create_service = true when targeting multi-tenant host '{serviceName}'."));
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(serviceName)
+                && inheritedSharedHostNames is not null
+                && inheritedSharedHostNames.Any(host =>
+                    !string.IsNullOrWhiteSpace(host)
+                    && string.Equals(host.Trim(), serviceName, StringComparison.OrdinalIgnoreCase)))
+            {
+                errors.Add(new ParameterValidationError(
+                    "create_service",
+                    ParameterValidationErrorKind.NotAllowed,
+                    $"Cannot set create_service = true when targeting inherited shared host '{serviceName}'."));
+                return;
+            }
+
+            var effectiveTier = ResolveEffectiveParameterValue(manifest, supplied, "environment_tier")
+                ?? ResolveEffectiveParameterValue(manifest, supplied, "tier");
+            var isEphemeralOrLowTier = isEphemeral
+                || (!string.IsNullOrWhiteSpace(effectiveTier) && EphemeralOrLowTierNames.Contains(effectiveTier.Trim()));
+
+            if (!isEphemeralOrLowTier)
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(serviceName))
+            {
+                errors.Add(new ParameterValidationError(
+                    "create_service",
+                    ParameterValidationErrorKind.NotAllowed,
+                    "Cannot set create_service = true for ephemeral or low-tier environments without an ephemeral-scoped service_name."));
+                return;
+            }
+
+            var matchesSharedSuffix = NonEphemeralSharedHostSuffixes.Any(suffix =>
+                serviceName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+            var hasEphemeralToken = EphemeralHostTokenPattern.IsMatch(serviceName);
+            if (!hasEphemeralToken || matchesSharedSuffix)
+            {
+                errors.Add(new ParameterValidationError(
+                    "create_service",
+                    ParameterValidationErrorKind.NotAllowed,
+                    $"Cannot set create_service = true for ephemeral or low-tier environments with non-ephemeral or shared service_name '{serviceName}'."));
             }
         }
 

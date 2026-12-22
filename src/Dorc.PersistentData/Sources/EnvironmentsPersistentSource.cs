@@ -651,8 +651,8 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                             fallbackOwnerName = username;
                         }
 
-                        int maxTtlMinutes = 1440;
-                        int defaultTtlMinutes = 240;
+                        int maxTtlMinutes = EphemeralEnvironmentPolicy.MaxTtlMinutes;
+                        int defaultTtlMinutes = EphemeralEnvironmentPolicy.DefaultTtlMinutes;
                         if (env.IsEphemeral && env.TemplateId.HasValue)
                         {
                             var template = context.EnvironmentTemplates
@@ -663,8 +663,8 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                                 throw new InvalidOperationException($"Environment template with ID {env.TemplateId.Value} no longer exists.");
                             }
 
-                            maxTtlMinutes = Math.Clamp(template.MaxTtlMinutes, 1, 10080);
-                            defaultTtlMinutes = Math.Clamp(template.DefaultTtlMinutes, 1, maxTtlMinutes);
+                            maxTtlMinutes = Math.Clamp(template.MaxTtlMinutes, EphemeralEnvironmentPolicy.MinTtlMinutes, EphemeralEnvironmentPolicy.AbsoluteMaxTtlMinutes);
+                            defaultTtlMinutes = Math.Clamp(template.DefaultTtlMinutes, EphemeralEnvironmentPolicy.MinTtlMinutes, maxTtlMinutes);
                         }
 
                         MapToEnvironment(env, e, isNewEnvironment: true, maxTtlMinutes, defaultTtlMinutes, fallbackOwnerName, fallbackOwnerId);
@@ -1133,8 +1133,8 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             EnvironmentApiModel env,
             Environment e,
             bool isNewEnvironment = false,
-            int maxTtlMinutes = 1440,
-            int defaultTtlMinutes = 240,
+            int maxTtlMinutes = EphemeralEnvironmentPolicy.MaxTtlMinutes,
+            int defaultTtlMinutes = EphemeralEnvironmentPolicy.DefaultTtlMinutes,
             string? fallbackOwnerName = null,
             string? fallbackOwnerId = null)
         {
@@ -2034,7 +2034,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             }
         }
 
-        public EnvironmentApiModel? ExtendEphemeralTtl(int environmentId, DateTime newExpiresAtUtc, int maxTtlMinutesCap = 1440, IPrincipal? user = null)
+        public EnvironmentApiModel? ExtendEphemeralTtl(int environmentId, DateTime newExpiresAtUtc, int maxTtlMinutesCap = EphemeralEnvironmentPolicy.MaxTtlMinutes, IPrincipal? user = null)
         {
             if (environmentId <= 0)
                 throw new ArgumentOutOfRangeException(nameof(environmentId), "EnvironmentId must be greater than zero.");

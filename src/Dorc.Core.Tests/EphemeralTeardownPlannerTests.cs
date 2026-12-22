@@ -38,6 +38,12 @@ namespace Dorc.Core.Tests
             _requestsSource.GetRequestsWithStatus(
                     Arg.Any<DeploymentRequestStatus>(),
                     Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<bool>())
+                .Returns(Array.Empty<DeploymentRequestApiModel>());
+            _requestsSource.GetRequestsWithStatus(
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DeploymentRequestStatus>(),
                     Arg.Any<bool>())
                 .Returns(Array.Empty<DeploymentRequestApiModel>());
             _requestsSource.GetRequestsWithStatus(
@@ -305,24 +311,34 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(1, fromTemplate.ProjectBatches.Count);
             CollectionAssert.AreEqual(new[] { 11 }, fromTemplate.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
 
-            // Unprovisioned states skip template and leaf fallback
+            // Unprovisioned states skip template and leaf fallback ONLY when lifecycle state is Provisioning/ProvisionFailed with no inventory
             _requestsSource.GetTerraformInventoryForEnvironment(40).Returns((IReadOnlyList<TerraformInventoryProvenanceApiModel>)null!);
             _environmentsSource.GetEnvironmentComponentStatuses(40).Returns((IEnumerable<EnvironmentComponentStatusModel>)null!);
             env.EphemeralState = EphemeralEnvironmentStates.Provisioning;
             Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, tpl, includeInventoryAndStatusFallback: true).ProjectBatches.Count);
             env.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
             Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+
+            // ProvisionFailed WITH Terraform inventory is NOT unprovisioned
+            _requestsSource.GetTerraformInventoryForEnvironment(40)
+                .Returns(new[] { new TerraformInventoryProvenanceApiModel { ComponentId = 11 } });
+            Assert.HasCount(1, _planner.ResolveTeardownPlan(env, tpl, includeInventoryAndStatusFallback: false).ProjectBatches);
+            _requestsSource.GetTerraformInventoryForEnvironment(40).Returns((IReadOnlyList<TerraformInventoryProvenanceApiModel>)null!);
+
+            // Ready environment with ExpiresAtUtc <= DateTime.UnixEpoch (deferred manual teardown) is NEVER unprovisioned
             env.EphemeralState = EphemeralEnvironmentStates.Ready;
             env.ExpiresAtUtc = null;
-            Assert.AreEqual(1, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+            Assert.HasCount(1, _planner.ResolveTeardownPlan(env, null).ProjectBatches);
             env.ExpiresAtUtc = DateTime.UnixEpoch;
-            Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+            Assert.HasCount(1, _planner.ResolveTeardownPlan(env, tpl, includeInventoryAndStatusFallback: false).ProjectBatches);
+            Assert.HasCount(1, _planner.ResolveTeardownPlan(env, null).ProjectBatches);
+
             _environmentsSource.GetMappedProjects("eph-40").Returns((IEnumerable<ProjectApiModel>)null!);
-            Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+            Assert.IsEmpty(_planner.ResolveTeardownPlan(env, null).ProjectBatches);
         }
 
         [TestMethod]
-        public void InFlightRequestSelectionAndQueries_ClassifyAllNonTerminalStatuses()
+        public void InFlightRequestSelectionAndQueries_ClassifyAllNonTerminalStatusesIncludingRestartingAndSnapshots()
         {
             const string destroyXml = "<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair></Properties></DeploymentRequestDetail>";
             const string applyXml = "<DeploymentRequestDetail><Properties /></DeploymentRequestDetail>";
@@ -344,10 +360,12 @@ namespace Dorc.Core.Tests
             _requestsSource.GetRequestsWithStatus(
                     DeploymentRequestStatus.Confirmed,
                     DeploymentRequestStatus.Paused,
+                    DeploymentRequestStatus.Restarting,
                     isProd: false)
                 .Returns(new[]
                 {
-                    new DeploymentRequestApiModel { Id = 6, EnvironmentName = "eph-50", Status = "Paused", RequestDetails = applyXml }
+                    new DeploymentRequestApiModel { Id = 6, EnvironmentName = "eph-50", Status = "Paused", RequestDetails = applyXml },
+                    new DeploymentRequestApiModel { Id = 8, EnvironmentName = "eph-50", Status = "Restarting", RequestDetails = applyXml }
                 });
             _requestsSource.GetRequestsWithStatus(
                     DeploymentRequestStatus.Cancelling,
@@ -357,14 +375,24 @@ namespace Dorc.Core.Tests
                     new DeploymentRequestApiModel { Id = 7, EnvironmentName = "eph-50", Status = "Cancelling", RequestDetails = applyXml }
                 });
 
-            Assert.AreEqual(7, _planner.GetNonTerminalNonProdRequests().Count);
+            Assert.HasCount(8, _planner.GetNonTerminalNonProdRequests());
+
+            // Snapshot overload avoids repeated full status scans
+            var envSnapshot = _planner.GetNonTerminalRequestsForEnvironment("eph-50");
+            Assert.HasCount(7, envSnapshot);
+            Assert.IsTrue(_planner.HasActiveDestroyRequest("eph-50", envSnapshot));
+            Assert.IsFalse(_planner.HasActiveDestroyRequest("other-env", envSnapshot));
+            Assert.IsTrue(_planner.HasInFlightCancellingNonDestroyRequests("eph-50", envSnapshot));
+            Assert.IsFalse(_planner.HasInFlightCancellingNonDestroyRequests("other-env", envSnapshot));
+
             Assert.IsTrue(_planner.HasActiveDestroyRequest("eph-50"));
             Assert.IsFalse(_planner.HasActiveDestroyRequest("other-env"));
             Assert.IsTrue(_planner.HasInFlightCancellingNonDestroyRequests("eph-50"));
             Assert.IsFalse(_planner.HasInFlightCancellingNonDestroyRequests("other-env"));
 
-            var decisions = _planner.SelectInFlightNonDestroyRequests("eph-50");
-            Assert.AreEqual(5, decisions.Count);
+            var decisions = _planner.SelectInFlightNonDestroyRequests("eph-50", envSnapshot);
+            Assert.HasCount(6, decisions);
+            Assert.HasCount(6, _planner.SelectInFlightNonDestroyRequests("eph-50"));
 
             var pending = decisions.Single(d => d.Request.Id == 1);
             Assert.AreEqual(DeploymentRequestStatus.Cancelled, pending.NextStatus);
@@ -385,6 +413,79 @@ namespace Dorc.Core.Tests
             var cancelling = decisions.Single(d => d.Request.Id == 7);
             Assert.IsNull(cancelling.NextStatus);
             Assert.IsTrue(cancelling.RequiresWaitForCancellation);
+
+            var restarting = decisions.Single(d => d.Request.Id == 8);
+            Assert.AreEqual(DeploymentRequestStatus.Cancelling, restarting.NextStatus);
+            Assert.IsTrue(restarting.RequiresWaitForCancellation);
+        }
+
+        [TestMethod]
+        public void BuildDestroyBatchProperties_AndBackfillSiblingDestroyRequestIds_ProduceConsistentMetadata()
+        {
+            var batch = new EphemeralTeardownBatch(
+                new ProjectApiModel { ProjectId = 1, ProjectName = "ProjA" },
+                new List<ComponentApiModel>
+                {
+                    new() { ComponentId = 101, ComponentName = "CompA" },
+                    new() { ComponentId = 102, ComponentName = "CompB" }
+                });
+
+            var props = EphemeralTeardownPlanner.BuildDestroyBatchProperties(
+                environmentId: 42,
+                batch: batch,
+                provisionedRequestProperties: new[] { new RequestProperty { PropertyName = "CustomProp", PropertyValue = "val" } },
+                totalBatchCount: 2,
+                deleteEnvironmentOnSuccess: true,
+                batchCorrelationId: "corr-123",
+                priorSiblingDestroyRequestIds: new[] { 9 });
+            Assert.AreEqual(TerraformDestroyOperationConstants.DestroyValue, props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.PropertyName).PropertyValue);
+            Assert.AreEqual("corr-123", props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName).PropertyValue);
+            Assert.AreEqual("2", props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.DestroyBatchCountPropertyName).PropertyValue);
+            Assert.AreEqual("9", props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName).PropertyValue);
+            Assert.AreEqual("101,102", props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.DestroyComponentIdsPropertyName).PropertyValue);
+
+            var noDeleteProps = EphemeralTeardownPlanner.BuildDestroyBatchProperties(
+                environmentId: 42,
+                batch: batch,
+                provisionedRequestProperties: null,
+                totalBatchCount: 1,
+                deleteEnvironmentOnSuccess: false,
+                batchCorrelationId: "corr-456");
+            Assert.IsFalse(noDeleteProps.Any(p => p.PropertyName == TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName));
+
+            // Empty/single ID backfill is a no-op
+            EphemeralTeardownPlanner.BackfillSiblingDestroyRequestIds(_requestsSource, Array.Empty<int>());
+            EphemeralTeardownPlanner.BackfillSiblingDestroyRequestIds(_requestsSource, new[] { 10 });
+            _requestsSource.DidNotReceive().GetRequest(Arg.Any<int>());
+
+            // Multi-ID backfill upserts sibling list (excluding self) and correlation ID across XML shapes
+            var updatedXml = new Dictionary<int, string>();
+            _requestsSource.GetRequest(10).Returns(new DeploymentRequestApiModel
+            {
+                Id = 10,
+                RequestDetails = "<DeploymentRequestDetail><Properties><PropertyPair><Name>DOrcSiblingDestroyRequestIds</Name><Value>old</Value></PropertyPair></Properties></DeploymentRequestDetail>"
+            });
+            _requestsSource.GetRequest(20).Returns(new DeploymentRequestApiModel
+            {
+                Id = 20,
+                RequestDetails = "<DeploymentRequestDetail></DeploymentRequestDetail>"
+            });
+            _requestsSource.GetRequest(30).Returns(new DeploymentRequestApiModel
+            {
+                Id = 30,
+                RequestDetails = ""
+            });
+            _requestsSource.When(s => s.UpdateRequestDetails(Arg.Any<int>(), Arg.Any<string>()))
+                .Do(call => updatedXml[call.ArgAt<int>(0)] = call.ArgAt<string>(1));
+
+            EphemeralTeardownPlanner.BackfillSiblingDestroyRequestIds(_requestsSource, new[] { 10, 20, 30 }, "corr-123");
+
+            Assert.IsTrue(updatedXml.ContainsKey(10));
+            StringAssert.Contains(updatedXml[10], "<Value>20,30</Value>");
+            StringAssert.Contains(updatedXml[10], "<Name>DOrcDestroyBatchCorrelationId</Name><Value>corr-123</Value>");
+            Assert.IsTrue(updatedXml.ContainsKey(20));
+            StringAssert.Contains(updatedXml[20], "<Name>DOrcSiblingDestroyRequestIds</Name><Value>10,30</Value>");
+            Assert.IsFalse(updatedXml.ContainsKey(30));
         }
     }
 }

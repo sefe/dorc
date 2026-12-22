@@ -573,7 +573,7 @@ namespace Dorc.Monitor.Tests.Terraform
         }
 
         [TestMethod]
-        public void DeregisterEnvironmentResources_WithoutProvenance_FallsBackToEnvironmentLinksWhenTearingDownEnvironment()
+        public void DeregisterEnvironmentResources_WithoutProvenance_DoesNotBlindlyDetachEnvironmentLinks()
         {
             _cloudResources.GetForEnvironmentId(2598).Returns(new[]
             {
@@ -588,8 +588,8 @@ namespace Dorc.Monitor.Tests.Terraform
 
             _registrar.DeregisterEnvironmentResources(2598, null);
 
-            _cloudResources.Received(1).DetachAndDeleteIfOrphaned(301, 2598, null);
-            _databases.Received(1).DetachAndDeleteDatabaseIfOrphaned(2598, 401, null);
+            _cloudResources.DidNotReceiveWithAnyArgs().DetachAndDeleteIfOrphaned(default, default, default);
+            _databases.DidNotReceiveWithAnyArgs().DetachAndDeleteDatabaseIfOrphaned(default, default, default);
         }
 
         [TestMethod]
@@ -628,7 +628,7 @@ namespace Dorc.Monitor.Tests.Terraform
 
             registrar.DeregisterEnvironmentResources(2598, null);
 
-            requests.Received(1).DeleteTerraformInventoryProvenance(2598, null);
+            requests.DidNotReceive().DeleteTerraformInventoryProvenance(2598, null);
         }
 
         [TestMethod]

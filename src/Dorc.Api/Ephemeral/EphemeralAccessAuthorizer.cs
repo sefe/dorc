@@ -10,6 +10,8 @@ namespace Dorc.Api.Ephemeral
     {
         bool IsAdmin(ClaimsPrincipal user);
 
+        string GetUserFullDomainName(ClaimsPrincipal user);
+
         bool CanAccessProject(ClaimsPrincipal user, ProjectApiModel project);
 
         bool CanModifyProject(ClaimsPrincipal user, ProjectApiModel project);
@@ -25,21 +27,32 @@ namespace Dorc.Api.Ephemeral
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IRolePrivilegesChecker? _rolePrivilegesChecker;
+        private readonly ISecurityObjectFilter? _securityObjectFilter;
+        private readonly IClaimsPrincipalReader? _claimsPrincipalReader;
 
         public EphemeralAccessAuthorizer(
             ISecurityPrivilegesChecker securityPrivilegesChecker,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IProjectsPersistentSource projectsPersistentSource,
-            IRolePrivilegesChecker? rolePrivilegesChecker = null)
+            IRolePrivilegesChecker? rolePrivilegesChecker = null,
+            ISecurityObjectFilter? securityObjectFilter = null,
+            IClaimsPrincipalReader? claimsPrincipalReader = null)
         {
             _securityPrivilegesChecker = securityPrivilegesChecker;
             _environmentsPersistentSource = environmentsPersistentSource;
             _projectsPersistentSource = projectsPersistentSource;
             _rolePrivilegesChecker = rolePrivilegesChecker;
+            _securityObjectFilter = securityObjectFilter;
+            _claimsPrincipalReader = claimsPrincipalReader;
         }
 
         public bool IsAdmin(ClaimsPrincipal user) =>
             _rolePrivilegesChecker is not null && _rolePrivilegesChecker.IsAdmin(user);
+
+        public string GetUserFullDomainName(ClaimsPrincipal user) =>
+            _claimsPrincipalReader is not null
+                ? _claimsPrincipalReader.GetUserFullDomainName(user)
+                : user.Identity?.Name ?? string.Empty;
 
         public bool CanAccessProject(ClaimsPrincipal user, ProjectApiModel project)
         {
@@ -48,11 +61,45 @@ namespace Dorc.Api.Ephemeral
                 return true;
             }
 
-            var environments = _projectsPersistentSource.GetProjectEnvironments(
+            if (HasExplicitProjectAccessControl(user, project))
+            {
+                return true;
+            }
+
+            var writableEnvironments = _projectsPersistentSource.GetProjectEnvironments(
                 project.ProjectName,
                 user,
-                includeRead: true);
-            return environments?.Items?.Any() == true;
+                includeRead: false);
+            if (writableEnvironments?.Items?.Any() == true)
+            {
+                return true;
+            }
+
+            return HasReadSecretsOnAnyProjectEnvironment(user, project.ProjectId);
+        }
+
+        private bool HasExplicitProjectAccessControl(ClaimsPrincipal user, ProjectApiModel project)
+        {
+            if (_securityObjectFilter is null)
+            {
+                return false;
+            }
+
+            var securityProject = _projectsPersistentSource.GetSecurityObject(project.ProjectName);
+            return securityProject is not null &&
+                _securityObjectFilter.HasPrivilege(
+                    securityProject,
+                    user,
+                    AccessLevel.ReadSecrets | AccessLevel.Write | AccessLevel.Owner);
+        }
+
+        private bool HasReadSecretsOnAnyProjectEnvironment(ClaimsPrincipal user, int projectId)
+        {
+            var mappedEnvironments = _projectsPersistentSource.GetProjectEnvironments(projectId, user);
+            return mappedEnvironments is not null &&
+                mappedEnvironments.Any(env =>
+                    !string.IsNullOrWhiteSpace(env.EnvironmentName) &&
+                    _securityPrivilegesChecker.CanReadSecrets(user, env.EnvironmentName));
         }
 
         public bool CanModifyProject(ClaimsPrincipal user, ProjectApiModel project) =>

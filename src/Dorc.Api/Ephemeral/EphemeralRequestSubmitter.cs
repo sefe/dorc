@@ -36,13 +36,15 @@ namespace Dorc.Api.Ephemeral
         private readonly IRequestService _requestService;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
+        private readonly DeploymentRequestDetailSerializer _detailSerializer;
         private readonly Func<DateTimeOffset> _timeProvider;
 
         public EphemeralRequestSubmitter(
             IRequestService requestService,
             IRequestsPersistentSource requestsPersistentSource,
-            IClaimsPrincipalReader claimsPrincipalReader)
-            : this(requestService, requestsPersistentSource, claimsPrincipalReader, timeProvider: null)
+            IClaimsPrincipalReader claimsPrincipalReader,
+            DeploymentRequestDetailSerializer detailSerializer)
+            : this(requestService, requestsPersistentSource, claimsPrincipalReader, detailSerializer, timeProvider: null)
         {
         }
 
@@ -50,11 +52,13 @@ namespace Dorc.Api.Ephemeral
             IRequestService requestService,
             IRequestsPersistentSource requestsPersistentSource,
             IClaimsPrincipalReader claimsPrincipalReader,
+            DeploymentRequestDetailSerializer detailSerializer,
             Func<DateTimeOffset>? timeProvider)
         {
             _requestService = requestService;
             _requestsPersistentSource = requestsPersistentSource;
             _claimsPrincipalReader = claimsPrincipalReader;
+            _detailSerializer = detailSerializer;
             _timeProvider = timeProvider ?? (() => DateTimeOffset.UtcNow);
         }
 
@@ -63,15 +67,13 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken = default)
         {
-            submission.RequestProperties.Add(new RequestProperty
-            {
-                PropertyName = TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName,
-                PropertyValue = submission.EnvironmentId.ToString(CultureInfo.InvariantCulture)
-            });
+            var requestProperties = CopyRequestPropertiesWithEnvironmentId(
+                submission.RequestProperties,
+                submission.EnvironmentId);
 
             var allCatalog = submission.Components.All(EphemeralParameterResolver.IsCatalogTerraformComponent);
-            var requestDto = BuildRequestDto(submission, allCatalog);
-            var status = await CreateOrFallbackDestroyAsync(requestDto, submission, user, cancellationToken);
+            var requestDto = BuildRequestDto(submission, requestProperties, allCatalog);
+            var status = await CreateOrFallbackDestroyAsync(requestDto, submission, requestProperties, user, cancellationToken);
 
             if (status is null || status.Id <= 0)
             {
@@ -84,6 +86,28 @@ namespace Dorc.Api.Ephemeral
             }
 
             return status.Id;
+        }
+
+        private static List<RequestProperty> CopyRequestPropertiesWithEnvironmentId(
+            IReadOnlyList<RequestProperty> source,
+            int environmentId)
+        {
+            var copy = new List<RequestProperty>(source.Count + 1);
+            copy.AddRange(source);
+            var hasEnvironmentIdProperty = copy.Any(p => string.Equals(
+                p.PropertyName,
+                TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName,
+                StringComparison.OrdinalIgnoreCase));
+            if (!hasEnvironmentIdProperty)
+            {
+                copy.Add(new RequestProperty
+                {
+                    PropertyName = TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName,
+                    PropertyValue = environmentId.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+
+            return copy;
         }
 
         public static string ResolveDefaultBuildText(
@@ -111,7 +135,10 @@ namespace Dorc.Api.Ephemeral
             return resolvedBuildNum;
         }
 
-        private static RequestDto BuildRequestDto(EphemeralComponentSubmission submission, bool allCatalog)
+        private static RequestDto BuildRequestDto(
+            EphemeralComponentSubmission submission,
+            List<RequestProperty> requestProperties,
+            bool allCatalog)
         {
             var effectiveAllCatalog = allCatalog && !submission.HasNonCatalogValidationComponents;
             var resolvedBuildUrl = !string.IsNullOrWhiteSpace(submission.BuildUrl)
@@ -143,7 +170,7 @@ namespace Dorc.Api.Ephemeral
                 BuildText = resolvedBuildText,
                 BuildNum = resolvedBuildNum,
                 Components = submission.Components.Select(c => c.ComponentName).ToList(),
-                RequestProperties = submission.RequestProperties
+                RequestProperties = requestProperties
             };
         }
 
@@ -168,6 +195,7 @@ namespace Dorc.Api.Ephemeral
         private async Task<RequestStatusDto?> CreateOrFallbackDestroyAsync(
             RequestDto requestDto,
             EphemeralComponentSubmission submission,
+            List<RequestProperty> requestProperties,
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
@@ -178,13 +206,14 @@ namespace Dorc.Api.Ephemeral
             catch (InvalidOperationException ex)
                 when (submission.IsDestroy && ex.Message.Contains("Cannot find deployment component", StringComparison.OrdinalIgnoreCase))
             {
-                return SubmitPinnedDestroyFallback(requestDto, submission, user);
+                return SubmitPinnedDestroyFallback(requestDto, submission, requestProperties, user);
             }
         }
 
         private RequestStatusDto SubmitPinnedDestroyFallback(
             RequestDto requestDto,
             EphemeralComponentSubmission submission,
+            List<RequestProperty> requestProperties,
             ClaimsPrincipal user)
         {
             var detail = new DeploymentRequestDetail
@@ -198,14 +227,14 @@ namespace Dorc.Api.Ephemeral
                     Uri = requestDto.VstsUrl ?? string.Empty
                 },
                 Components = requestDto.Components.ToList(),
-                Properties = submission.RequestProperties
+                Properties = requestProperties
                     .Select(p => new PropertyPair(p.PropertyName, p.PropertyValue) { IsSensitive = p.IsSensitive })
                     .ToList()
             };
 
             var submittedId = _requestsPersistentSource.SubmitRequest(new DeploymentRequest
             {
-                RequestDetails = new DeploymentRequestDetailSerializer().Serialize(detail),
+                RequestDetails = _detailSerializer.Serialize(detail),
                 UserName = _claimsPrincipalReader.GetUserFullDomainName(user),
                 RequestedTime = _timeProvider().UtcDateTime,
                 Project = submission.Project.ProjectName,

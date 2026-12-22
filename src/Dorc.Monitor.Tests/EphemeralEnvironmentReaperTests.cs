@@ -62,17 +62,29 @@ namespace Dorc.Monitor.Tests
 
         private EphemeralEnvironmentReaper CreateSut(
             TimeSpan? pollInterval = null,
-            ITeardownFailureAlertPublisher? alertPublisher = null)
+            ITeardownFailureAlertPublisher? alertPublisher = null,
+            IEphemeralTeardownPlanner? teardownPlanner = null)
         {
-            return new EphemeralEnvironmentReaper(
+            var alertDispatcher = new EphemeralTeardownAlertDispatcher(
+                Substitute.For<ILogger<EphemeralTeardownAlertDispatcher>>(),
+                alertPublisher);
+            var batchSubmitter = new EphemeralDestroyBatchSubmitter(
+                Substitute.For<ILogger<EphemeralDestroyBatchSubmitter>>(),
+                _requestsPersistentSource,
+                new DeploymentRequestDetailSerializer());
+            var reaper = new EphemeralEnvironmentReaper(
                 _logger,
                 _environmentsPersistentSource,
                 _environmentTemplatesPersistentSource,
-                _teardownPlanner,
-                _requestsPersistentSource,
+                teardownPlanner ?? _teardownPlanner,
                 _distributedLockService,
-                pollInterval: pollInterval,
-                alertPublisher: alertPublisher);
+                alertDispatcher,
+                batchSubmitter);
+            if (pollInterval.HasValue)
+            {
+                reaper.PollInterval = pollInterval.Value;
+            }
+            return reaper;
         }
 
         [TestMethod]
@@ -607,8 +619,8 @@ namespace Dorc.Monitor.Tests
 
             // Env 20 was not processed because TryClaim returned false
             _environmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(20);
-            // Env 21 fell back to UpdateEphemeralState(TornDown)
-            _environmentsPersistentSource.Received(1).UpdateEphemeralState(21, EphemeralEnvironmentStates.TornDown);
+            // Env 21 transitioned to TeardownFailed when DeleteEnvironmentInternal returned false
+            _environmentsPersistentSource.Received(1).UpdateEphemeralState(21, EphemeralEnvironmentStates.TeardownFailed);
             // Env 22 transitioned to TeardownFailed when DeleteEnvironmentInternal threw
             _environmentsPersistentSource.Received(1).UpdateEphemeralState(22, EphemeralEnvironmentStates.TeardownFailed);
             // Env 26 transitioned to TeardownFailed because provisioned component 999 could not be resolved in any project
@@ -763,6 +775,105 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<string>(),
                 Arg.Any<DateTimeOffset>(),
                 Arg.Any<DateTimeOffset>());
+        }
+
+        [TestMethod]
+        public async Task ReapExpiredEnvironmentsAsync_EmptyPlanAndDeleteFails_TransitionsToTeardownFailedAndAlerts()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 201,
+                EnvironmentName = "eph-empty-delete-fail",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-10)
+            };
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { env });
+            _environmentsPersistentSource.GetMappedProjects(env.EnvironmentName)
+                .Returns(Array.Empty<ProjectApiModel>());
+            _environmentsPersistentSource.DeleteEnvironmentInternal(env.EnvironmentId)
+                .Returns(false);
+
+            var alertPublisher = Substitute.For<ITeardownFailureAlertPublisher>();
+            alertPublisher.PublishTeardownFailureAlertAsync(env, Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(true));
+
+            using var sut = CreateSut(alertPublisher: alertPublisher);
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            _environmentsPersistentSource.Received(1).UpdateEphemeralState(env.EnvironmentId, EphemeralEnvironmentStates.TeardownFailed);
+            _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(env.EnvironmentId, EphemeralEnvironmentStates.TornDown);
+            await alertPublisher.Received(1).PublishTeardownFailureAlertAsync(
+                env,
+                Arg.Is<string>(r => r.Contains("Failed to delete", StringComparison.Ordinal)),
+                Arg.Any<CancellationToken>());
+        }
+
+        [TestMethod]
+        public async Task ReapExpiredEnvironmentsAsync_CooperativeCancellation_RethrowsWithoutMarkingTeardownFailed()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 202,
+                EnvironmentName = "eph-cancel-shutdown",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-10)
+            };
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { env });
+
+            using var cts = new CancellationTokenSource();
+            var planner = Substitute.For<IEphemeralTeardownPlanner>();
+            planner.GetNonTerminalRequestsForEnvironment(env.EnvironmentName, null)
+                .Returns(_ =>
+                {
+                    cts.Cancel();
+                    throw new OperationCanceledException(cts.Token);
+                });
+
+            using var sut = CreateSut(teardownPlanner: planner);
+            await Assert.ThrowsAsync<OperationCanceledException>(
+                () => sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, cts.Token));
+
+            _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(env.EnvironmentId, EphemeralEnvironmentStates.TeardownFailed);
+        }
+
+        [TestMethod]
+        public async Task ReapExpiredEnvironmentsAsync_UsesSingleNonTerminalSnapshotPerEnvironment()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 203,
+                EnvironmentName = "eph-single-snapshot",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown,
+                ExpiresAtUtc = DateTime.UtcNow.AddMinutes(-10)
+            };
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { env });
+
+            var snapshot = Array.Empty<DeploymentRequestApiModel>();
+            var planner = Substitute.For<IEphemeralTeardownPlanner>();
+            planner.GetNonTerminalRequestsForEnvironment(env.EnvironmentName, null).Returns(snapshot);
+            planner.HasActiveDestroyRequest(env.EnvironmentName, snapshot).Returns(false);
+            planner.SelectInFlightNonDestroyRequests(env.EnvironmentName, snapshot)
+                .Returns(Array.Empty<InFlightNonDestroyRequestDecision>());
+            planner.HasInFlightCancellingNonDestroyRequests(env.EnvironmentName, snapshot).Returns(false);
+            planner.ResolveTeardownPlan(env, null, true)
+                .Returns(new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), false));
+
+            using var sut = CreateSut(teardownPlanner: planner);
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            planner.Received(1).GetNonTerminalRequestsForEnvironment(env.EnvironmentName, null);
+            planner.DidNotReceive().HasActiveDestroyRequest(env.EnvironmentName);
+            planner.DidNotReceive().SelectInFlightNonDestroyRequests(env.EnvironmentName);
+            planner.DidNotReceive().HasInFlightCancellingNonDestroyRequests(env.EnvironmentName);
         }
     }
 }

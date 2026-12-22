@@ -57,13 +57,17 @@ namespace Dorc.Api.Services
             For<IEnvironmentMapper>().Use<EnvironmentMapper>();
             For<IAccountExistenceChecker>().Use<AccountExistenceChecker>().Scoped();
 
+            For<DeploymentRequestDetailSerializer>().Use<DeploymentRequestDetailSerializer>().Singleton();
             For<IEphemeralTeardownPlanner>().Use<EphemeralTeardownPlanner>();
             For<IParameterValidator>().Use<ParameterValidator>().Singleton();
             For<IEphemeralAccessAuthorizer>().Use<EphemeralAccessAuthorizer>();
             For<IEphemeralParameterResolver>().Use<EphemeralParameterResolver>();
             For<IEphemeralRequestSubmitter>().Use<EphemeralRequestSubmitter>();
+            For<IEphemeralBlueprintStore>().Use<EphemeralBlueprintStore>();
+            For<IEphemeralBlueprintPortability>().Use<EphemeralBlueprintPortability>();
+            For<IEphemeralBlueprintCapture>().Use<EphemeralBlueprintCapture>();
+            For<IEphemeralProvisionPlanBuilder>().Use<EphemeralProvisionPlanBuilder>();
             For<IEphemeralCatalogSchemaProvider>().Use<EphemeralCatalogSchemaProvider>();
-            For<IEphemeralBlueprintCodec>().Use<EphemeralBlueprintCodec>();
             For<IEphemeralEnvironmentProvisioner>().Use<EphemeralEnvironmentProvisioner>();
             For<IEphemeralTeardownCoordinator>().Use<EphemeralTeardownCoordinator>();
             For<IEphemeralTtlCoordinator>().Use<EphemeralTtlCoordinator>();

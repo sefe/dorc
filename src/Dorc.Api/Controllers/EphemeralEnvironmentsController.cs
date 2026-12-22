@@ -13,7 +13,9 @@ namespace Dorc.Api.Controllers
     public class EphemeralEnvironmentsController : ControllerBase
     {
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
-        private readonly IEphemeralBlueprintCodec _blueprintCodec;
+        private readonly IEphemeralBlueprintStore _blueprintStore;
+        private readonly IEphemeralBlueprintPortability _blueprintPortability;
+        private readonly IEphemeralBlueprintCapture _blueprintCapture;
         private readonly IEphemeralCatalogSchemaProvider _schemaProvider;
         private readonly IEphemeralEnvironmentProvisioner _provisioner;
         private readonly IEphemeralTeardownCoordinator _teardownCoordinator;
@@ -21,14 +23,18 @@ namespace Dorc.Api.Controllers
 
         public EphemeralEnvironmentsController(
             IEnvironmentsPersistentSource environmentsPersistentSource,
-            IEphemeralBlueprintCodec blueprintCodec,
+            IEphemeralBlueprintStore blueprintStore,
+            IEphemeralBlueprintPortability blueprintPortability,
+            IEphemeralBlueprintCapture blueprintCapture,
             IEphemeralCatalogSchemaProvider schemaProvider,
             IEphemeralEnvironmentProvisioner provisioner,
             IEphemeralTeardownCoordinator teardownCoordinator,
             IEphemeralTtlCoordinator ttlCoordinator)
         {
             _environmentsPersistentSource = environmentsPersistentSource;
-            _blueprintCodec = blueprintCodec;
+            _blueprintStore = blueprintStore;
+            _blueprintPortability = blueprintPortability;
+            _blueprintCapture = blueprintCapture;
             _schemaProvider = schemaProvider;
             _provisioner = provisioner;
             _teardownCoordinator = teardownCoordinator;
@@ -56,7 +62,7 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status403Forbidden)]
         [SwaggerResponse(StatusCodes.Status404NotFound)]
         public IActionResult GetTemplates([FromQuery] int projectId)
-            => _blueprintCodec.GetTemplates(projectId, User).ToActionResult(this);
+            => _blueprintStore.GetTemplates(projectId, User).ToActionResult(this);
 
         [HttpGet("templates/{templateId:int}")]
         [ProducesResponseType(typeof(EnvironmentTemplateApiModel), StatusCodes.Status200OK)]
@@ -66,7 +72,7 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status403Forbidden)]
         [SwaggerResponse(StatusCodes.Status404NotFound)]
         public IActionResult GetTemplate(int templateId)
-            => _blueprintCodec.GetTemplate(templateId, User).ToActionResult(this);
+            => _blueprintStore.GetTemplate(templateId, User).ToActionResult(this);
 
         [HttpPost("templates")]
         [ProducesResponseType(typeof(EnvironmentTemplateApiModel), StatusCodes.Status200OK)]
@@ -80,7 +86,7 @@ namespace Dorc.Api.Controllers
         public async Task<IActionResult> CreateTemplate(
             [FromBody] EnvironmentTemplateApiModel? model,
             CancellationToken cancellationToken = default)
-            => (await _blueprintCodec.CreateTemplateAsync(model, User, cancellationToken)).ToActionResult(this);
+            => (await _blueprintStore.CreateTemplateAsync(model, User, cancellationToken)).ToActionResult(this);
 
         [HttpPut("templates/{templateId:int}")]
         [ProducesResponseType(typeof(EnvironmentTemplateApiModel), StatusCodes.Status200OK)]
@@ -95,7 +101,7 @@ namespace Dorc.Api.Controllers
             int templateId,
             [FromBody] EnvironmentTemplateApiModel? model,
             CancellationToken cancellationToken = default)
-            => (await _blueprintCodec.UpdateTemplateAsync(templateId, model, User, cancellationToken)).ToActionResult(this);
+            => (await _blueprintStore.UpdateTemplateAsync(templateId, model, User, cancellationToken)).ToActionResult(this);
 
         [HttpDelete("templates/{templateId:int}")]
         [ProducesResponseType(typeof(bool), StatusCodes.Status200OK)]
@@ -105,7 +111,7 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status403Forbidden)]
         [SwaggerResponse(StatusCodes.Status404NotFound)]
         public IActionResult DeleteTemplate(int templateId)
-            => _blueprintCodec.DeleteTemplate(templateId, User).ToActionResult(this);
+            => _blueprintStore.DeleteTemplate(templateId, User).ToActionResult(this);
 
         [HttpGet("templates/schema-context")]
         [ProducesResponseType(typeof(EnvironmentBlueprintSchemaContextApiModel), StatusCodes.Status200OK)]
@@ -124,13 +130,15 @@ namespace Dorc.Api.Controllers
 
         [HttpGet("templates/{templateId:int}/export")]
         [ProducesResponseType(typeof(EnvironmentBlueprintDefinitionApiModel), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
         [ProducesResponseType(StatusCodes.Status403Forbidden)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(EnvironmentBlueprintDefinitionApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest)]
         [SwaggerResponse(StatusCodes.Status403Forbidden)]
         [SwaggerResponse(StatusCodes.Status404NotFound)]
         public IActionResult ExportTemplate(int templateId)
-            => _blueprintCodec.ExportTemplate(templateId, User).ToActionResult(this);
+            => _blueprintPortability.ExportTemplate(templateId, User).ToActionResult(this);
 
         [HttpPost("templates/import")]
         [ProducesResponseType(typeof(EnvironmentBlueprintImportResponseApiModel), StatusCodes.Status200OK)]
@@ -144,7 +152,7 @@ namespace Dorc.Api.Controllers
         public async Task<IActionResult> ImportTemplates(
             [FromBody] EnvironmentBlueprintImportRequestApiModel? request,
             CancellationToken cancellationToken = default)
-            => (await _blueprintCodec.ImportTemplatesAsync(request, User, cancellationToken)).ToActionResult(this);
+            => (await _blueprintPortability.ImportTemplatesAsync(request, User, cancellationToken)).ToActionResult(this);
 
         [HttpPost("templates/{templateId:int}/clone")]
         [ProducesResponseType(typeof(EnvironmentTemplateApiModel), StatusCodes.Status200OK)]
@@ -159,7 +167,7 @@ namespace Dorc.Api.Controllers
             int templateId,
             [FromBody] EnvironmentBlueprintCloneRequestApiModel? request,
             CancellationToken cancellationToken = default)
-            => (await _blueprintCodec.CloneTemplateAsync(templateId, request, User, cancellationToken)).ToActionResult(this);
+            => (await _blueprintStore.CloneTemplateAsync(templateId, request, User, cancellationToken)).ToActionResult(this);
 
         [HttpPost("templates/capture-from-environment")]
         [ProducesResponseType(typeof(EnvironmentTemplateApiModel), StatusCodes.Status200OK)]
@@ -173,7 +181,7 @@ namespace Dorc.Api.Controllers
         public async Task<IActionResult> CaptureTemplateFromEnvironment(
             [FromBody] EnvironmentBlueprintCaptureFromEnvironmentRequestApiModel? request,
             CancellationToken cancellationToken = default)
-            => (await _blueprintCodec.CaptureFromEnvironmentAsync(request, User, cancellationToken)).ToActionResult(this);
+            => (await _blueprintCapture.CaptureFromEnvironmentAsync(request, User, cancellationToken)).ToActionResult(this);
 
         [HttpPost("preview-tier-parameters")]
         [HttpPost("preview-parameters")]

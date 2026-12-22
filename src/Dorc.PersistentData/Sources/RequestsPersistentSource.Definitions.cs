@@ -121,29 +121,82 @@ public partial class RequestsPersistentSource
         HashSet<int> explicitDestroyIds)
     {
         var selectedNames = selected.ToList();
-        var query = from d in context.DeploymentRequestDefinitions.AsNoTracking()
-                    join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
-                    where r.Environment == request.Environment
-                          && r.Project == request.Project
-                          && !d.IsSkipped
-                          && (r.Status == null || r.Status != "Cancelled")
-                    select new { r.RequestDetails, Definition = d };
+        var eligibleQuery = from d in context.DeploymentRequestDefinitions.AsNoTracking()
+                            join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
+                            where r.Environment == request.Environment
+                                  && r.Project == request.Project
+                                  && !d.IsSkipped
+                                  && d.DefinitionJson != null
+                                  && d.DefinitionJson != ""
+                                  && (r.RequestDetails == null
+                                      || (!r.RequestDetails.Contains("<Value>Destroy</Value>")
+                                          && !r.RequestDetails.Contains("<Name>IsDestroy</Name>")))
+                                  && (r.Status == null
+                                      || r.Status != "Cancelled"
+                                      || context.TerraformDeploymentReceipts.Any(rec =>
+                                          rec.DeploymentRequestId == d.DeploymentRequestId
+                                          && rec.ComponentId == d.ComponentId
+                                          && rec.Operation != "Destroy")
+                                      || context.DeploymentResults.Any(res =>
+                                          res.DeploymentRequest.Id == d.DeploymentRequestId
+                                          && res.Component.Id == d.ComponentId))
+                            select new { r.RequestDetails, Definition = d };
 
         if (explicitDestroyIds.Count > 0 || selectedNames.Count > 0)
         {
-            query = query.Where(x =>
+            eligibleQuery = eligibleQuery.Where(x =>
                 explicitDestroyIds.Contains(x.Definition.ComponentId) ||
                 selectedNames.Contains(x.Definition.ComponentName));
         }
 
-        return query
-            .OrderByDescending(x => x.Definition.DeploymentRequestId)
-            .Take(MaxHistoricalDefinitionRows)
-            .AsEnumerable()
-            .Where(x => !IsDestroyRequestXml(x.RequestDetails) &&
-                        JsonSerializer.Deserialize<ComponentApiModel>(x.Definition.DefinitionJson)!.ComponentType == ComponentType.Terraform)
+        // Select the latest eligible request per component in SQL before capping,
+        // so a frequently redeployed component cannot crowd out a retired component.
+        var latestPerComponent = eligibleQuery
             .GroupBy(x => x.Definition.ComponentId)
-            .ToDictionary(g => g.Key, g => g.First().Definition);
+            .Select(g => new { ComponentId = g.Key, LatestRequestId = g.Max(x => x.Definition.DeploymentRequestId) })
+            .Take(MaxHistoricalDefinitionRows)
+            .ToList();
+
+        if (latestPerComponent.Count == 0)
+        {
+            return new Dictionary<int, DeploymentRequestDefinition>();
+        }
+
+        var latestRequestIds = latestPerComponent.Select(x => x.LatestRequestId).Distinct().ToList();
+        var latestComponentIds = latestPerComponent.Select(x => x.ComponentId).ToList();
+        var latestLookup = latestPerComponent.ToDictionary(x => x.ComponentId, x => x.LatestRequestId);
+
+        var candidateRows = (
+            from d in context.DeploymentRequestDefinitions.AsNoTracking()
+            join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
+            where latestRequestIds.Contains(d.DeploymentRequestId)
+                  && latestComponentIds.Contains(d.ComponentId)
+                  && !d.IsSkipped
+            select new { r.RequestDetails, Definition = d })
+            .ToList();
+
+        var result = new Dictionary<int, DeploymentRequestDefinition>();
+        foreach (var row in candidateRows)
+        {
+            if (!latestLookup.TryGetValue(row.Definition.ComponentId, out var expectedRequestId)
+                || row.Definition.DeploymentRequestId != expectedRequestId)
+            {
+                continue;
+            }
+
+            if (IsDestroyRequestXml(row.RequestDetails))
+            {
+                continue;
+            }
+
+            var component = JsonSerializer.Deserialize<ComponentApiModel>(row.Definition.DefinitionJson);
+            if (component?.ComponentType == ComponentType.Terraform)
+            {
+                result[row.Definition.ComponentId] = row.Definition;
+            }
+        }
+
+        return result;
     }
 
     private static DeploymentRequestDefinition BuildCurrentComponentDefinition(

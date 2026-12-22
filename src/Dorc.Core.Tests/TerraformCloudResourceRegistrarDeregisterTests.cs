@@ -78,7 +78,7 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void DeregisterEnvironmentResources_EmptyScopedProvenance_FallsBackToComponentProvenanceViaDeploymentResult()
+        public void DeregisterEnvironmentResources_EmptyScopedProvenance_FallsBackToComponentProvenanceViaDeploymentResultAndDeletesOnlyThatComponent()
         {
             var all = new[]
             {
@@ -95,11 +95,12 @@ namespace Dorc.Core.Tests
             _cloudSource.DidNotReceive().DetachAndDeleteIfOrphaned(302, 5, Arg.Any<int?>());
             _dbSource.Received(1).DetachAndDeleteDatabaseIfOrphaned(5, 401, null);
             _dbSource.DidNotReceive().DetachAndDeleteDatabaseIfOrphaned(5, 402, Arg.Any<int?>());
-            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(5, null);
+            _requestsSource.Received(1).DeleteTerraformInventoryProvenanceForComponent(5, 7);
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(5, Arg.Any<int?>());
         }
 
         [TestMethod]
-        public void DeregisterEnvironmentResources_EmptyScopedProvenance_FallsBackToReceiptComponentAndCleansProvenanceWhenLast()
+        public void DeregisterEnvironmentResources_EmptyScopedProvenance_FallsBackToReceiptComponentAndDeletesOnlyThatComponentProvenance()
         {
             var all = new[]
             {
@@ -113,11 +114,12 @@ namespace Dorc.Core.Tests
             _registrar.DeregisterEnvironmentResources(6, 66);
 
             _cloudSource.Received(1).DetachAndDeleteIfOrphaned(501, 6, null);
-            _requestsSource.Received(1).DeleteTerraformInventoryProvenance(6, null);
+            _requestsSource.Received(1).DeleteTerraformInventoryProvenanceForComponent(6, 9);
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(6, Arg.Any<int?>());
         }
 
         [TestMethod]
-        public void DeregisterEnvironmentResources_EmptyScopedProvenance_UnknownComponent_FallsBackToAllEnvironmentProvenance()
+        public void DeregisterEnvironmentResources_EmptyScopedProvenance_UnknownComponent_DoesNotDeregisterOtherComponents()
         {
             var all = new[]
             {
@@ -130,59 +132,79 @@ namespace Dorc.Core.Tests
 
             _registrar.DeregisterEnvironmentResources(7, 77);
 
-            _cloudSource.Received(1).DetachAndDeleteIfOrphaned(601, 7, null);
-            _dbSource.Received(1).DetachAndDeleteDatabaseIfOrphaned(7, 701, null);
-            _requestsSource.Received(1).DeleteTerraformInventoryProvenance(7, null);
+            _cloudSource.DidNotReceive().DetachAndDeleteIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _dbSource.DidNotReceive().DetachAndDeleteDatabaseIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(7, Arg.Any<int?>());
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenanceForComponent(7, Arg.Any<int>());
 
-            // Also cover null receipt (with null result) and component with zero matching fallback provenance rows
+            // Null receipt with null result also skips safely
             _requestsSource.GetDeploymentResults(79).Returns((DeploymentResultApiModel)null!);
             _requestsSource.GetTerraformDeploymentReceipt(79).Returns((TerraformDeploymentReceipt?)null);
             _requestsSource.GetTerraformInventoryForEnvironment(7, 79).Returns(Array.Empty<TerraformInventoryProvenanceApiModel>());
             _registrar.DeregisterEnvironmentResources(7, 79);
 
+            // Component with zero matching fallback provenance rows also skips safely
             _requestsSource.GetDeploymentResults(78).Returns(new DeploymentResultApiModel { Id = 78, ComponentId = 999 });
             _requestsSource.GetTerraformInventoryForEnvironment(7, 78).Returns(Array.Empty<TerraformInventoryProvenanceApiModel>());
             _registrar.DeregisterEnvironmentResources(7, 78);
-            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(7, 78);
+
+            _cloudSource.DidNotReceive().DetachAndDeleteIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _dbSource.DidNotReceive().DetachAndDeleteDatabaseIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenanceForComponent(7, Arg.Any<int>());
         }
 
         [TestMethod]
-        public void DeregisterEnvironmentResources_EmptyScopedAndEmptyEnvironmentProvenance_FallsBackToEnvironmentLinks()
+        public void DeregisterEnvironmentResources_NoTerraformProvenance_PreservesManuallyAttachedGlobalResources()
         {
             _requestsSource.GetTerraformInventoryForEnvironment(8, 88).Returns(Array.Empty<TerraformInventoryProvenanceApiModel>());
             _requestsSource.GetTerraformInventoryForEnvironment(8, null).Returns(Array.Empty<TerraformInventoryProvenanceApiModel>());
-            _cloudSource.GetForEnvironmentId(8).Returns(new[] { new CloudResourceApiModel { Id = 801 }, new CloudResourceApiModel { Id = 0 } });
-            _dbSource.GetDatabasesForEnvId(8).Returns(new[] { new DatabaseApiModel { Id = 901 }, new DatabaseApiModel { Id = 0 } });
+            _cloudSource.GetForEnvironmentId(8).Returns(new[] { new CloudResourceApiModel { Id = 801 } });
+            _dbSource.GetDatabasesForEnvId(8).Returns(new[] { new DatabaseApiModel { Id = 901 } });
 
             _registrar.DeregisterEnvironmentResources(8, 88);
+            _registrar.DeregisterEnvironmentResources(8, null);
 
-            _cloudSource.Received(1).DetachAndDeleteIfOrphaned(801, 8, null);
-            _dbSource.Received(1).DetachAndDeleteDatabaseIfOrphaned(8, 901, null);
+            _cloudSource.DidNotReceive().DetachAndDeleteIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _dbSource.DidNotReceive().DetachAndDeleteDatabaseIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(8, Arg.Any<int?>());
 
-            // Also cover null returns from GetForEnvironmentId/GetDatabasesForEnvId and null requestsPersistentSource with resultId
+            // Without requestsPersistentSource, provenance cannot be verified -> preserves manual resources
             var registrarWithoutRequests = new TerraformCloudResourceRegistrar(
                 _logger, _cloudSource, _auditSource, _envSource, _dbSource, requestsPersistentSource: null);
-            _cloudSource.GetForEnvironmentId(10).Returns((IEnumerable<CloudResourceApiModel>)null!);
-            _dbSource.GetDatabasesForEnvId(10).Returns((IEnumerable<DatabaseApiModel>)null!);
-            registrarWithoutRequests.DeregisterEnvironmentResources(10, 100);
+            registrarWithoutRequests.DeregisterEnvironmentResources(8, 88);
+            registrarWithoutRequests.DeregisterEnvironmentResources(8, null);
+
+            _cloudSource.DidNotReceive().DetachAndDeleteIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
+            _dbSource.DidNotReceive().DetachAndDeleteDatabaseIfOrphaned(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<int?>());
         }
 
         [TestMethod]
-        public void DeregisterEnvironmentResources_WithoutResultIdAndWithErrors_AggregatesAndThrows()
+        public void DeregisterEnvironmentResources_WithoutResultId_DeregistersAllProvenancedResourcesAndAggregatesErrors()
         {
-            var registrarWithoutRequests = new TerraformCloudResourceRegistrar(
-                _logger, _cloudSource, _auditSource, _envSource, _dbSource, requestsPersistentSource: null);
-
-            _cloudSource.GetForEnvironmentId(9).Returns(new[] { new CloudResourceApiModel { Id = 1001 } });
-            _dbSource.GetDatabasesForEnvId(9).Returns(new[] { new DatabaseApiModel { Id = 1002 } });
+            var all = new[]
+            {
+                new TerraformInventoryProvenanceApiModel { ComponentId = 1, CloudResourceId = 1001, DatabaseId = 1002 }
+            };
+            _requestsSource.GetTerraformInventoryForEnvironment(9, null).Returns(all);
             _cloudSource.When(s => s.DetachAndDeleteIfOrphaned(1001, 9, null))
                 .Do(_ => throw new InvalidOperationException("cloud fail"));
             _dbSource.When(s => s.DetachAndDeleteDatabaseIfOrphaned(9, 1002, null))
                 .Do(_ => throw new InvalidOperationException("db fail"));
 
             var ex = Assert.Throws<InvalidOperationException>(() =>
-                registrarWithoutRequests.DeregisterEnvironmentResources(9, null));
+                _registrar.DeregisterEnvironmentResources(9, null));
             StringAssert.Contains(ex.Message, "Failed to deregister");
+            _requestsSource.DidNotReceive().DeleteTerraformInventoryProvenance(9, null);
+
+            // When detaching succeeds without resultId, all environment provenance is cleaned up
+            _requestsSource.GetTerraformInventoryForEnvironment(10, null).Returns(new[]
+            {
+                new TerraformInventoryProvenanceApiModel { ComponentId = 1, CloudResourceId = 1101, DatabaseId = 1102 }
+            });
+            _registrar.DeregisterEnvironmentResources(10, null);
+            _cloudSource.Received(1).DetachAndDeleteIfOrphaned(1101, 10, null);
+            _dbSource.Received(1).DetachAndDeleteDatabaseIfOrphaned(10, 1102, null);
+            _requestsSource.Received(1).DeleteTerraformInventoryProvenance(10, null);
         }
     }
 }

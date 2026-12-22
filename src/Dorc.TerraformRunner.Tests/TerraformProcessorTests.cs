@@ -8,8 +8,6 @@ using Dorc.TerraformRunner.State;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using System.IO.Compression;
-using System.Net;
-using System.Net.Http;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -307,12 +305,10 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
-        public async Task DestroyPlanAndApply_UsesDestroyFlagRecordsDigestAndCleansStateBlob()
+        public async Task DestroyPlanAndApply_UsesDestroyFlagRecordsDigestAndDefersStateBlobCleanupToMonitor()
         {
             ConfigureState();
-            var cleaner = Substitute.For<ITerraformStateBlobCleaner>();
-            cleaner.DeleteStateBlobIfConfiguredAsync(_scriptGroup, Arg.Any<CancellationToken>()).Returns(true);
-            _processor = new FakeProcessor(_root, _logger, new FakePipe(_scriptGroup), _catalog, cleaner);
+            _processor = new FakeProcessor(_root, _logger, new FakePipe(_scriptGroup), _catalog);
 
             var planPath = Path.Join(_root, "destroy-plan.bin");
             var planTextPath = Path.Join(_root, "destroy-plan.txt");
@@ -347,7 +343,7 @@ namespace Dorc.TerraformRunner.Tests
             CollectionAssert.Contains(applyArgs.ToList(), "-input=false");
             CollectionAssert.Contains(applyArgs.ToList(), "-no-color");
             CollectionAssert.Contains(applyArgs.ToList(), planPath);
-            await cleaner.Received(1).DeleteStateBlobIfConfiguredAsync(_scriptGroup, Arg.Any<CancellationToken>());
+            Assert.IsFalse(File.Exists(Path.Join(_root, "unused-applied.json")));
         }
 
         [TestMethod]
@@ -394,617 +390,33 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
-        public async Task StateBlobCleaner_HandlesMissingConfigCredentialsCustomDelegateAndExceptions()
+        public void EphemeralFlagAndStateConfiguration_ResolveExpectedBehavior()
         {
-            Assert.ThrowsExactly<ArgumentNullException>(() => new TerraformStateBlobCleaner(null!));
-
-            var defaultCleaner = new TerraformStateBlobCleaner(_logger);
-            Assert.IsFalse(await defaultCleaner.DeleteStateBlobIfConfiguredAsync(null));
-            Assert.IsFalse(await defaultCleaner.DeleteStateBlobIfConfiguredAsync(new ScriptGroup()));
-            Assert.IsFalse(await defaultCleaner.DeleteStateBlobIfConfiguredAsync(new ScriptGroup
+            Assert.IsFalse(TerraformProcessor.IsEphemeral(null));
+            Assert.IsFalse(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
             {
-                TerraformStateStorageAccount = "st01"
+                [TerraformProcessor.IsEphemeralPropertyName] = null!
             }));
-            Assert.IsFalse(await defaultCleaner.DeleteStateBlobIfConfiguredAsync(new ScriptGroup
+            Assert.IsFalse(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
             {
-                TerraformStateStorageAccount = "st01",
-                TerraformStateContainerName = "tfstate"
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "false" }
             }));
-
-            // Untrusted CommonProperties fallback is ignored when ScriptGroup state fields are omitted
-            var untrustedPropsOnlyGroup = new ScriptGroup
-            {
-                CommonProperties = new Dictionary<string, VariableValue>
-                {
-                    [TerraformStateBlobCleaner.StorageAccountPropertyName] = new() { Value = "st01" },
-                    [TerraformStateBlobCleaner.ContainerNamePropertyName] = new() { Value = "tfstate" },
-                    [TerraformStateBlobCleaner.KeyPropertyName] = new() { Value = "proj/comp/env.tfstate" }
-                }
-            };
-            Assert.IsFalse(await defaultCleaner.DeleteStateBlobIfConfiguredAsync(untrustedPropsOnlyGroup));
-
-            // Invalid state blob keys are rejected before any delete request
-            foreach (var invalidKey in new[]
-            {
-                "proj/comp/env.txt",
-                "proj/env.tfstate",
-                "proj\\comp\\env.tfstate",
-                "proj/../comp/env.tfstate",
-                "proj/./comp/env.tfstate",
-                "proj//env.tfstate",
-                "   "
-            })
-            {
-                Assert.IsFalse(TerraformStateBlobCleaner.IsValidStateBlobKey(invalidKey), $"Key '{invalidKey}' should be invalid");
-                var invalidKeyGroup = new ScriptGroup
-                {
-                    TerraformStateStorageAccount = "st01",
-                    TerraformStateContainerName = "tfstate",
-                    TerraformStateKey = invalidKey
-                };
-                Assert.IsFalse(await defaultCleaner.DeleteStateBlobIfConfiguredAsync(invalidKeyGroup));
-            }
-            Assert.IsFalse(TerraformStateBlobCleaner.IsValidStateBlobKey(null));
-            Assert.IsTrue(TerraformStateBlobCleaner.IsValidStateBlobKey("proj/comp/env.TFSTATE"));
-            Assert.AreEqual("az.cmd", TerraformStateBlobCleaner.ResolveAzCliExecutableForPlatform(true));
-            Assert.AreEqual("az", TerraformStateBlobCleaner.ResolveAzCliExecutableForPlatform(false));
-            Assert.IsFalse(string.IsNullOrWhiteSpace(TerraformStateBlobCleaner.DefaultAzCliExecutableResolver()));
-
-            var originalAzResolver = TerraformStateBlobCleaner.DefaultAzCliExecutableResolver;
-            var originalRetryDelay = TerraformStateBlobCleaner.RetryBaseDelay;
-            TerraformStateBlobCleaner.DefaultAzCliExecutableResolver = () => "nonexistent-az-binary-for-unit-tests";
-            TerraformStateBlobCleaner.RetryBaseDelay = TimeSpan.FromMilliseconds(1);
-            try
-            {
-                static HttpResponseMessage CreateBlobStorageResponse(HttpRequestMessage req, HttpStatusCode deleteStatus = HttpStatusCode.Accepted)
-                {
-                    if (req.Method == HttpMethod.Get)
-                    {
-                        var resp = new HttpResponseMessage(HttpStatusCode.OK)
-                        {
-                            Content = new StringContent("{\"version\":4,\"resources\":[]}", Encoding.UTF8, "application/json")
-                        };
-                        resp.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"0x8D1\"");
-                        return resp;
-                    }
-                    if (req.Method == HttpMethod.Put)
-                    {
-                        if (req.Headers.TryGetValues("x-ms-lease-action", out var actions) && actions.Contains("release"))
-                        {
-                            return new HttpResponseMessage(HttpStatusCode.OK);
-                        }
-                        var leaseResp = new HttpResponseMessage(HttpStatusCode.Created);
-                        leaseResp.Headers.TryAddWithoutValidation("x-ms-lease-id", "lease-guid-test");
-                        return leaseResp;
-                    }
-                    return new HttpResponseMessage(deleteStatus);
-                }
-
-            // Default cleaner without credentials when IMDS returns 404 or throws fails closed (returns false)
-            var groupWithState = new ScriptGroup
-            {
-                TerraformStateStorageAccount = "st01",
-                TerraformStateContainerName = "tfstate",
-                TerraformStateKey = "proj/comp/env.tfstate",
-                CommonProperties = new Dictionary<string, VariableValue>()
-            };
-            var imdsSkipCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)))),
-                _ => null);
-            Assert.IsFalse(await imdsSkipCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var imdsThrowSkipCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((_, _) => throw new HttpRequestException("IMDS unreachable"))),
-                _ => null);
-            Assert.IsFalse(await imdsThrowSkipCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            // Direct ARM_OIDC_TOKEN assertion path
-            var directOidcCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((req, _) =>
-                {
-                    if (req.RequestUri!.Host.Contains("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                        {
-                            Content = new StringContent("{\"access_token\":\"direct-oidc-tok\"}", Encoding.UTF8, "application/json")
-                        });
-                    }
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-                })),
-                key => key switch
-                {
-                    "ARM_TENANT_ID" => "tenant-oidc",
-                    "ARM_CLIENT_ID" => "client-oidc",
-                    "ARM_OIDC_TOKEN" => "inline-jwt-assertion",
-                    _ => null
-                });
-            Assert.IsTrue(await directOidcCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            // Cover TryAcquireCliTokenFromProcessAsync allowlist and cancellation propagation
-            using var cancelledCts = new CancellationTokenSource();
-            cancelledCts.Cancel();
-            await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("az", new[] { "--version" }, cancelledCts.Token));
-            await Assert.ThrowsAsync<OperationCanceledException>(() =>
-                TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("az.cmd", new[] { "--version" }, cancelledCts.Token));
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("ping", new[] { "127.0.0.1", "-n", "10" }, CancellationToken.None));
-
-            // Explicit ARM_USE_MSI=true when IMDS returns 404 fails closed (false)
-            var imdsFailCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)))),
-                key => key == "ARM_USE_MSI" ? "true" : null);
-            Assert.IsFalse(await imdsFailCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            // Direct ARM_ACCESS_TOKEN and cliTokenProvider / ARM_USE_CLI paths
-            var directTokenCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((req, _) => Task.FromResult(CreateBlobStorageResponse(req)))),
-                key => key == "ARM_ACCESS_TOKEN" ? "direct-storage-tok" : null);
-            Assert.IsTrue(await directTokenCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var cliDelegateCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((req, _) =>
-                    Task.FromResult(req.RequestUri!.Host == "169.254.169.254"
-                        ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                        : CreateBlobStorageResponse(req)))),
-                _ => null,
-                _ => Task.FromResult<string?>("cli-delegate-token"));
-            Assert.IsTrue(await cliDelegateCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var cliEmptyDelegateCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)))),
-                key => key switch
-                {
-                    "ARM_TENANT_ID" => "arm-tenant",
-                    "ARM_CLIENT_ID" => "arm-client",
-                    "ARM_CLIENT_SECRET" => "arm-secret",
-                    _ => null
-                },
-                _ => Task.FromResult<string?>("   "));
-            Assert.IsFalse(await cliEmptyDelegateCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var cliEnvCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((req, _) =>
-                    Task.FromResult(req.RequestUri!.Host == "169.254.169.254"
-                        ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                        : CreateBlobStorageResponse(req)))),
-                key => key switch
-                {
-                    "ARM_USE_CLI" => "true",
-                    "DORC_AZ_CLI_PATH" => "nonexistent-az-binary-xyz",
-                    _ => null
-                });
-            Assert.IsFalse(await cliEnvCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var cliDefaultExeCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((req, _) =>
-                    Task.FromResult(req.RequestUri!.Host == "169.254.169.254"
-                        ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                        : CreateBlobStorageResponse(req)))),
-                key => key == "ARM_USE_CLI" ? "true" : null);
-            _ = await cliDefaultExeCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState);
-
-            // Cover TryAcquireCliTokenFromProcessAsync disallowing non-az binaries
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("dotnet", new[] { "--version" }, CancellationToken.None));
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("cmd.exe", new[] { "/c", "echo." }, CancellationToken.None));
-            Assert.IsNull(await TerraformStateBlobCleaner.TryAcquireCliTokenFromProcessAsync("nonexistent-cli-exe-xyz", Array.Empty<string>(), CancellationToken.None));
-
-            // Cover HasRemainingResourcesInState (fail closed on blank, missing schema, or invalid JSON)
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState(null));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("   "));
-            Assert.IsFalse(TerraformStateBlobCleaner.HasRemainingResourcesInState("{\"version\":4,\"resources\":[]}"));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("{\"version\":4}"));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("{\"version\":4,\"resources\":\"none\"}"));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("[]"));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("{\"resources\":[]}"));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("{\"version\":\"4\",\"resources\":[]}"));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("{\"version\":4,\"resources\":[{\"type\":\"azurerm_rg\"}]}"));
-            Assert.IsTrue(TerraformStateBlobCleaner.HasRemainingResourcesInState("{not-valid-json"));
-
-            // IMDS Managed Identity (system-assigned and user-assigned via ARM_CLIENT_ID) + Ambient ARM_CLIENT_SECRET paths
-            var imdsSuccessCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((req, _) =>
-                {
-                    if (req.RequestUri!.Host == "169.254.169.254" && req.Headers.Contains("Metadata"))
-                    {
-                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                        {
-                            Content = new StringContent("{\"access_token\":\"imds-tok\"}", Encoding.UTF8, "application/json")
-                        });
-                    }
-
-                    return Task.FromResult(CreateBlobStorageResponse(req));
-                })),
-                key => key == "ARM_CLIENT_ID" ? "user-assigned-mi-id" : null);
-            Assert.IsTrue(await imdsSuccessCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var envSpnCleaner = new TerraformStateBlobCleaner(
-                _logger,
-                null,
-                new HttpClient(new StubHttpMessageHandler((req, _) =>
-                {
-                    if (req.RequestUri!.Host.Contains("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                        {
-                            Content = new StringContent("{\"access_token\":\"env-spn-tok\"}", Encoding.UTF8, "application/json")
-                        });
-                    }
-
-                    return Task.FromResult(CreateBlobStorageResponse(req, HttpStatusCode.NoContent));
-                })),
-                key => key switch
-                {
-                    "ARM_TENANT_ID" => "arm-tenant",
-                    "ARM_CLIENT_ID" => "arm-client",
-                    "ARM_CLIENT_SECRET" => "arm-secret",
-                    _ => null
-                });
-            Assert.IsTrue(await envSpnCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            // Ambient Azure Workload Identity / OIDC and App Service Managed Identity paths
-            var tempTokenFile = Path.Combine(_root, $"dorc-oidc-{Guid.NewGuid():N}.jwt");
-            await File.WriteAllTextAsync(tempTokenFile, "  federated-jwt-assertion  ");
-            try
-            {
-                // 1) OIDC Workload Identity success -> HTTP 202 Accepted on blob delete
-                var oidcCleaner = new TerraformStateBlobCleaner(
-                    _logger,
-                    null,
-                    new HttpClient(new StubHttpMessageHandler((req, _) =>
-                    {
-                        if (req.RequestUri!.Host.Contains("login.microsoftonline.com", StringComparison.OrdinalIgnoreCase))
-                        {
-                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                            {
-                                Content = new StringContent("{\"access_token\":\"oidc-tok\"}", Encoding.UTF8, "application/json")
-                            });
-                        }
-
-                        return Task.FromResult(CreateBlobStorageResponse(req, HttpStatusCode.Accepted));
-                    })),
-                    key => key switch
-                    {
-                        "AZURE_TENANT_ID" => "tenant-oidc",
-                        "AZURE_CLIENT_ID" => "client-oidc",
-                        "AZURE_FEDERATED_TOKEN_FILE" => tempTokenFile,
-                        _ => null
-                    });
-                Assert.IsTrue(await oidcCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-                // 2) OIDC Workload Identity configured, but token file missing -> fails closed (false)
-                var oidcMissingFileCleaner = new TerraformStateBlobCleaner(
-                    _logger,
-                    null,
-                    new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)))),
-                    key => key switch
-                    {
-                        "AZURE_TENANT_ID" => "tenant-oidc",
-                        "AZURE_CLIENT_ID" => "client-oidc",
-                        "AZURE_FEDERATED_TOKEN_FILE" => tempTokenFile + ".missing",
-                        _ => null
-                    });
-                Assert.IsFalse(await oidcMissingFileCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-                // 3) OIDC Workload Identity configured, but token file empty -> fails closed (false)
-                var emptyTokenFile = tempTokenFile + ".empty";
-                await File.WriteAllTextAsync(emptyTokenFile, "   ");
-                try
-                {
-                    var oidcEmptyFileCleaner = new TerraformStateBlobCleaner(
-                        _logger,
-                        null,
-                        new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)))),
-                        key => key switch
-                        {
-                            "AZURE_TENANT_ID" => "tenant-oidc",
-                            "AZURE_CLIENT_ID" => "client-oidc",
-                            "AZURE_FEDERATED_TOKEN_FILE" => emptyTokenFile,
-                            _ => null
-                        });
-                    Assert.IsFalse(await oidcEmptyFileCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-                }
-                finally
-                {
-                    File.Delete(emptyTokenFile);
-                }
-
-                // 4) OIDC Workload Identity HTTP failure -> fails closed (false)
-                var oidcHttpFailCleaner = new TerraformStateBlobCleaner(
-                    _logger,
-                    null,
-                    new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)))),
-                    key => key switch
-                    {
-                        "AZURE_TENANT_ID" => "tenant-oidc",
-                        "AZURE_CLIENT_ID" => "client-oidc",
-                        "AZURE_FEDERATED_TOKEN_FILE" => tempTokenFile,
-                        _ => null
-                    });
-                Assert.IsFalse(await oidcHttpFailCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-                // 5) Managed Identity (IDENTITY_ENDPOINT with existing query parameter & IDENTITY_HEADER) success
-                var miCleaner = new TerraformStateBlobCleaner(
-                    _logger,
-                    null,
-                    new HttpClient(new StubHttpMessageHandler((req, _) =>
-                    {
-                        if (req.Headers.Contains("X-IDENTITY-HEADER"))
-                        {
-                            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                            {
-                                Content = new StringContent("{\"access_token\":\"mi-tok\"}", Encoding.UTF8, "application/json")
-                            });
-                        }
-
-                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-                    })),
-                    key => key switch
-                    {
-                        "IDENTITY_ENDPOINT" => "http://169.254.169.254/metadata/identity/oauth2/token?custom=1",
-                        "IDENTITY_HEADER" => "secret-header",
-                        _ => null
-                    });
-                Assert.IsTrue(await miCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-                // 6) Managed Identity without query string in IDENTITY_ENDPOINT, returning HTTP error -> fails closed (false)
-                var miFailCleaner = new TerraformStateBlobCleaner(
-                    _logger,
-                    null,
-                    new HttpClient(new StubHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)))),
-                    key => key switch
-                    {
-                        "IDENTITY_ENDPOINT" => "http://169.254.169.254/metadata/identity/oauth2/token",
-                        "IDENTITY_HEADER" => "secret-header",
-                        _ => null
-                    });
-                Assert.IsFalse(await miFailCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-            }
-            finally
-            {
-                File.Delete(tempTokenFile);
-            }
-
-            groupWithState.CommonProperties[TerraformArmCredentials.ClientIdPropertyName] = new() { Value = Guid.NewGuid().ToString() };
-            groupWithState.CommonProperties[TerraformArmCredentials.ClientSecretPropertyName] = new() { Value = "secret" };
-            groupWithState.CommonProperties[TerraformArmCredentials.TenantIdPropertyName] = new() { Value = Guid.NewGuid().ToString() };
-
-            // Token endpoint failure returns false
-            var tokenFailCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-                Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)))));
-            Assert.IsFalse(await tokenFailCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            // Token endpoint missing access_token property or empty access_token returns false
-            var missingTokenCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("{\"token_type\":\"Bearer\"}", Encoding.UTF8, "application/json")
-                }))));
-            Assert.IsFalse(await missingTokenCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var blankTokenCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("{\"access_token\":\"   \"}", Encoding.UTF8, "application/json")
-                }))));
-            Assert.IsFalse(await blankTokenCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            // Also cover TerraformProcessor.IsEphemeral and TerraformStateConfiguration.Resolve for ephemeral non-catalog components
-        Assert.IsFalse(TerraformProcessor.IsEphemeral(null));
-        Assert.IsFalse(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
-        {
-            [TerraformProcessor.IsEphemeralPropertyName] = null!
-        }));
-        Assert.IsFalse(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
-        {
-            [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "false" }
-        }));
-        Assert.IsTrue(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
-        {
-            [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true" }
-        }));
-        Assert.IsNull(TerraformStateConfiguration.Resolve(new ScriptGroup
-        {
-            TerraformSourceType = TerraformSourceType.SharedFolder
-        }));
-        Assert.Throws<InvalidOperationException>(() => TerraformStateConfiguration.Resolve(new ScriptGroup
-        {
-            TerraformSourceType = TerraformSourceType.SharedFolder,
-            CommonProperties = new Dictionary<string, VariableValue>
+            Assert.IsTrue(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
             {
                 [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true" }
-            }
-        }));
-
-        // Blob DELETE 202 Accepted and 404 NotFound return true; 500 returns false
-            foreach (var status in new[] { HttpStatusCode.Accepted, HttpStatusCode.NotFound, HttpStatusCode.InternalServerError })
+            }));
+            Assert.IsNull(TerraformStateConfiguration.Resolve(new ScriptGroup
             {
-                HttpRequestMessage? deleteRequest = null;
-                var httpCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-                {
-                    if (req.Method == HttpMethod.Post)
-                    {
-                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                        {
-                            Content = new StringContent("{\"access_token\":\"tok-123\"}", Encoding.UTF8, "application/json")
-                        });
-                    }
-
-                    if (req.Method == HttpMethod.Delete)
-                    {
-                        deleteRequest = req;
-                    }
-
-                    return Task.FromResult(CreateBlobStorageResponse(req, status));
-                })));
-
-                var deleted = await httpCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState);
-                Assert.AreEqual(status != HttpStatusCode.InternalServerError, deleted);
-                Assert.IsNotNull(deleteRequest);
-                Assert.AreEqual("https://st01.blob.core.windows.net/tfstate/proj/comp/env.tfstate", deleteRequest!.RequestUri!.ToString());
-                Assert.AreEqual("Bearer", deleteRequest.Headers.Authorization!.Scheme);
-                Assert.AreEqual("tok-123", deleteRequest.Headers.Authorization.Parameter);
-                Assert.IsTrue(deleteRequest.Headers.Contains("x-ms-version"));
-                Assert.IsTrue(deleteRequest.Headers.Contains("x-ms-delete-snapshots"));
-                Assert.IsTrue(deleteRequest.Headers.Contains("If-Match"));
-                Assert.IsTrue(deleteRequest.Headers.Contains("x-ms-lease-id"));
-            }
-
-            // Cover InspectLeaseAndDeleteBlobAsync: GET 404 (true), GET 500 (false), GET with active resources (false),
-            // GET with ETag + lease 409 (false), GET with ETag + lease without header (fails closed -> false),
-            // GET with ETag + lease with x-ms-lease-id + DELETE 500 (releases lease and returns false)
-            var get404Cleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-                Task.FromResult(req.Method == HttpMethod.Post
-                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"access_token\":\"tok\"}", Encoding.UTF8, "application/json") }
-                    : new HttpResponseMessage(HttpStatusCode.NotFound)))));
-            Assert.IsTrue(await get404Cleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var get500Cleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-                Task.FromResult(req.Method == HttpMethod.Post
-                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"access_token\":\"tok\"}", Encoding.UTF8, "application/json") }
-                    : new HttpResponseMessage(HttpStatusCode.InternalServerError)))));
-            Assert.IsFalse(await get500Cleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var nonEmptyStateCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-                Task.FromResult(req.Method == HttpMethod.Post
-                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"access_token\":\"tok\"}", Encoding.UTF8, "application/json") }
-                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"version\":4,\"resources\":[{\"type\":\"res\"}]}", Encoding.UTF8, "application/json") }))));
-            Assert.IsFalse(await nonEmptyStateCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var leaseConflictCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
+                TerraformSourceType = TerraformSourceType.SharedFolder
+            }));
+            Assert.Throws<InvalidOperationException>(() => TerraformStateConfiguration.Resolve(new ScriptGroup
             {
-                if (req.Method == HttpMethod.Post)
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"access_token\":\"tok\"}", Encoding.UTF8, "application/json") });
-                if (req.Method == HttpMethod.Get)
+                TerraformSourceType = TerraformSourceType.SharedFolder,
+                CommonProperties = new Dictionary<string, VariableValue>
                 {
-                    var resp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"version\":4,\"resources\":[]}", Encoding.UTF8, "application/json") };
-                    resp.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"0x8D1\"");
-                    return Task.FromResult(resp);
+                    [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true" }
                 }
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict));
-            })));
-            Assert.IsFalse(await leaseConflictCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var leaseNoHeaderCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-            {
-                if (req.Method == HttpMethod.Post)
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"access_token\":\"tok\"}", Encoding.UTF8, "application/json") });
-                if (req.Method == HttpMethod.Get)
-                {
-                    var resp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"version\":4,\"resources\":[]}", Encoding.UTF8, "application/json") };
-                    resp.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"0x8D1\"");
-                    return Task.FromResult(resp);
-                }
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
-            })));
-            Assert.IsFalse(await leaseNoHeaderCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-
-            var leaseReleased = false;
-            var leaseDeleteFailCleaner = new TerraformStateBlobCleaner(_logger, new HttpClient(new StubHttpMessageHandler((req, _) =>
-            {
-                if (req.Method == HttpMethod.Post)
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"access_token\":\"tok\"}", Encoding.UTF8, "application/json") });
-                if (req.Method == HttpMethod.Get)
-                {
-                    var resp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"version\":4,\"resources\":[]}", Encoding.UTF8, "application/json") };
-                    resp.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"0x8D1\"");
-                    return Task.FromResult(resp);
-                }
-                if (req.Method == HttpMethod.Put)
-                {
-                    if (req.Headers.TryGetValues("x-ms-lease-action", out var actions) && actions.Contains("release"))
-                    {
-                        leaseReleased = true;
-                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
-                    }
-                    var leaseResp = new HttpResponseMessage(HttpStatusCode.Created);
-                    leaseResp.Headers.TryAddWithoutValidation("x-ms-lease-id", "lease-guid-1");
-                    return Task.FromResult(leaseResp);
-                }
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError));
-            })));
-            Assert.IsFalse(await leaseDeleteFailCleaner.DeleteStateBlobIfConfiguredAsync(groupWithState));
-            Assert.IsTrue(leaseReleased);
-
-            // Explicit ScriptGroup fields work with custom delegate
-            var explicitGroup = new ScriptGroup
-            {
-                TerraformStateStorageAccount = "st02",
-                TerraformStateContainerName = "container02",
-                TerraformStateKey = "proj/comp/key02.tfstate"
-            };
-            var customCleaner = new TerraformStateBlobCleaner(_logger, (sa, c, k, creds, ct) =>
-                Task.FromResult(sa == "st02" && c == "container02" && k == "proj/comp/key02.tfstate" && creds is null));
-            Assert.IsTrue(await customCleaner.DeleteStateBlobIfConfiguredAsync(explicitGroup));
-
-            // Exception inside delegate is caught and logged as structured warning, returning false
-            var fileLogger = Substitute.For<Microsoft.Extensions.Logging.ILogger>();
-            _logger.FileLogger.Returns(fileLogger);
-            var throwingCleaner = new TerraformStateBlobCleaner(_logger, (_, _, _, _, _) =>
-                throw new InvalidOperationException("Storage unreachable"));
-            Assert.IsFalse(await throwingCleaner.DeleteStateBlobIfConfiguredAsync(explicitGroup));
-            fileLogger.Received().Log(
-                Microsoft.Extensions.Logging.LogLevel.Warning,
-                Arg.Any<Microsoft.Extensions.Logging.EventId>(),
-                Arg.Any<object>(),
-                Arg.Is<Exception>(ex => ex is InvalidOperationException && ex.Message.Contains("Storage unreachable")),
-                Arg.Any<Func<object, Exception?, string>>());
-            }
-            finally
-            {
-                TerraformStateBlobCleaner.DefaultAzCliExecutableResolver = originalAzResolver;
-                TerraformStateBlobCleaner.RetryBaseDelay = originalRetryDelay;
-            }
-        }
-
-        [TestMethod]
-        public async Task DestroyApply_WhenStateBlobCleanupFailsOrStateUnconfigured_HandlesResultCorrectly()
-        {
-            ConfigureState();
-            var cleaner = Substitute.For<ITerraformStateBlobCleaner>();
-            cleaner.DeleteStateBlobIfConfiguredAsync(_scriptGroup, Arg.Any<CancellationToken>()).Returns(false);
-            _processor = new FakeProcessor(_root, _logger, new FakePipe(_scriptGroup), _catalog, cleaner);
-
-            var planPath = Path.Join(_root, "destroy-plan-fail.bin");
-            var planTextPath = Path.Join(_root, "destroy-plan-fail.txt");
-            var lockPath = Path.Join(_root, "destroy-provider-fail.lock");
-
-            Assert.IsTrue(await _processor.PreparePlanAsync(
-                "pipe", 1, planPath, planTextPath, lockPath, CancellationToken.None, isDestroy: true));
-
-            // When state is configured and DeleteStateBlobIfConfiguredAsync returns false, ExecuteConfirmedPlanAsync returns false
-            Assert.IsFalse(await _processor.ExecuteConfirmedPlanAsync(
-                "pipe", 1, planPath, lockPath, Path.Join(_root, "unused-applied.json"),
-                Path.Join(_root, "destroy-deployed.zip"), CancellationToken.None, isDestroy: true));
-            _logger.Received().Error(Arg.Is<string>(m => m.Contains("Post-destroy state blob cleanup failed")));
-
-            // When state is not configured on ScriptGroup, destroy succeeds even if cleaner returns false
-            _scriptGroup.TerraformStateStorageAccount = "";
-            _scriptGroup.TerraformStateContainerName = "";
-            _scriptGroup.TerraformStateKey = "";
-            _scriptGroup.TerraformStateSubscriptionId = "";
-            Assert.IsTrue(await _processor.ExecuteConfirmedPlanAsync(
-                "pipe", 1, planPath, lockPath, Path.Join(_root, "unused-applied.json"),
-                Path.Join(_root, "destroy-deployed-nostate.zip"), CancellationToken.None, isDestroy: true));
+            }));
         }
 
         [TestMethod]
@@ -1188,12 +600,6 @@ namespace Dorc.TerraformRunner.Tests
             StringAssert.Contains(_processor.PlannedSource["catalog.auto.tfvars"], "termination_protection = false");
         }
 
-        private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
-        {
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-                => handler(request, cancellationToken);
-        }
-
         private sealed class FakePipe(ScriptGroup scriptGroup) : IScriptGroupPipeClient
         {
             public ScriptGroup GetScriptGroupProperties(string pipeName) => scriptGroup;
@@ -1218,9 +624,8 @@ namespace Dorc.TerraformRunner.Tests
                 string root,
                 IRunnerLogger logger,
                 IScriptGroupPipeClient pipe,
-                ITemplateCatalog catalog,
-                ITerraformStateBlobCleaner? stateBlobCleaner = null)
-                : base(logger, pipe, catalog, LocalCodeSource(logger), null, stateBlobCleaner) => _root = root;
+                ITemplateCatalog catalog)
+                : base(logger, pipe, catalog, LocalCodeSource(logger), null) => _root = root;
 
             private static ITerraformCodeSourceProviderFactory LocalCodeSource(IRunnerLogger logger)
             {

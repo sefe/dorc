@@ -801,6 +801,25 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
+        public IReadOnlyCollection<int> GetCompletedDestroyRequestIdsByCorrelation(string environmentName, string correlationId)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName) || string.IsNullOrWhiteSpace(correlationId))
+            {
+                return Array.Empty<int>();
+            }
+
+            using var context = _contextFactory.GetContext();
+            var completedStatus = DeploymentRequestStatus.Completed.ToString();
+            return context.DeploymentRequests
+                .AsNoTracking()
+                .Where(r => r.Environment == environmentName
+                    && r.Status == completedStatus
+                    && r.RequestDetails != null
+                    && r.RequestDetails.Contains(correlationId))
+                .Select(r => r.Id)
+                .ToList();
+        }
+
         public void UpdateEnvironmentOwnerEmail(int requestId, string email)
         {
             using (var context = _contextFactory.GetContext())

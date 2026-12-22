@@ -45,7 +45,8 @@ namespace Dorc.Api.Ephemeral
         string? ValidateResolvedComponentParameters(
             ComponentApiModel component,
             TerraformTemplateManifest manifest,
-            IReadOnlyDictionary<string, string> resolvedParameters);
+            IReadOnlyDictionary<string, string> resolvedParameters,
+            IReadOnlyCollection<string>? inheritedSharedHostNames = null);
     }
 
     public sealed class EphemeralParameterResolver : IEphemeralParameterResolver
@@ -268,7 +269,8 @@ namespace Dorc.Api.Ephemeral
         public string? ValidateResolvedComponentParameters(
             ComponentApiModel component,
             TerraformTemplateManifest manifest,
-            IReadOnlyDictionary<string, string> resolvedParameters)
+            IReadOnlyDictionary<string, string> resolvedParameters,
+            IReadOnlyCollection<string>? inheritedSharedHostNames = null)
         {
             var effectiveManifest = manifest with
             {
@@ -280,12 +282,51 @@ namespace Dorc.Api.Ephemeral
                 kvp => kvp.Key,
                 kvp => (string?)kvp.Value,
                 StringComparer.Ordinal);
-            var validation = _parameterValidator.Validate(effectiveManifest, nullableParams, isEphemeral: true, isProd: false);
+            var validation = _parameterValidator.Validate(
+                effectiveManifest,
+                nullableParams,
+                isEphemeral: true,
+                isProd: false,
+                inheritedSharedHostNames);
             var error = validation.Errors.FirstOrDefault(e => e.Kind != ParameterValidationErrorKind.Missing);
             return error is null
                 ? null
                 : $"Invalid parameter value for component '{component.ComponentName}': {error.Message}";
         }
+
+        public static IReadOnlyCollection<string> ExtractInheritedSharedHostNames(
+            IReadOnlyDictionary<string, string?>? baseInputs)
+        {
+            if (baseInputs is null || baseInputs.Count == 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            var hostNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kvp in baseInputs)
+            {
+                if (string.IsNullOrWhiteSpace(kvp.Value) || !IsSharedHostPropertyKey(kvp.Key))
+                {
+                    continue;
+                }
+
+                hostNames.Add(kvp.Value.Trim());
+            }
+
+            return hostNames;
+        }
+
+        private static bool IsSharedHostPropertyKey(string key) =>
+            key.Equals("service_name", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("_service_name", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("ServiceName", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("host_name", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("_host_name", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("hostname", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("_hostname", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("_host", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("cluster_name", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("_cluster_name", StringComparison.OrdinalIgnoreCase);
 
         public static IEnumerable<ComponentApiModel> FlattenComponents(IEnumerable<ComponentApiModel> components)
         {

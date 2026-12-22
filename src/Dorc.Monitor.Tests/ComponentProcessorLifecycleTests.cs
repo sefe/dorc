@@ -629,12 +629,12 @@ namespace Dorc.Monitor.Tests
                 .Returns(true);
             noEnvRequests.GetSubmittedScript(1, 2).Returns(new ScriptApiModel { Path = "deploy.ps1", NonProdOnly = true });
             var noEnvTerraform = Substitute.For<ITerraformDispatcher>();
-            noEnvTerraform.Dispatch(
+            noEnvTerraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
                 Arg.Any<TerraformRunnerOperations>(), Arg.Any<CancellationToken>())
-                .Returns(true);
+                .Returns(Task.FromResult(true));
             var procWithoutEnvSource = new ComponentProcessor(
                 Substitute.For<IScriptDispatcher>(),
                 noEnvTerraform,
