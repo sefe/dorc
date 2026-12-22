@@ -30,6 +30,11 @@ namespace Dorc.Core.Configuration
             {
                 throw new InvalidOperationException("Dorc ClientSecret is not configured (DorcApi:ClientSecret).");
             }
+
+            if (string.IsNullOrWhiteSpace(config["DorcApi:Scope"]))
+            {
+                throw new InvalidOperationException("Dorc API application scope is not configured (DorcApi:Scope).");
+            }
         }
 
         public string BaseUrl 
@@ -60,8 +65,8 @@ namespace Dorc.Core.Configuration
         {
             get
             {
-                var configuredScope = _config["DorcApi:Scope"];
-                return !string.IsNullOrWhiteSpace(configuredScope) ? configuredScope : "dorc-api.manage";
+                return _config["DorcApi:Scope"]
+                    ?? throw new InvalidOperationException("Dorc API application scope is not configured (DorcApi:Scope).");
             }
         }
     }

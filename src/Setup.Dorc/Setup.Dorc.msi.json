@@ -203,7 +203,7 @@
     },
     {
       "MSIParameter": "DORC.API.SCOPE",
-      "DeployProperty": "DORC_OAUTH_API_GLOBAL_SCOPE"
+      "DeployProperty": "DORC_API_SCOPE"
     },
     {
       "MSIParameter": "AZURE.SIGNALR.USE",

@@ -257,10 +257,11 @@ public sealed class DorcApiFixture : IDisposable
                 {
                     ["ConnectionStrings:DOrcConnectionString"] = _connectionString,
                     ["AppSettings:AuthenticationScheme"] = "OAuth+WinAuth",
-                    ["AppSettings:OAuth2:Authority"] = "https://identityserver.local",
-                    ["AppSettings:OAuth2:ApiResourceName"] = "dorc-api-np",
+                    ["AppSettings:OAuth2:Authority"] = "https://login.microsoftonline.com/test-tenant/v2.0",
+                    ["AppSettings:OAuth2:UiRequestedScopes"] = "openid profile email offline_access api://22222222-2222-2222-2222-222222222222/dorc.manage",
+                    ["AppSettings:OAuth2:ApiResourceName"] = "22222222-2222-2222-2222-222222222222",
                     ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc.manage",
-                    ["AppSettings:OAuth2:UiClientId"] = "dorc-ui-np",
+                    ["AppSettings:OAuth2:UiClientId"] = "test-ui-client-id",
                     ["AppSettings:PauseDeploymentEnabled"] = "true",
                     ["AppSettings:IsUseAdSidsForAccessControl"] = "false",
                     ["Terraform:Catalog:ManifestsDirectory"] = _manifestsDir,
@@ -405,6 +406,12 @@ public sealed class DorcApiFixture : IDisposable
                 new("email", email),
                 new("name", email)
             };
+            if (Request.Headers.TryGetValue("X-Test-App-Roles", out var appRoles))
+            {
+                claims.AddRange(appRoles.ToString()
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(role => new Claim("roles", role)));
+            }
             if (!string.Equals(scope, "none", StringComparison.OrdinalIgnoreCase))
             {
                 claims.Add(new Claim("scp", scope));

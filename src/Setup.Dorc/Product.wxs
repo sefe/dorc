@@ -4,6 +4,14 @@
 		<Property Id="WEB.SITENAME" Value="Default Web Site" />
 		<Property Id="WEB.PORT" Value="80" />
 		<Property Id="DOTNET.VERSION" Value="4.0.30319" />
+		<Property Id="DORC.OAUTH.AUTHORITY" Secure="yes" />
+		<Property Id="DORC.OAUTH.UI.CLIENT.ID" Secure="yes" />
+		<Property Id="DORC.OAUTH.UI.REQUESTED.SCOPES" Secure="yes" />
+		<Property Id="DORC.OAUTH.API.RESOURCE.NAME" Secure="yes" />
+		<Property Id="DORC.OAUTH.API.GLOBAL.SCOPE" Secure="yes" />
+		<Property Id="DORC.API.CLIENTID" Secure="yes" />
+		<Property Id="DORC.API.CLIENTSECRET" Secure="yes" Hidden="yes" />
+		<Property Id="DORC.API.SCOPE" Secure="yes" />
 
 		<Media Id="1" Cabinet="media1.cab" EmbedCab="yes" />
 

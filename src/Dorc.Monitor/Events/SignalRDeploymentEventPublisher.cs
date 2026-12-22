@@ -73,19 +73,7 @@ namespace Dorc.Monitor.Events
                     var builder = new HubConnectionBuilder()
                         .WithUrl(_hubUrl, options =>
                         {
-                            options.AccessTokenProvider = async () =>
-                            {
-                                try
-                                {
-                                    return await _tokenProvider.GetTokenAsync();
-                                }
-                                catch (Exception ex)
-                                {
-                                    if (!_isConnectionBecomeLost)
-                                        _logger.LogError(ex, "Failed to acquire OAuth access token for SignalR connection.");
-                                    return string.Empty;
-                                }
-                            };
+                            options.AccessTokenProvider = async () => await _tokenProvider.GetTokenAsync();
                         })
                         .WithAutomaticReconnect();
                     _connection = builder.Build();

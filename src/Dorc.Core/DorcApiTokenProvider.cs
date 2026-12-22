@@ -11,14 +11,14 @@ namespace Dorc.Core
         private readonly HttpClient _http;
         private readonly SemaphoreSlim _lock = new SemaphoreSlim(1, 1);
 
-        private Uri? _authority;
+        private Uri? _tokenEndpoint;
         private string? _accessToken;
         private DateTime _expiresAtUtc;
 
-        public DorcApiTokenProvider(IOAuthClientConfiguration config)
+        public DorcApiTokenProvider(IOAuthClientConfiguration config, HttpMessageHandler? handler = null)
         {
             _config = config;
-            _http = new HttpClient();
+            _http = handler == null ? new HttpClient() : new HttpClient(handler);
         }
 
         public async Task<string> GetTokenAsync()
@@ -36,14 +36,18 @@ namespace Dorc.Core
                     return _accessToken;
                 }
 
-                await EnsureAuthorityAsync(_config.BaseUrl);
-
-                if (_authority is null)
+                if (!_config.Scope.EndsWith("/.default", StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException("OAuth authority could not be resolved from RefData API.");
+                    throw new InvalidOperationException("DOrc API client-credentials scope must be an Entra application scope ending in '/.default'.");
                 }
-                
-                var tokenEndpoint = new Uri(_authority!, "/connect/token").ToString();
+
+                await EnsureTokenEndpointAsync(_config.BaseUrl);
+
+                if (_tokenEndpoint is null)
+                {
+                    throw new InvalidOperationException("OAuth token endpoint could not be resolved from RefData API.");
+                }
+
                 using var form = new FormUrlEncodedContent(new[]
                 {
                     new KeyValuePair<string,string>("grant_type", "client_credentials"),
@@ -52,20 +56,20 @@ namespace Dorc.Core
                     new KeyValuePair<string,string>("scope", _config.Scope)
                 });
 
-                HttpResponseMessage response;
+                using HttpResponseMessage response;
                 try
                 {
-                    response = await _http.PostAsync(tokenEndpoint, form);
+                    response = await _http.PostAsync(_tokenEndpoint, form);
                 }
                 catch (Exception ex)
                 {
-                    throw new ApplicationException($"Network error calling token endpoint '{tokenEndpoint}'", ex);
+                    throw new ApplicationException($"Network error calling token endpoint '{_tokenEndpoint}'", ex);
                 }
 
                 if (!response.IsSuccessStatusCode)
                 {
                     var body = await response.Content.ReadAsStringAsync();
-                    throw new ApplicationException($"Token request failed ({(int)response.StatusCode}) body='{body}'");
+                    throw new ApplicationException($"Token request failed at '{_tokenEndpoint}' ({(int)response.StatusCode}) body='{body}'");
                 }
 
                 var json = await response.Content.ReadAsStringAsync();
@@ -95,9 +99,9 @@ namespace Dorc.Core
             }
         }
 
-        private async Task EnsureAuthorityAsync(string dorcBaseApiUrl)
+        private async Task EnsureTokenEndpointAsync(string dorcBaseApiUrl)
         {
-            if (_authority is not null)
+            if (_tokenEndpoint is not null)
                 return;
 
             var baseUri = new Uri(dorcBaseApiUrl, UriKind.Absolute);
@@ -105,7 +109,7 @@ namespace Dorc.Core
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, refDataUrl);
-                var resp = await _http.SendAsync(req);
+                using var resp = await _http.SendAsync(req);
                 resp.EnsureSuccessStatusCode();
 
                 var root = await resp.Content.ReadFromJsonAsync<RefDataRoot>();
@@ -113,11 +117,28 @@ namespace Dorc.Core
                 {
                     throw new InvalidOperationException("RefData root response did not contain OAuthAuthority.");
                 }
-                _authority = new Uri(root.OAuthAuthority, UriKind.Absolute);
+
+                var authority = new Uri(root.OAuthAuthority, UriKind.Absolute);
+                var metadataUrl = new Uri(
+                    $"{authority.AbsoluteUri.TrimEnd('/')}/.well-known/openid-configuration",
+                    UriKind.Absolute);
+                using var metadataRequest = new HttpRequestMessage(HttpMethod.Get, metadataUrl);
+                using var metadataResponse = await _http.SendAsync(metadataRequest);
+                metadataResponse.EnsureSuccessStatusCode();
+
+                var metadata = await metadataResponse.Content.ReadFromJsonAsync<OpenIdConfiguration>();
+                if (metadata == null || string.IsNullOrWhiteSpace(metadata.TokenEndpoint))
+                {
+                    throw new InvalidOperationException("OpenID configuration did not contain token_endpoint.");
+                }
+
+                _tokenEndpoint = new Uri(metadata.TokenEndpoint, UriKind.Absolute);
             }
             catch (Exception ex)
             {
-                throw new ApplicationException($"Failed to resolve OAuthAuthority from '{refDataUrl}'", ex);
+                throw new ApplicationException(
+                    $"Failed to discover OAuth token endpoint using DOrc API config at '{refDataUrl}'.",
+                    ex);
             }
         }
 
@@ -131,6 +152,12 @@ namespace Dorc.Core
         private sealed class RefDataRoot
         {
             public string? OAuthAuthority { get; set; }
+        }
+
+        private sealed class OpenIdConfiguration
+        {
+            [JsonPropertyName("token_endpoint")]
+            public string? TokenEndpoint { get; set; }
         }
 
         private sealed class TokenResponse

@@ -2,7 +2,11 @@
 	 xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
 	 xmlns:Json="http://schemas.hegsie.com/wix/JsonExtension">
   <?include Dependencies.wxi?>
-  <Package Name="DOrc Acceptance Testing" Language="1033" Version="$(var.ProductVersion)" Manufacturer="SEFE" UpgradeCode="8803C473-0C37-4F92-8FC2-0B4089B4302C" ProductCode="21F8186E-F0FE-4D09-B4B0-54DCA14B5533"><Media Id="1" Cabinet="simple.cab" EmbedCab="yes" />
+  <Package Name="DOrc Acceptance Testing" Language="1033" Version="$(var.ProductVersion)" Manufacturer="SEFE" UpgradeCode="8803C473-0C37-4F92-8FC2-0B4089B4302C" ProductCode="21F8186E-F0FE-4D09-B4B0-54DCA14B5533">
+    <Property Id="DORC.API.CLIENTID" Secure="yes" />
+    <Property Id="DORC.API.CLIENTSECRET" Secure="yes" Hidden="yes" />
+    <Property Id="DORC.API.SCOPE" Secure="yes" />
+    <Media Id="1" Cabinet="simple.cab" EmbedCab="yes" />
     
     <Feature Id="DefaultFeature" Title="Main Feature" Level="1">
       <ComponentRef Id="DevOps.DOrc.TESTS.ACCEPTANCE.DLL.CONFIG"></ComponentRef>
