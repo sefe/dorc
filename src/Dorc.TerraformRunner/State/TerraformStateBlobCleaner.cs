@@ -2,10 +2,12 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Runner.Logger;
 using Dorc.Terraform.Catalog;
+using Microsoft.Extensions.Logging;
 
 namespace Dorc.TerraformRunner.State
 {
@@ -15,15 +17,29 @@ namespace Dorc.TerraformRunner.State
         public const string ContainerNamePropertyName = "TerraformStateContainerName";
         public const string KeyPropertyName = "TerraformStateKey";
 
+        internal const int MaxDeleteAttempts = 3;
         internal static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(15);
         internal static readonly TimeSpan ImdsTimeout = TimeSpan.FromSeconds(3);
         internal static readonly TimeSpan CliTimeout = TimeSpan.FromSeconds(8);
+        internal static readonly TimeSpan LeaseReleaseTimeout = TimeSpan.FromSeconds(5);
+        internal static TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromMilliseconds(200);
         internal static string ResolveAzCliExecutableForPlatform(bool isWindows) =>
             isWindows ? "az.cmd" : "az";
         internal static Func<string> DefaultAzCliExecutableResolver { get; set; } =
             () => ResolveAzCliExecutableForPlatform(OperatingSystem.IsWindows());
 
+        private static readonly Regex StorageAccountNamePattern = new(
+            "^[a-z0-9]{3,24}$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        private static readonly char[] UnsafeCmdMetacharacters = { '&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n' };
         private static readonly HttpClient SharedHttpClient = new();
+
+        private enum AttemptOutcome
+        {
+            Succeeded,
+            TransientFailure,
+            PermanentFailure,
+        }
 
         private readonly IRunnerLogger _logger;
         private readonly HttpClient _httpClient;
@@ -68,15 +84,24 @@ namespace Dorc.TerraformRunner.State
 
             if (storageAccount is null || containerName is null || key is null)
             {
-                _logger.Information(
+                _logger.FileLogger.LogInformation(
                     "Skipping Terraform state blob cleanup: backend configuration is not present.");
+                return false;
+            }
+
+            if (!IsValidStorageAccountName(storageAccount))
+            {
+                _logger.FileLogger.LogWarning(
+                    "Refusing to delete Terraform state blob with invalid storage account name {StorageAccount}. Storage account name must match ^[a-z0-9]{{3,24}}$.",
+                    storageAccount);
                 return false;
             }
 
             if (!IsValidStateBlobKey(key))
             {
-                _logger.Warning(
-                    $"Refusing to delete Terraform state blob with invalid state key '{key}'. Key must match '{{project}}/{{component}}/{{env}}.tfstate' without path traversal segments.");
+                _logger.FileLogger.LogWarning(
+                    "Refusing to delete Terraform state blob with invalid state key {StateKey}. Key must match '{{project}}/{{component}}/{{env}}.tfstate' without path traversal segments.",
+                    key);
                 return false;
             }
 
@@ -86,24 +111,41 @@ namespace Dorc.TerraformRunner.State
                 var deleted = await _deleteBlobAsync(storageAccount, containerName, key, credentials, cancellationToken);
                 if (deleted)
                 {
-                    _logger.Information(
-                        $"Deleted empty Terraform state blob '{key}' from container '{containerName}' in storage account '{storageAccount}'.");
+                    _logger.FileLogger.LogInformation(
+                        "Deleted empty Terraform state blob {StateKey} from container {ContainerName} in storage account {StorageAccount}.",
+                        key,
+                        containerName,
+                        storageAccount);
                 }
                 else
                 {
-                    _logger.Information(
-                        $"Terraform state blob '{key}' in container '{containerName}' (storage account '{storageAccount}') was not deleted.");
+                    _logger.FileLogger.LogInformation(
+                        "Terraform state blob {StateKey} in container {ContainerName} (storage account {StorageAccount}) was not deleted.",
+                        key,
+                        containerName,
+                        storageAccount);
                 }
 
                 return deleted;
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                _logger.Warning(
-                    $"Failed to delete Terraform state blob '{key}' from '{storageAccount}/{containerName}': {ex.Message}");
+                _logger.FileLogger.LogWarning(
+                    ex,
+                    "Failed to delete Terraform state blob {StateKey} from {StorageAccount}/{ContainerName}.",
+                    key,
+                    storageAccount,
+                    containerName);
                 return false;
             }
         }
+
+        public static bool IsValidStorageAccountName(string? storageAccount) =>
+            !string.IsNullOrEmpty(storageAccount) && StorageAccountNamePattern.IsMatch(storageAccount);
 
         public static bool IsValidStateBlobKey(string? key)
         {
@@ -157,7 +199,7 @@ namespace Dorc.TerraformRunner.State
 
             if (string.IsNullOrWhiteSpace(accessToken))
             {
-                _logger.Warning(
+                _logger.FileLogger.LogWarning(
                     "Unable to acquire Azure Storage access token for state blob cleanup via SPN, Workload Identity, Managed Identity, or Azure CLI; failing state blob cleanup.");
                 return false;
             }
@@ -182,6 +224,71 @@ namespace Dorc.TerraformRunner.State
             string accessToken,
             CancellationToken cancellationToken)
         {
+            var attempt = 0;
+            while (true)
+            {
+                attempt++;
+                AttemptOutcome outcome;
+                Exception? transientException = null;
+                try
+                {
+                    outcome = await InspectLeaseAndDeleteBlobOnceAsync(
+                        storageAccount,
+                        containerName,
+                        key,
+                        blobUri,
+                        accessToken,
+                        cancellationToken);
+                }
+                catch (HttpRequestException ex)
+                {
+                    transientException = ex;
+                    outcome = AttemptOutcome.TransientFailure;
+                }
+
+                if (outcome == AttemptOutcome.Succeeded)
+                {
+                    return true;
+                }
+
+                if (outcome == AttemptOutcome.PermanentFailure || attempt >= MaxDeleteAttempts)
+                {
+                    if (transientException is not null)
+                    {
+                        _logger.FileLogger.LogWarning(
+                            transientException,
+                            "Azure Blob Storage cleanup for {StorageAccount}/{ContainerName}/{StateKey} failed after {Attempts} attempt(s).",
+                            storageAccount,
+                            containerName,
+                            key,
+                            attempt);
+                    }
+
+                    return false;
+                }
+
+                var delay = TimeSpan.FromMilliseconds(RetryBaseDelay.TotalMilliseconds * attempt);
+                _logger.FileLogger.LogWarning(
+                    transientException,
+                    "Transient failure during Terraform state blob cleanup for {StorageAccount}/{ContainerName}/{StateKey} on attempt {Attempt}/{MaxAttempts}; retrying after {DelayMs}ms.",
+                    storageAccount,
+                    containerName,
+                    key,
+                    attempt,
+                    MaxDeleteAttempts,
+                    (int)delay.TotalMilliseconds);
+                await Task.Delay(delay, cancellationToken);
+            }
+        }
+
+        private async Task<AttemptOutcome> InspectLeaseAndDeleteBlobOnceAsync(
+            string storageAccount,
+            string containerName,
+            string key,
+            string blobUri,
+            string accessToken,
+            CancellationToken cancellationToken)
+        {
             using var getRequest = new HttpRequestMessage(HttpMethod.Get, blobUri);
             getRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             getRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
@@ -189,105 +296,181 @@ namespace Dorc.TerraformRunner.State
             using var getResponse = await _httpClient.SendAsync(getRequest, cancellationToken);
             if (getResponse.StatusCode == HttpStatusCode.NotFound)
             {
-                return true;
+                return AttemptOutcome.Succeeded;
             }
 
             if (!getResponse.IsSuccessStatusCode)
             {
-                _logger.Warning(
-                    $"Azure Blob Storage GET for '{storageAccount}/{containerName}/{key}' returned HTTP {(int)getResponse.StatusCode}.");
-                return false;
+                _logger.FileLogger.LogWarning(
+                    "Azure Blob Storage GET for {StorageAccount}/{ContainerName}/{StateKey} returned HTTP {StatusCode}.",
+                    storageAccount,
+                    containerName,
+                    key,
+                    (int)getResponse.StatusCode);
+                return IsTransientStatusCode(getResponse.StatusCode)
+                    ? AttemptOutcome.TransientFailure
+                    : AttemptOutcome.PermanentFailure;
             }
 
             var stateContent = await getResponse.Content.ReadAsStringAsync(cancellationToken);
             if (HasRemainingResourcesInState(stateContent))
             {
-                _logger.Warning(
-                    $"Refusing to delete Terraform state blob '{storageAccount}/{containerName}/{key}' because state still contains active resources.");
-                return false;
+                _logger.FileLogger.LogWarning(
+                    "Refusing to delete Terraform state blob {StorageAccount}/{ContainerName}/{StateKey} because state is invalid or still contains active resources.",
+                    storageAccount,
+                    containerName,
+                    key);
+                return AttemptOutcome.PermanentFailure;
             }
 
             var etag = getResponse.Headers.ETag?.Tag;
-            string? leaseId = null;
-            if (!string.IsNullOrWhiteSpace(etag))
+            if (string.IsNullOrWhiteSpace(etag))
             {
-                using var leaseRequest = new HttpRequestMessage(HttpMethod.Put, $"{blobUri}?comp=lease");
-                leaseRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-                leaseRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
-                leaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-action", "acquire");
-                leaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-duration", "15");
-                leaseRequest.Headers.TryAddWithoutValidation("If-Match", etag);
-
-                using var leaseResponse = await _httpClient.SendAsync(leaseRequest, cancellationToken);
-                if (!leaseResponse.IsSuccessStatusCode)
-                {
-                    _logger.Warning(
-                        $"Unable to acquire lease on Terraform state blob '{storageAccount}/{containerName}/{key}' before deletion (HTTP {(int)leaseResponse.StatusCode}).");
-                    return false;
-                }
-
-                if (leaseResponse.Headers.TryGetValues("x-ms-lease-id", out var leaseValues))
-                {
-                    leaseId = leaseValues.FirstOrDefault();
-                }
+                _logger.FileLogger.LogWarning(
+                    "Refusing to delete Terraform state blob {StorageAccount}/{ContainerName}/{StateKey} because GET response did not include an ETag.",
+                    storageAccount,
+                    containerName,
+                    key);
+                return AttemptOutcome.PermanentFailure;
             }
 
-            using var deleteRequest = new HttpRequestMessage(HttpMethod.Delete, blobUri);
-            deleteRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            deleteRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
-            deleteRequest.Headers.TryAddWithoutValidation("x-ms-delete-snapshots", "include");
-            if (!string.IsNullOrWhiteSpace(etag))
+            using var leaseRequest = new HttpRequestMessage(HttpMethod.Put, $"{blobUri}?comp=lease");
+            leaseRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            leaseRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
+            leaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-action", "acquire");
+            leaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-duration", "15");
+            leaseRequest.Headers.TryAddWithoutValidation("If-Match", etag);
+
+            using var leaseResponse = await _httpClient.SendAsync(leaseRequest, cancellationToken);
+            if (!leaseResponse.IsSuccessStatusCode)
             {
+                _logger.FileLogger.LogWarning(
+                    "Unable to acquire lease on Terraform state blob {StorageAccount}/{ContainerName}/{StateKey} before deletion (HTTP {StatusCode}).",
+                    storageAccount,
+                    containerName,
+                    key,
+                    (int)leaseResponse.StatusCode);
+                return IsTransientStatusCode(leaseResponse.StatusCode)
+                    ? AttemptOutcome.TransientFailure
+                    : AttemptOutcome.PermanentFailure;
+            }
+
+            string? leaseId = leaseResponse.Headers.TryGetValues("x-ms-lease-id", out var leaseValues)
+                ? leaseValues.FirstOrDefault()
+                : null;
+            if (string.IsNullOrWhiteSpace(leaseId))
+            {
+                _logger.FileLogger.LogWarning(
+                    "Refusing to delete Terraform state blob {StorageAccount}/{ContainerName}/{StateKey} because lease acquisition did not return x-ms-lease-id.",
+                    storageAccount,
+                    containerName,
+                    key);
+                return AttemptOutcome.PermanentFailure;
+            }
+
+            var deleted = false;
+            try
+            {
+                using var deleteRequest = new HttpRequestMessage(HttpMethod.Delete, blobUri);
+                deleteRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                deleteRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
+                deleteRequest.Headers.TryAddWithoutValidation("x-ms-delete-snapshots", "include");
                 deleteRequest.Headers.TryAddWithoutValidation("If-Match", etag);
-            }
-            if (!string.IsNullOrWhiteSpace(leaseId))
-            {
                 deleteRequest.Headers.TryAddWithoutValidation("x-ms-lease-id", leaseId);
-            }
 
-            using var deleteResponse = await _httpClient.SendAsync(deleteRequest, cancellationToken);
-            if (deleteResponse.StatusCode is HttpStatusCode.OK
-                or HttpStatusCode.Accepted
-                or HttpStatusCode.NoContent
-                or HttpStatusCode.NotFound)
-            {
-                return true;
-            }
+                using var deleteResponse = await _httpClient.SendAsync(deleteRequest, cancellationToken);
+                if (deleteResponse.StatusCode is HttpStatusCode.OK
+                    or HttpStatusCode.Accepted
+                    or HttpStatusCode.NoContent
+                    or HttpStatusCode.NotFound)
+                {
+                    deleted = true;
+                    return AttemptOutcome.Succeeded;
+                }
 
-            if (!string.IsNullOrWhiteSpace(leaseId))
+                _logger.FileLogger.LogWarning(
+                    "Azure Blob Storage DELETE for {StorageAccount}/{ContainerName}/{StateKey} returned HTTP {StatusCode}.",
+                    storageAccount,
+                    containerName,
+                    key,
+                    (int)deleteResponse.StatusCode);
+                return IsTransientStatusCode(deleteResponse.StatusCode)
+                    ? AttemptOutcome.TransientFailure
+                    : AttemptOutcome.PermanentFailure;
+            }
+            finally
             {
+                if (!deleted)
+                {
+                    await ReleaseLeaseBestEffortAsync(storageAccount, containerName, key, blobUri, accessToken, leaseId);
+                }
+            }
+        }
+
+        private async Task ReleaseLeaseBestEffortAsync(
+            string storageAccount,
+            string containerName,
+            string key,
+            string blobUri,
+            string accessToken,
+            string leaseId)
+        {
+            try
+            {
+                using var releaseCts = new CancellationTokenSource(LeaseReleaseTimeout);
                 using var releaseRequest = new HttpRequestMessage(HttpMethod.Put, $"{blobUri}?comp=lease");
                 releaseRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
                 releaseRequest.Headers.TryAddWithoutValidation("x-ms-version", "2021-12-02");
                 releaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-action", "release");
                 releaseRequest.Headers.TryAddWithoutValidation("x-ms-lease-id", leaseId);
-                using var _ = await _httpClient.SendAsync(releaseRequest, cancellationToken);
+                using var _ = await _httpClient.SendAsync(releaseRequest, releaseCts.Token);
             }
-
-            _logger.Warning(
-                $"Azure Blob Storage DELETE for '{storageAccount}/{containerName}/{key}' returned HTTP {(int)deleteResponse.StatusCode}.");
-            return false;
+            catch (Exception ex)
+            {
+                _logger.FileLogger.LogWarning(
+                    ex,
+                    "Failed to release lease {LeaseId} on Terraform state blob {StorageAccount}/{ContainerName}/{StateKey}.",
+                    leaseId,
+                    storageAccount,
+                    containerName,
+                    key);
+            }
         }
+
+        private static bool IsTransientStatusCode(HttpStatusCode statusCode) =>
+            statusCode == HttpStatusCode.RequestTimeout
+            || statusCode == (HttpStatusCode)429
+            || (int)statusCode >= 500;
 
         public static bool HasRemainingResourcesInState(string? stateContent)
         {
             if (string.IsNullOrWhiteSpace(stateContent))
             {
-                return false;
+                return true;
             }
 
             try
             {
                 using var doc = JsonDocument.Parse(stateContent);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object
-                    && doc.RootElement.TryGetProperty("resources", out var resources)
-                    && resources.ValueKind == JsonValueKind.Array
-                    && resources.GetArrayLength() > 0)
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 {
                     return true;
                 }
 
-                return false;
+                if (!doc.RootElement.TryGetProperty("version", out var version)
+                    || version.ValueKind != JsonValueKind.Number
+                    || !version.TryGetInt32(out _))
+                {
+                    return true;
+                }
+
+                if (!doc.RootElement.TryGetProperty("resources", out var resources)
+                    || resources.ValueKind != JsonValueKind.Array)
+                {
+                    return true;
+                }
+
+                return resources.GetArrayLength() > 0;
             }
             catch (JsonException)
             {
@@ -392,7 +575,7 @@ namespace Dorc.TerraformRunner.State
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                _logger.Information($"IMDS token probe did not succeed: {ex.Message}");
+                _logger.FileLogger.LogInformation(ex, "IMDS token probe did not succeed.");
             }
 
             if (_cliTokenProvider is not null)
@@ -408,7 +591,8 @@ namespace Dorc.TerraformRunner.State
             return await TryAcquireCliTokenFromProcessAsync(
                 cliExe,
                 new[] { "account", "get-access-token", "--resource", "https://storage.azure.com/", "--query", "accessToken", "-o", "tsv" },
-                cancellationToken);
+                cancellationToken,
+                _logger);
         }
 
         private async Task<string?> TryAcquireOidcAccessTokenAsync(
@@ -429,8 +613,9 @@ namespace Dorc.TerraformRunner.State
                     : null;
                 if (tokenFile is null)
                 {
-                    _logger.Warning(
-                        $"Azure Workload Identity federated token file '{federatedTokenFile}' was not found for state blob cleanup.");
+                    _logger.FileLogger.LogWarning(
+                        "Azure Workload Identity federated token file {TokenFile} was not found for state blob cleanup.",
+                        federatedTokenFile);
                     return null;
                 }
 
@@ -438,8 +623,9 @@ namespace Dorc.TerraformRunner.State
                 assertion = (await reader.ReadToEndAsync(cancellationToken)).Trim();
                 if (string.IsNullOrWhiteSpace(assertion))
                 {
-                    _logger.Warning(
-                        $"Azure Workload Identity federated token file '{federatedTokenFile}' is empty.");
+                    _logger.FileLogger.LogWarning(
+                        "Azure Workload Identity federated token file {TokenFile} is empty.",
+                        federatedTokenFile);
                     return null;
                 }
             }
@@ -461,66 +647,119 @@ namespace Dorc.TerraformRunner.State
         internal static async Task<string?> TryAcquireCliTokenFromProcessAsync(
             string fileName,
             IReadOnlyList<string> arguments,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            IRunnerLogger? logger = null)
         {
             string resolvedFileName;
+            bool useCmdWrapper;
             if (string.Equals(fileName, "az", StringComparison.OrdinalIgnoreCase))
             {
                 resolvedFileName = "az";
+                useCmdWrapper = false;
             }
             else if (string.Equals(fileName, "az.cmd", StringComparison.OrdinalIgnoreCase))
             {
                 resolvedFileName = "az.cmd";
+                useCmdWrapper = true;
             }
             else
             {
                 return null;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             using var process = new Process();
             try
             {
                 using var psiCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 psiCts.CancelAfter(CliTimeout);
-                process.StartInfo.FileName = resolvedFileName;
-                process.StartInfo.RedirectStandardOutput = true;
-                process.StartInfo.RedirectStandardError = true;
-                process.StartInfo.UseShellExecute = false;
-                process.StartInfo.CreateNoWindow = true;
-                foreach (var argument in arguments)
-                {
-                    process.StartInfo.ArgumentList.Add(argument);
-                }
+                ConfigureCliProcessStartInfo(process.StartInfo, resolvedFileName, useCmdWrapper, arguments);
                 if (!process.Start())
                 {
                     return null;
                 }
 
-                var output = await process.StandardOutput.ReadToEndAsync(psiCts.Token);
+                var stdoutTask = process.StandardOutput.ReadToEndAsync(psiCts.Token);
+                var stderrTask = process.StandardError.ReadToEndAsync(psiCts.Token);
+                await Task.WhenAll(stdoutTask, stderrTask);
                 await process.WaitForExitAsync(psiCts.Token);
                 if (process.ExitCode != 0)
                 {
+                    logger?.FileLogger.LogWarning(
+                        "Azure CLI token acquisition via {Executable} exited with code {ExitCode}: {StdErr}.",
+                        resolvedFileName,
+                        process.ExitCode,
+                        stderrTask.Result.Trim());
                     return null;
                 }
 
-                var trimmed = output.Trim();
+                var trimmed = stdoutTask.Result.Trim();
                 return string.IsNullOrWhiteSpace(trimmed) ? null : trimmed;
             }
-            catch
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                try
+                TryKillProcess(process);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                TryKillProcess(process);
+                logger?.FileLogger.LogWarning(
+                    ex,
+                    "Failed to acquire Azure CLI access token using {Executable}.",
+                    resolvedFileName);
+                return null;
+            }
+        }
+
+        internal static void ConfigureCliProcessStartInfo(
+            ProcessStartInfo startInfo,
+            string resolvedFileName,
+            bool useCmdWrapper,
+            IReadOnlyList<string> arguments)
+        {
+            startInfo.RedirectStandardOutput = true;
+            startInfo.RedirectStandardError = true;
+            startInfo.UseShellExecute = false;
+            startInfo.CreateNoWindow = true;
+
+            if (useCmdWrapper)
+            {
+                startInfo.FileName = "cmd.exe";
+                startInfo.ArgumentList.Add("/d");
+                startInfo.ArgumentList.Add("/s");
+                startInfo.ArgumentList.Add("/c");
+                startInfo.ArgumentList.Add("az");
+            }
+            else
+            {
+                startInfo.FileName = resolvedFileName;
+            }
+
+            foreach (var argument in arguments)
+            {
+                if (useCmdWrapper && argument.IndexOfAny(UnsafeCmdMetacharacters) >= 0)
                 {
-                    if (!process.HasExited)
-                    {
-                        process.Kill(entireProcessTree: true);
-                    }
-                }
-                catch (InvalidOperationException)
-                {
-                    // Process never started.
+                    throw new ArgumentException("Azure CLI argument contains disallowed shell metacharacters.", nameof(arguments));
                 }
 
-                return null;
+                startInfo.ArgumentList.Add(argument);
+            }
+        }
+
+        private static void TryKillProcess(Process process)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Process never started.
             }
         }
 
@@ -542,8 +781,9 @@ namespace Dorc.TerraformRunner.State
         {
             if (!tokenResponse.IsSuccessStatusCode)
             {
-                _logger.Warning(
-                    $"Failed to acquire Azure Storage OAuth token for state blob cleanup (HTTP {(int)tokenResponse.StatusCode}).");
+                _logger.FileLogger.LogWarning(
+                    "Failed to acquire Azure Storage OAuth token for state blob cleanup (HTTP {StatusCode}).",
+                    (int)tokenResponse.StatusCode);
                 return null;
             }
 
@@ -559,7 +799,7 @@ namespace Dorc.TerraformRunner.State
 
             if (string.IsNullOrWhiteSpace(accessToken))
             {
-                _logger.Warning(
+                _logger.FileLogger.LogWarning(
                     "Failed to acquire Azure Storage OAuth token for state blob cleanup: response did not contain an access_token.");
                 return null;
             }

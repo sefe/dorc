@@ -741,7 +741,7 @@ namespace Dorc.Api.Controllers
 
                 try
                 {
-                    var status = _requestService.CreateRequest(requestDto, User);
+                    var status = await _requestService.CreateRequestAsync(requestDto, User, cancellationToken);
                     if (status == null || status.Id <= 0)
                     {
                         _log.LogError(

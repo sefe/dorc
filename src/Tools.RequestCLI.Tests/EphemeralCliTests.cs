@@ -559,7 +559,7 @@ namespace Tools.RequestCLI.Tests
         }
 
         [TestMethod]
-        public void Program_Main_CoversEphemeralAndStandardDeployFlows()
+        public async Task Program_Main_CoversEphemeralAndStandardDeployFlows()
         {
             var originalConfigFactory = Program.ConfigurationFactory;
             var originalApiFactory = Program.ApiCallerFactory;
@@ -699,41 +699,41 @@ namespace Tools.RequestCLI.Tests
                     output("ephemeral stub executed");
                     return new StubEphemeralClient(0);
                 };
-                Assert.AreEqual(0, Program.Main(new[] { "ephemeral", "down", "--target-env", "eph-1" }));
+                Assert.AreEqual(0, await Program.Main(new[] { "ephemeral", "down", "--target-env", "eph-1" }));
                 Assert.IsFalse(readKeyCalled);
 
                 // 2) Standard deploy with IsUserInteractive = true calls ReadKeyAction, and Wait = true / Wait = false
                 Program.ApiCallerFactory = _ => new StubApiCaller(
                     postResult: new ApiResult<RequestStatusDto> { IsModelValid = true, Value = new RequestStatusDto { Id = 77, Status = "Completed" } },
                     getResult: new ApiResult<RequestStatusDto> { IsModelValid = true, Value = new RequestStatusDto { Id = 77, Status = "Completed" } });
-                Assert.AreEqual(0, Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1", "/wait:true" }));
+                Assert.AreEqual(0, await Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1", "/wait:true" }));
                 Assert.IsTrue(readKeyCalled);
 
                 Program.IsUserInteractive = () => false;
 
                 // 3) Standard deploy with Wait = false
-                Assert.AreEqual(0, Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1", "/wait:false" }));
+                Assert.AreEqual(0, await Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1", "/wait:false" }));
 
                 // 4) Standard deploy with invalid model / Id <= 0 / exception in standard deploy
                 Program.ApiCallerFactory = _ => new StubApiCaller(
                     postResult: new ApiResult<RequestStatusDto> { IsModelValid = false, ErrorMessage = "bad" },
                     getResult: new ApiResult<RequestStatusDto>());
-                Assert.AreEqual(1, Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1" }));
+                Assert.AreEqual(1, await Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1" }));
 
                 Program.ApiCallerFactory = _ => new StubApiCaller(
                     postResult: new ApiResult<RequestStatusDto> { IsModelValid = true, Value = new RequestStatusDto { Id = 0 } },
                     getResult: new ApiResult<RequestStatusDto>());
-                Assert.AreEqual(1, Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1" }));
+                Assert.AreEqual(1, await Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1" }));
 
                 Program.ApiCallerFactory = _ => throw new InvalidOperationException("StandardDeployBoom");
-                Assert.AreEqual(1, Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1" }));
+                Assert.AreEqual(1, await Program.Main(new[] { "/project:P", "/targetenv:E", "/buildnum:1.0", "/components:C1" }));
 
                 // 5) Ephemeral exception with inner exception + without inner exception + CatchAllUnhandledExceptions
                 Program.EphemeralClientFactory = (_, _) => throw new InvalidOperationException("Outer", new ArgumentException("Inner"));
-                Assert.AreEqual(1, Program.Main(new[] { "ephemeral", "down", "--target-env", "eph-1" }));
+                Assert.AreEqual(1, await Program.Main(new[] { "ephemeral", "down", "--target-env", "eph-1" }));
 
                 Program.EphemeralClientFactory = (_, _) => throw new InvalidOperationException("OuterOnly");
-                Assert.AreEqual(1, Program.Main(new[] { "ephemeral", "down", "--target-env", "eph-1" }));
+                Assert.AreEqual(1, await Program.Main(new[] { "ephemeral", "down", "--target-env", "eph-1" }));
 
                 Program.CatchAllUnhandledExceptions(this, new UnhandledExceptionEventArgs(new Exception("Unhandled"), false));
 

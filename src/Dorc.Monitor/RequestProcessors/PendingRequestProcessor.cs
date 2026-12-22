@@ -13,7 +13,7 @@ using System.Text;
 
 namespace Dorc.Monitor.RequestProcessors
 {
-    internal class PendingRequestProcessor : IPendingRequestProcessor
+    internal class PendingRequestProcessor : IAsyncPendingRequestProcessor
     {
         private readonly ILogger logger;
         private IVariableResolver _variableResolver;
@@ -67,6 +67,11 @@ namespace Dorc.Monitor.RequestProcessors
         }
 
         public void Execute(RequestToProcessDto requestToExecute, CancellationToken cancellationToken, ILoggerFactory loggerFactory)
+        {
+            ExecuteAsync(requestToExecute, cancellationToken, loggerFactory).ConfigureAwait(false).GetAwaiter().GetResult();
+        }
+
+        public async Task ExecuteAsync(RequestToProcessDto requestToExecute, CancellationToken cancellationToken, ILoggerFactory loggerFactory)
         {
             using (logger.BeginScope(new Dictionary<string, object> { ["RequestId"] = requestToExecute.Request.Id }))
             {
@@ -202,26 +207,8 @@ namespace Dorc.Monitor.RequestProcessors
                         }
 
                         if (isDestroyRequest &&
-                            string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase))
-                        {
-                            logger.LogInformation(
-                                "Skipping destroy request {RequestId} because ephemeral environment '{EnvironmentName}' is already in state 'TeardownFailed'.",
-                                requestToExecute.Request.Id,
-                                environment.EnvironmentName);
-                            CancelPendingDeploymentResults(requestToExecute.Request.Id, DeploymentRequestStatus.Cancelled);
-                            var cancelledTime = DateTimeOffset.Now;
-                            requestsPersistentSource.SetRequestCompletionStatus(
-                                requestToExecute.Request.Id,
-                                DeploymentRequestStatus.Cancelled,
-                                cancelledTime,
-                                $"Cancelled because ephemeral environment '{environment.EnvironmentName}' is already in TeardownFailed state.");
-                            requestToExecute.Request.Status = DeploymentRequestStatus.Cancelled.ToString();
-                            requestToExecute.Request.CompletedTime = cancelledTime;
-                            return;
-                        }
-
-                        if (isDestroyRequest &&
-                            !string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase))
+                            !string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase))
                         {
                             environmentsPersistentSource.UpdateEphemeralState(environment.EnvironmentId, EphemeralEnvironmentStates.TearingDown);
                             environment.EphemeralState = EphemeralEnvironmentStates.TearingDown;
@@ -270,7 +257,7 @@ namespace Dorc.Monitor.RequestProcessors
                             requestToExecute.Request.Status = deploymentRequestStatus.ToString();
                             requestToExecute.Request.CompletedTime = completedTime;
 
-                            eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
+                            _ = eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                             {
                                 Status = deploymentRequestStatus.ToString(),
                                 CompletedTime = completedTime,
@@ -326,7 +313,7 @@ namespace Dorc.Monitor.RequestProcessors
                             requestToExecute.Request.Status = deploymentRequestStatus.ToString();
                             requestToExecute.Request.CompletedTime = completedTime;
 
-                            eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
+                            _ = eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                             {
                                 Status = deploymentRequestStatus.ToString(),
                                 CompletedTime = completedTime,
@@ -419,7 +406,7 @@ namespace Dorc.Monitor.RequestProcessors
                                                     DeploymentResultStatus.Failed.ToString(),
                                                     requestToExecute.Request.Id);
 
-                                                eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                                                _ = eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                                                 {
                                                     Status = DeploymentResultStatus.Failed.ToString()
                                                 }).ContinueWith(t => logger.LogWarning(t.Exception!.InnerException,
@@ -433,7 +420,7 @@ namespace Dorc.Monitor.RequestProcessors
                                     continue;
                                 }
 
-                                bool isSuccessful = componentProcessor.DeployComponent(
+                                bool isSuccessful = await componentProcessor.DeployComponentAsync(
                                     enabledNonSkippedComponent,
                                     deploymentResult,
                                     requestToExecute.Request.Id,
@@ -492,7 +479,7 @@ namespace Dorc.Monitor.RequestProcessors
                                         if (resumed > 0)
                                         {
                                             requestToExecute.Request.Status = DeploymentRequestStatus.Pending.ToString();
-                                            eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(
+                                            _ = eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(
                                                 RequestId: requestToExecute.Request.Id,
                                                 Status: DeploymentRequestStatus.Pending.ToString(),
                                                 StartedTime: null,
@@ -573,7 +560,7 @@ namespace Dorc.Monitor.RequestProcessors
                         requestToExecute.Request.Status = deploymentRequestStatus.ToString();
                         requestToExecute.Request.CompletedTime = finalCompletedTime;
 
-                        eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
+                        _ = eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                         {
                             Status = deploymentRequestStatus.ToString(),
                             CompletedTime = finalCompletedTime,
@@ -608,7 +595,7 @@ namespace Dorc.Monitor.RequestProcessors
                         requestToExecute.Request.Status = DeploymentRequestStatus.Errored.ToString();
                         requestToExecute.Request.CompletedTime = erroredTime;
 
-                        eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
+                        _ = eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                         {
                             Status = DeploymentRequestStatus.Errored.ToString(),
                             CompletedTime = erroredTime,
@@ -641,7 +628,7 @@ namespace Dorc.Monitor.RequestProcessors
                     requestToExecute.Request.Status = DeploymentRequestStatus.Errored.ToString();
                     requestToExecute.Request.CompletedTime = erroredTime;
 
-                    eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
+                    _ = eventsPublisher.PublishRequestStatusChangedAsync(new DeploymentRequestEventData(requestToExecute.Request)
                     {
                         Status = DeploymentRequestStatus.Errored.ToString(),
                         CompletedTime = erroredTime,
@@ -821,6 +808,7 @@ namespace Dorc.Monitor.RequestProcessors
             foreach (var propertyPair in properties)
             {
                 if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(propertyPair.Name) ||
+                    string.Equals(propertyPair.Name, EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, StringComparison.OrdinalIgnoreCase) ||
                     IsComponentScopedPropertyOverride(propertyPair.Name, componentNames))
                 {
                     continue;
@@ -1225,12 +1213,16 @@ namespace Dorc.Monitor.RequestProcessors
                         environment.EnvironmentId,
                         EphemeralEnvironmentStates.TeardownFailed);
                     environment.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
-                    CancelRemainingActiveDestroyRequests(environment.EnvironmentName, sourceRequest?.Id ?? 0);
+                    logger.LogWarning(
+                        "Destroy request {RequestId} for ephemeral environment '{EnvironmentName}' ended with status '{FinalStatus}'; marked TeardownFailed without cancelling remaining sibling destroy requests.",
+                        sourceRequest?.Id ?? 0,
+                        environment.EnvironmentName,
+                        finalStatus);
                 }
                 return finalStatus;
             }
 
-            if (!IsEphemeralLifecycleRequest(requestDetail))
+            if (requestDetail is null || !IsEphemeralLifecycleRequest(requestDetail))
             {
                 return finalStatus;
             }
@@ -1247,7 +1239,10 @@ namespace Dorc.Monitor.RequestProcessors
                             expectedEnvironmentId))
                     {
                         environment.EphemeralState = EphemeralEnvironmentStates.Testing;
-                        SubmitDeferredValidationRequest(environment, requestDetail, sourceRequest, deferredValidationTokens);
+                        if (sourceRequest is not null)
+                        {
+                            SubmitDeferredValidationRequest(environment, requestDetail, sourceRequest, deferredValidationTokens);
+                        }
                     }
                     return finalStatus;
                 }
@@ -1552,8 +1547,11 @@ namespace Dorc.Monitor.RequestProcessors
                 DeploymentRequestStatus.Confirmed,
                 DeploymentRequestStatus.Paused,
                 isProd: false) ?? Enumerable.Empty<DeploymentRequestApiModel>();
+            var cancelling = requestsPersistentSource.GetRequestsWithStatus(
+                DeploymentRequestStatus.Cancelling,
+                isProd: false) ?? Enumerable.Empty<DeploymentRequestApiModel>();
 
-            return primary.Concat(secondary)
+            return primary.Concat(secondary).Concat(cancelling)
                 .Where(r =>
                     r.Id != excludedRequestId &&
                     string.Equals(r.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase) &&
@@ -1588,6 +1586,60 @@ namespace Dorc.Monitor.RequestProcessors
                 return false;
             }
 
+            var expectedSiblingCount = expectedBatchCount - 1;
+            var completedSiblingIds = CollectCompletedSiblingIds(environmentName, completedRequestId, requestDetail);
+            return completedSiblingIds.Count < expectedSiblingCount;
+        }
+
+        private HashSet<int> CollectCompletedSiblingIds(
+            string? environmentName,
+            int completedRequestId,
+            DeploymentRequestDetail requestDetail)
+        {
+            var completedSiblingIds = new HashSet<int>();
+            var explicitSiblingIds = ParseExplicitSiblingDestroyIds(requestDetail, completedRequestId);
+            foreach (var siblingId in explicitSiblingIds)
+            {
+                var siblingStatus = requestsPersistentSource.GetRequestStatus(siblingId)?.Status;
+                if (string.Equals(siblingStatus, DeploymentRequestStatus.Completed.ToString(), StringComparison.OrdinalIgnoreCase))
+                {
+                    completedSiblingIds.Add(siblingId);
+                }
+            }
+
+            var batchCorrelationId = GetDestroyBatchCorrelationId(requestDetail);
+            if (!string.IsNullOrWhiteSpace(batchCorrelationId) && !string.IsNullOrWhiteSpace(environmentName))
+            {
+                var completedRequests = requestsPersistentSource.GetRequestsWithStatus(
+                    DeploymentRequestStatus.Completed,
+                    isProd: false) ?? Enumerable.Empty<DeploymentRequestApiModel>();
+
+                foreach (var candidate in completedRequests)
+                {
+                    if (candidate.Id == completedRequestId ||
+                        !string.Equals(candidate.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase) ||
+                        !Dorc.PersistentData.Sources.RequestsPersistentSource.IsDestroyRequestXml(candidate.RequestDetails))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(
+                            TryExtractDestroyBatchCorrelationId(candidate.RequestDetails),
+                            batchCorrelationId,
+                            StringComparison.Ordinal))
+                    {
+                        completedSiblingIds.Add(candidate.Id);
+                    }
+                }
+            }
+
+            return completedSiblingIds;
+        }
+
+        private static HashSet<int> ParseExplicitSiblingDestroyIds(
+            DeploymentRequestDetail requestDetail,
+            int completedRequestId)
+        {
             var siblingIds = new HashSet<int>();
             var siblingIdsRaw = requestDetail.Properties
                 .FirstOrDefault(p => string.Equals(
@@ -1596,62 +1648,49 @@ namespace Dorc.Monitor.RequestProcessors
                     StringComparison.OrdinalIgnoreCase))
                 ?.Value;
 
-            if (!string.IsNullOrWhiteSpace(siblingIdsRaw))
+            if (string.IsNullOrWhiteSpace(siblingIdsRaw))
             {
-                foreach (var token in siblingIdsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                return siblingIds;
+            }
+
+            foreach (var token in siblingIdsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (int.TryParse(token, out var parsedId) && parsedId > 0 && parsedId != completedRequestId)
                 {
-                    if (int.TryParse(token, out var parsedId) && parsedId > 0 && parsedId != completedRequestId)
-                    {
-                        siblingIds.Add(parsedId);
-                    }
+                    siblingIds.Add(parsedId);
                 }
             }
 
-            var expectedSiblingCount = expectedBatchCount - 1;
-            for (var candidateId = completedRequestId + 1;
-                 siblingIds.Count < expectedSiblingCount && candidateId <= completedRequestId + expectedSiblingCount;
-                 candidateId++)
-            {
-                var candidate = requestsPersistentSource.GetRequest(candidateId);
-                if (candidate != null &&
-                    string.Equals(candidate.EnvironmentName, environmentName, StringComparison.OrdinalIgnoreCase) &&
-                    Dorc.PersistentData.Sources.RequestsPersistentSource.IsDestroyRequestXml(candidate.RequestDetails))
-                {
-                    siblingIds.Add(candidateId);
-                }
-            }
-
-            if (siblingIds.Count < expectedSiblingCount)
-            {
-                return true;
-            }
-
-            foreach (var siblingId in siblingIds)
-            {
-                var siblingStatus = requestsPersistentSource.GetRequestStatus(siblingId)?.Status;
-                if (!string.Equals(siblingStatus, DeploymentRequestStatus.Completed.ToString(), StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return siblingIds;
         }
 
-        private void CancelRemainingActiveDestroyRequests(string? environmentName, int failedRequestId)
+        private static string? GetDestroyBatchCorrelationId(DeploymentRequestDetail? requestDetail)
         {
-            foreach (var sibling in GetActiveSiblingDestroyRequests(environmentName, failedRequestId))
+            return requestDetail?.Properties?
+                .FirstOrDefault(p => string.Equals(
+                    p.Name,
+                    EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName,
+                    StringComparison.OrdinalIgnoreCase))
+                ?.Value;
+        }
+
+        private string? TryExtractDestroyBatchCorrelationId(string? requestDetailsXml)
+        {
+            if (string.IsNullOrWhiteSpace(requestDetailsXml) ||
+                !requestDetailsXml.Contains(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, StringComparison.OrdinalIgnoreCase))
             {
-                var isRunning = string.Equals(sibling.Status, DeploymentRequestStatus.Running.ToString(), StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(sibling.Status, DeploymentRequestStatus.Requesting.ToString(), StringComparison.OrdinalIgnoreCase);
-                var targetStatus = isRunning
-                    ? DeploymentRequestStatus.Cancelling
-                    : DeploymentRequestStatus.Cancelled;
-                requestsPersistentSource.UpdateRequestStatus(
-                    sibling.Id,
-                    targetStatus,
-                    "system:ephemeral-teardown",
-                    DateTimeOffset.UtcNow);
+                return null;
+            }
+
+            try
+            {
+                var detail = new DeploymentRequestDetailSerializer().Deserialize(requestDetailsXml);
+                return GetDestroyBatchCorrelationId(detail);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to deserialize RequestDetails while resolving destroy batch correlation ID.");
+                return null;
             }
         }
 

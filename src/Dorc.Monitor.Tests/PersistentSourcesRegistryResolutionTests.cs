@@ -39,6 +39,7 @@ namespace Dorc.Monitor.Tests
             Assert.IsNotNull(provider.GetRequiredService<ICloudResourcesPersistentSource>());
             Assert.IsNotNull(provider.GetRequiredService<IApiRegistrationsPersistentSource>());
             Assert.IsNotNull(provider.GetRequiredService<IEnvironmentTemplatesPersistentSource>());
+            Assert.IsNotNull(provider.GetRequiredService<Dorc.Core.Terraform.IEphemeralTeardownPlanner>());
 
             var alertPublisher = provider.GetRequiredService<ITeardownFailureAlertPublisher>();
             Assert.IsNotNull(alertPublisher);
@@ -47,7 +48,7 @@ namespace Dorc.Monitor.Tests
                 "Test alert");
 
             var hostedServices = provider.GetServices<IHostedService>().ToList();
-            Assert.IsTrue(hostedServices.Any(s => s is EphemeralEnvironmentReaperService));
+            Assert.IsTrue(hostedServices.Any(s => s is EphemeralEnvironmentReaper));
         }
 
         [TestMethod]

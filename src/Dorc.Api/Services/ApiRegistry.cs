@@ -1,3 +1,4 @@
+using Dorc.Api.Ephemeral;
 using Dorc.Api.Interfaces;
 using Dorc.Api.Properties;
 using Dorc.Core;
@@ -5,6 +6,8 @@ using Dorc.Core.Account;
 using Dorc.Core.BuildServer;
 using Dorc.Core.Configuration;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Terraform;
+using Dorc.Terraform.Catalog;
 using Lamar;
 using System.DirectoryServices;
 using System.Runtime.Versioning;
@@ -53,6 +56,17 @@ namespace Dorc.Api.Services
             For<IManageUsers>().Use<ManageUsers>();
             For<IEnvironmentMapper>().Use<EnvironmentMapper>();
             For<IAccountExistenceChecker>().Use<AccountExistenceChecker>().Scoped();
+
+            For<IEphemeralTeardownPlanner>().Use<EphemeralTeardownPlanner>();
+            For<IParameterValidator>().Use<ParameterValidator>().Singleton();
+            For<IEphemeralAccessAuthorizer>().Use<EphemeralAccessAuthorizer>();
+            For<IEphemeralParameterResolver>().Use<EphemeralParameterResolver>();
+            For<IEphemeralRequestSubmitter>().Use<EphemeralRequestSubmitter>();
+            For<IEphemeralCatalogSchemaProvider>().Use<EphemeralCatalogSchemaProvider>();
+            For<IEphemeralBlueprintCodec>().Use<EphemeralBlueprintCodec>();
+            For<IEphemeralEnvironmentProvisioner>().Use<EphemeralEnvironmentProvisioner>();
+            For<IEphemeralTeardownCoordinator>().Use<EphemeralTeardownCoordinator>();
+            For<IEphemeralTtlCoordinator>().Use<EphemeralTtlCoordinator>();
         }
     }
 }

@@ -32,7 +32,10 @@ namespace Dorc.Api.Services
             _environmentsPersistentSource = environmentsPersistentSource;
         }
 
-        public RequestStatusDto CreateRequest(RequestDto request, ClaimsPrincipal user)
+        public async Task<RequestStatusDto> CreateRequestAsync(
+            RequestDto request,
+            ClaimsPrincipal user,
+            CancellationToken cancellationToken = default)
         {
             if (!string.IsNullOrWhiteSpace(request.Environment) &&
                 _environmentsPersistentSource?.GetEnvironment(request.Environment) is { IsEphemeral: true, EnvironmentId: > 0 } targetEnv)
@@ -52,7 +55,7 @@ namespace Dorc.Api.Services
             }
 
             CheckRequest(ref request);
-            ClassifySensitiveProperties(request);
+            await ClassifySensitivePropertiesAsync(request, cancellationToken).ConfigureAwait(false);
             var build = _deployableBuildFactory.CreateInstance(request);
             if (build == null)
             {
@@ -72,7 +75,7 @@ namespace Dorc.Api.Services
             throw new WrongBuildTypeException($"Build validation failed. {build.ValidationResult}");
         }
 
-        private void ClassifySensitiveProperties(RequestDto request)
+        private async Task ClassifySensitivePropertiesAsync(RequestDto request, CancellationToken cancellationToken)
         {
             if (request.RequestProperties is not { Count: > 0 }) return;
             var sensitiveNames = new HashSet<string>(StringComparer.Ordinal);
@@ -101,11 +104,11 @@ namespace Dorc.Api.Services
                 if (string.IsNullOrWhiteSpace(component.TerraformTemplateName)
                     || string.IsNullOrWhiteSpace(component.TerraformTemplateVersion))
                     throw new InvalidOperationException("A selected Catalog component has no pinned template.");
-                // IRequestService is a synchronous ASP.NET Core boundary; the
-                // filesystem catalog completes synchronously. Keep classification
-                // before every build path, not just artifact-free submissions.
-                var manifest = _catalog.GetAsync(component.TerraformTemplateName, component.TerraformTemplateVersion)
-                    .ConfigureAwait(false).GetAwaiter().GetResult()
+                var manifest = await _catalog.GetAsync(
+                        component.TerraformTemplateName,
+                        component.TerraformTemplateVersion,
+                        cancellationToken)
+                    .ConfigureAwait(false)
                     ?? throw new InvalidOperationException("A selected Catalog template is unavailable.");
                 sensitiveNames.UnionWith(manifest.Parameters.Where(parameter => parameter.Sensitive)
                     .Select(parameter => parameter.Name));

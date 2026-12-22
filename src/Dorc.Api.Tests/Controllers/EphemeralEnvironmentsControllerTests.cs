@@ -1,10 +1,12 @@
 using System.Security.Claims;
 using Dorc.Api.Controllers;
+using Dorc.Api.Ephemeral;
 using Dorc.Api.Interfaces;
 using Dorc.Api.Model;
 using Dorc.ApiModel;
 using Dorc.Core;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Terraform;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
@@ -19,7 +21,7 @@ namespace Dorc.Api.Tests.Controllers
     [TestClass]
     public class EphemeralEnvironmentsControllerTests
     {
-        private ILogger<EphemeralEnvironmentsController> _log = null!;
+        private ILogger<EphemeralEnvironmentProvisioner> _provisionerLog = null!;
         private IEnvironmentsPersistentSource _environmentsPersistentSource = null!;
         private IEnvironmentTemplatesPersistentSource _environmentTemplatesPersistentSource = null!;
         private IProjectsPersistentSource _projectsPersistentSource = null!;
@@ -35,7 +37,7 @@ namespace Dorc.Api.Tests.Controllers
         [TestInitialize]
         public void Setup()
         {
-            _log = Substitute.For<ILogger<EphemeralEnvironmentsController>>();
+            _provisionerLog = Substitute.For<ILogger<EphemeralEnvironmentProvisioner>>();
             _environmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
             _environmentTemplatesPersistentSource = Substitute.For<IEnvironmentTemplatesPersistentSource>();
             _projectsPersistentSource = Substitute.For<IProjectsPersistentSource>();
@@ -56,17 +58,81 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(Arg.Any<ClaimsPrincipal>(), Arg.Any<string>())
                 .Returns(true);
 
-            _controller = new EphemeralEnvironmentsController(
-                _log,
+            _controller = CreateController();
+        }
+
+        private EphemeralEnvironmentsController CreateController(
+            IPropertyValuesPersistentSource? propertyValuesPersistentSource = null,
+            IRolePrivilegesChecker? rolePrivilegesChecker = null)
+        {
+            var effectiveRoleChecker = rolePrivilegesChecker ?? _rolePrivilegesChecker;
+            var authorizer = new EphemeralAccessAuthorizer(
+                _securityPrivilegesChecker,
+                _environmentsPersistentSource,
+                _projectsPersistentSource,
+                effectiveRoleChecker);
+            var parameterValidator = new ParameterValidator();
+            var parameterResolver = new EphemeralParameterResolver(
+                _projectsPersistentSource,
+                _environmentsPersistentSource,
+                _requestsPersistentSource,
+                parameterValidator,
+                propertyValuesPersistentSource);
+            var requestSubmitter = new EphemeralRequestSubmitter(
+                _requestService,
+                _requestsPersistentSource,
+                _claimsPrincipalReader);
+            var schemaProvider = new EphemeralCatalogSchemaProvider(
+                _projectsPersistentSource,
+                _environmentsPersistentSource,
+                _environmentTemplatesPersistentSource,
+                _templateCatalog,
+                authorizer,
+                parameterResolver);
+            var blueprintCodec = new EphemeralBlueprintCodec(
+                _environmentTemplatesPersistentSource,
+                _projectsPersistentSource,
+                _environmentsPersistentSource,
+                _requestsPersistentSource,
+                _templateCatalog,
+                _claimsPrincipalReader,
+                authorizer,
+                parameterResolver);
+            var provisioner = new EphemeralEnvironmentProvisioner(
+                _provisionerLog,
                 _environmentsPersistentSource,
                 _environmentTemplatesPersistentSource,
                 _projectsPersistentSource,
                 _requestsPersistentSource,
-                _securityPrivilegesChecker,
-                _claimsPrincipalReader,
                 _templateCatalog,
-                _requestService,
-                _rolePrivilegesChecker)
+                _claimsPrincipalReader,
+                authorizer,
+                parameterResolver,
+                requestSubmitter);
+            var teardownCoordinator = new EphemeralTeardownCoordinator(
+                Substitute.For<ILogger<EphemeralTeardownCoordinator>>(),
+                _environmentsPersistentSource,
+                _environmentTemplatesPersistentSource,
+                _requestsPersistentSource,
+                new EphemeralTeardownPlanner(
+                    _projectsPersistentSource,
+                    _environmentsPersistentSource,
+                    _requestsPersistentSource),
+                authorizer,
+                requestSubmitter,
+                _claimsPrincipalReader);
+            var ttlCoordinator = new EphemeralTtlCoordinator(
+                _environmentsPersistentSource,
+                _environmentTemplatesPersistentSource,
+                authorizer);
+
+            return new EphemeralEnvironmentsController(
+                _environmentsPersistentSource,
+                blueprintCodec,
+                schemaProvider,
+                provisioner,
+                teardownCoordinator,
+                ttlCoordinator)
             {
                 ControllerContext = new ControllerContext
                 {
@@ -97,6 +163,11 @@ namespace Dorc.Api.Tests.Controllers
             var badResult = _controller.GetTemplates(0) as BadRequestObjectResult;
             Assert.IsNotNull(badResult);
 
+            var project = new ProjectApiModel { ProjectId = 5, ProjectName = "Project5" };
+            _projectsPersistentSource.GetProject(5).Returns(project);
+            Assert.IsInstanceOfType<ForbidResult>(_controller.GetTemplates(5));
+
+            _securityPrivilegesChecker.CanModifyProject(_user, "Project5").Returns(true);
             var templates = new[] { new EnvironmentTemplateApiModel { Id = 1, ProjectId = 5, Name = "Full-Stack" } };
             _environmentTemplatesPersistentSource.GetTemplatesForProject(5).Returns(templates);
 
@@ -111,8 +182,12 @@ namespace Dorc.Api.Tests.Controllers
             _environmentTemplatesPersistentSource.GetTemplateById(404).Returns((EnvironmentTemplateApiModel?)null);
             Assert.IsInstanceOfType<NotFoundObjectResult>(_controller.GetTemplate(404));
 
-            var template = new EnvironmentTemplateApiModel { Id = 7, Name = "Template7" };
+            var template = new EnvironmentTemplateApiModel { Id = 7, ProjectId = 5, Name = "Template7" };
             _environmentTemplatesPersistentSource.GetTemplateById(7).Returns(template);
+            _projectsPersistentSource.GetProject(5).Returns(new ProjectApiModel { ProjectId = 5, ProjectName = "Project5" });
+            Assert.IsInstanceOfType<ForbidResult>(_controller.GetTemplate(7));
+
+            _securityPrivilegesChecker.CanModifyProject(_user, "Project5").Returns(true);
             var okResult = _controller.GetTemplate(7) as OkObjectResult;
             Assert.IsNotNull(okResult);
             Assert.AreSame(template, okResult.Value);
@@ -473,6 +548,7 @@ namespace Dorc.Api.Tests.Controllers
                 ApplicationCode = "trv"
             };
             _projectsPersistentSource.GetProject(10).Returns(project);
+            _securityPrivilegesChecker.CanModifyProject(_user, "Traveler").Returns(true);
 
             _environmentTemplatesPersistentSource.GetTemplateById(404).Returns((EnvironmentTemplateApiModel?)null);
             Assert.IsInstanceOfType<NotFoundObjectResult>(
@@ -867,24 +943,7 @@ namespace Dorc.Api.Tests.Controllers
                 new PropertyValueDto { Property = null, Value = "null-prop" }
             });
             _securityPrivilegesChecker.CanModifyEnvironment(_user, "ChildBaseEnv").Returns(true);
-            var controllerWithProps = new EphemeralEnvironmentsController(
-                _log,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _securityPrivilegesChecker,
-                _claimsPrincipalReader,
-                _templateCatalog,
-                _requestService,
-                _rolePrivilegesChecker,
-                propertyValuesPersistentSource: propValuesSource)
-            {
-                ControllerContext = new ControllerContext
-                {
-                    HttpContext = new DefaultHttpContext { User = _user }
-                }
-            };
+            var controllerWithProps = CreateController(propertyValuesPersistentSource: propValuesSource);
             var inheritedPropsOk = await controllerWithProps.PreviewTierParameters(
                 new EphemeralEnvironmentTierPreviewRequestApiModel
                 {
@@ -899,7 +958,7 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.CanModifyProject(_user, "Traveler").Returns(true);
             _environmentsPersistentSource.CreateEnvironment(Arg.Is<EnvironmentApiModel>(e => e.EnvironmentName == "eph-inherited-prov"), _user)
                 .Returns(new EnvironmentApiModel { EnvironmentId = 999, EnvironmentName = "eph-inherited-prov", IsEphemeral = true });
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), _user).Returns(new RequestStatusDto { Id = 999 });
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>()).Returns(new RequestStatusDto { Id = 999 });
             var inheritedProvOk = await controllerWithProps.Provision(
                 new EphemeralEnvironmentProvisionRequestApiModel
                 {
@@ -1247,7 +1306,7 @@ namespace Dorc.Api.Tests.Controllers
                 });
 
             RequestDto? capturedProvisionRequest = null;
-            _requestService.CreateRequest(Arg.Do<RequestDto>(r => capturedProvisionRequest = r), _user)
+            _requestService.CreateRequestAsync(Arg.Do<RequestDto>(r => capturedProvisionRequest = r), _user, Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 1001, Status = "Pending" });
 
             // Also cover dorcPropertyOnlyKeys branch in Provision when base environment has a non-sensitive DOrc property
@@ -1256,18 +1315,7 @@ namespace Dorc.Api.Tests.Controllers
             {
                 new PropertyValueDto { Property = new PropertyApiModel { Name = "sku_name", Secure = false }, Value = "GP_Standard_D2s_v3" }
             });
-            var ctrlWithProvProps = new EphemeralEnvironmentsController(
-                _log,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _securityPrivilegesChecker,
-                _claimsPrincipalReader,
-                _templateCatalog,
-                _requestService,
-                _rolePrivilegesChecker,
-                provPropSource);
+            var ctrlWithProvProps = CreateController(propertyValuesPersistentSource: provPropSource);
             ctrlWithProvProps.ControllerContext = _controller.ControllerContext;
 
             var okResult = await ctrlWithProvProps.Provision(
@@ -1615,7 +1663,7 @@ namespace Dorc.Api.Tests.Controllers
             _projectsPersistentSource.GetComponentsForProject(10).Returns(components);
 
             _environmentsPersistentSource.EnvironmentExists("eph-fail-submit").Returns(false);
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), _user).Returns((RequestStatusDto)null!);
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>()).Returns((RequestStatusDto)null!);
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => _controller.Provision(
                 new EphemeralEnvironmentProvisionRequestApiModel
                 {
@@ -1627,7 +1675,7 @@ namespace Dorc.Api.Tests.Controllers
                 CancellationToken.None));
             _environmentsPersistentSource.Received().DeleteEnvironmentInternal(500, true);
 
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), _user).Returns(new RequestStatusDto { Id = 0, Status = "Rejected" });
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>()).Returns(new RequestStatusDto { Id = 0, Status = "Rejected" });
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => _controller.Provision(
                 new EphemeralEnvironmentProvisionRequestApiModel
                 {
@@ -1638,9 +1686,9 @@ namespace Dorc.Api.Tests.Controllers
                 CancellationToken.None));
 
             // When exception occurs AFTER SubmitComponentRequest succeeded (requestSubmitted == true), Provision transitions to ProvisionFailed instead of deleting live metadata
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), _user).Returns(new RequestStatusDto { Id = 1002, Status = "Pending" });
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>()).Returns(new RequestStatusDto { Id = 1002, Status = "Pending" });
             _environmentsPersistentSource.EnvironmentExists("eph-post-submit-throw").Returns(false);
-            _log.When(l => l.Log(
+            _provisionerLog.When(l => l.Log(
                     LogLevel.Information,
                     Arg.Any<EventId>(),
                     Arg.Any<Arg.AnyType>(),
@@ -1665,10 +1713,10 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Teardown_ValidationCancellationDestroyAndNoComponents_CoversAllBranches()
+        public async Task Teardown_ValidationCancellationDestroyAndNoComponents_CoversAllBranches()
         {
             _environmentsPersistentSource.GetEnvironment("missing").Returns((EnvironmentApiModel)null!);
-            Assert.IsInstanceOfType<NotFoundObjectResult>(_controller.Teardown("missing"));
+            Assert.IsInstanceOfType<NotFoundObjectResult>(await _controller.Teardown("missing"));
 
             _environmentsPersistentSource.GetEnvironment("non-eph").Returns(new EnvironmentApiModel
             {
@@ -1677,7 +1725,7 @@ namespace Dorc.Api.Tests.Controllers
                 IsEphemeral = false,
                 EnvironmentIsProd = false
             });
-            Assert.IsInstanceOfType<BadRequestObjectResult>(_controller.Teardown("non-eph"));
+            Assert.IsInstanceOfType<BadRequestObjectResult>(await _controller.Teardown("non-eph"));
 
             _environmentsPersistentSource.GetEnvironment("prod-eph").Returns(new EnvironmentApiModel
             {
@@ -1686,7 +1734,7 @@ namespace Dorc.Api.Tests.Controllers
                 IsEphemeral = true,
                 EnvironmentIsProd = true
             });
-            Assert.IsInstanceOfType<BadRequestObjectResult>(_controller.Teardown("prod-eph"));
+            Assert.IsInstanceOfType<BadRequestObjectResult>(await _controller.Teardown("prod-eph"));
 
             var envWithTemplate = new EnvironmentApiModel
             {
@@ -1698,7 +1746,7 @@ namespace Dorc.Api.Tests.Controllers
             };
             _environmentsPersistentSource.GetEnvironment("eph-pr-10").Returns(envWithTemplate);
             _securityPrivilegesChecker.CanModifyEnvironment(_user, "eph-pr-10").Returns(false);
-            Assert.IsInstanceOfType<ForbidResult>(_controller.Teardown("eph-pr-10"));
+            Assert.IsInstanceOfType<ForbidResult>(await _controller.Teardown("eph-pr-10"));
 
             _securityPrivilegesChecker.CanModifyEnvironment(_user, "eph-pr-10").Returns(true);
 
@@ -1706,12 +1754,12 @@ namespace Dorc.Api.Tests.Controllers
             string? dummyPrevState;
             _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(10, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>())
                 .Returns(false);
-            Assert.IsInstanceOfType<ConflictObjectResult>(_controller.Teardown("eph-pr-10"));
+            Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10"));
 
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.TornDown;
-            Assert.IsInstanceOfType<ConflictObjectResult>(_controller.Teardown("eph-pr-10"));
+            Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10"));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.TearingDown;
-            Assert.IsInstanceOfType<ConflictObjectResult>(_controller.Teardown("eph-pr-10"));
+            Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10"));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.Ready;
 
             _environmentsPersistentSource.TryClaimEphemeralEnvironmentForTeardown(10, Arg.Is(false), Arg.Any<DateTime>(), out dummyPrevState, Arg.Any<bool>())
@@ -1759,7 +1807,7 @@ namespace Dorc.Api.Tests.Controllers
 
             // When EphemeralState is TearingDown and there IS an active destroy request (Id = 2), Teardown returns Conflict
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.TearingDown;
-            Assert.IsInstanceOfType<ConflictObjectResult>(_controller.Teardown("eph-pr-10"));
+            Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10"));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.Ready;
 
             _environmentTemplatesPersistentSource.GetTemplateById(3).Returns(new EnvironmentTemplateApiModel
@@ -1800,17 +1848,42 @@ namespace Dorc.Api.Tests.Controllers
             });
 
             RequestDto? capturedDestroyDto = null;
-            _requestService.CreateRequest(Arg.Do<RequestDto>(r => capturedDestroyDto = r), _user)
+            _requestService.CreateRequestAsync(Arg.Do<RequestDto>(r => capturedDestroyDto = r), _user, Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 2001, Status = "Pending" });
 
-            var okWithDeleteProp = _controller.Teardown(
+            // PR Thread #1: While in-flight Running/Requesting non-destroy requests (3, 4) are cancelling,
+            // Teardown defers destroy batch queuing and leaves the environment in TearingDown.
+            var deferredResult = (await _controller.Teardown(
                 "eph-pr-10",
-                new EphemeralEnvironmentTeardownRequestApiModel { Reason = "PR merged", ForceDeleteMetadataOnNoComponents = true }) as OkObjectResult;
+                new EphemeralEnvironmentTeardownRequestApiModel { Reason = "PR merged", ForceDeleteMetadataOnNoComponents = true })) as OkObjectResult;
+            Assert.IsNotNull(deferredResult);
+            var deferredResponse = (EphemeralEnvironmentTeardownResponseApiModel)deferredResult.Value!;
+            Assert.IsNull(deferredResponse.DestroyRequestId);
+            Assert.AreEqual(EphemeralEnvironmentStates.TearingDown, deferredResponse.EphemeralState);
+            CollectionAssert.AreEqual(new[] { 3, 4, 5, 6, 7 }, deferredResponse.CancelledRequestIds);
+            Assert.IsNull(capturedDestroyDto);
+
+            // Once in-flight Running/Requesting requests have settled (only WaitingConfirmation/Confirmed/Paused remain),
+            // Teardown cancels them and immediately queues the destroy batch.
+            _requestsPersistentSource.GetRequestsWithStatus(
+                DeploymentRequestStatus.Pending,
+                DeploymentRequestStatus.Running,
+                DeploymentRequestStatus.Requesting,
+                DeploymentRequestStatus.WaitingConfirmation,
+                false).Returns(new[]
+            {
+                new DeploymentRequestApiModel { Id = 1, EnvironmentName = "other-env", Status = "Pending", RequestDetails = applyDetails },
+                new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-pr-10", Status = "WaitingConfirmation", RequestDetails = "" }
+            });
+
+            var okWithDeleteProp = (await _controller.Teardown(
+                "eph-pr-10",
+                new EphemeralEnvironmentTeardownRequestApiModel { Reason = "PR merged", ForceDeleteMetadataOnNoComponents = true })) as OkObjectResult;
 
             Assert.IsNotNull(okWithDeleteProp);
             var teardownResponse = (EphemeralEnvironmentTeardownResponseApiModel)okWithDeleteProp.Value!;
             Assert.AreEqual(2001, teardownResponse.DestroyRequestId);
-            CollectionAssert.AreEqual(new[] { 3, 4, 5, 6, 7 }, teardownResponse.CancelledRequestIds);
+            CollectionAssert.AreEqual(new[] { 5, 6, 7 }, teardownResponse.CancelledRequestIds);
             Assert.IsNotNull(capturedDestroyDto);
             CollectionAssert.AreEqual(new[] { "Redis", "Postgres" }, capturedDestroyDto!.Components.ToArray());
             Assert.AreEqual(
@@ -1818,37 +1891,37 @@ namespace Dorc.Api.Tests.Controllers
                 capturedDestroyDto.RequestProperties.Single(p => p.PropertyName == TerraformDestroyOperationConstants.DeleteEnvironmentOnSuccessPropertyName).PropertyValue);
 
             // Also cover Teardown with RetainMetadataAfterTeardown = true and with null request
-            var okRetainMetadata = _controller.Teardown(
+            var okRetainMetadata = (await _controller.Teardown(
                 "eph-pr-10",
-                new EphemeralEnvironmentTeardownRequestApiModel { RetainMetadataAfterTeardown = true }) as OkObjectResult;
+                new EphemeralEnvironmentTeardownRequestApiModel { RetainMetadataAfterTeardown = true })) as OkObjectResult;
             Assert.IsNotNull(okRetainMetadata);
             Assert.AreEqual(
                 "false",
                 capturedDestroyDto.RequestProperties.Single(p => p.PropertyName == TerraformDestroyOperationConstants.DeleteEnvironmentOnSuccessPropertyName).PropertyValue);
 
-            var okWithoutDeleteProp = _controller.Teardown("eph-pr-10", null) as OkObjectResult;
+            var okWithoutDeleteProp = (await _controller.Teardown("eph-pr-10", null)) as OkObjectResult;
             Assert.IsNotNull(okWithoutDeleteProp);
 
             // When provisioned component IDs cannot be resolved in any project, Teardown transitions to TeardownFailed and returns 409 Conflict
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(10).Returns(new[] { 9999 });
-            Assert.IsInstanceOfType<ConflictObjectResult>(_controller.Teardown("eph-pr-10", null));
+            Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-pr-10", null));
             _environmentsPersistentSource.Received(1).UpdateEphemeralState("eph-pr-10", EphemeralEnvironmentStates.TeardownFailed);
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(10).Returns(Array.Empty<int>());
-            Assert.IsInstanceOfType<OkObjectResult>(_controller.Teardown("eph-pr-10", null));
+            Assert.IsInstanceOfType<OkObjectResult>(await _controller.Teardown("eph-pr-10", null));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.Provisioning;
-            Assert.IsInstanceOfType<OkObjectResult>(_controller.Teardown("eph-pr-10", null));
+            Assert.IsInstanceOfType<OkObjectResult>(await _controller.Teardown("eph-pr-10", null));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
-            Assert.IsInstanceOfType<OkObjectResult>(_controller.Teardown("eph-pr-10", null));
+            Assert.IsInstanceOfType<OkObjectResult>(await _controller.Teardown("eph-pr-10", null));
             envWithTemplate.EphemeralState = EphemeralEnvironmentStates.Ready;
             envWithTemplate.ExpiresAtUtc = DateTime.UnixEpoch.AddSeconds(1);
-            Assert.IsInstanceOfType<OkObjectResult>(_controller.Teardown("eph-pr-10", null));
+            Assert.IsInstanceOfType<OkObjectResult>(await _controller.Teardown("eph-pr-10", null));
             envWithTemplate.ExpiresAtUtc = null;
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(10).Returns(new[] { 1, 2 });
 
             // When CreateRequest throws during Teardown after claiming TearingDown, environment transitions to TeardownFailed
-            _requestService.When(r => r.CreateRequest(Arg.Is<RequestDto>(d => d.Environment == "eph-pr-10"), _user))
+            _requestService.When(r => r.CreateRequestAsync(Arg.Is<RequestDto>(d => d.Environment == "eph-pr-10"), _user, Arg.Any<CancellationToken>()))
                 .Do(_ => throw new InvalidOperationException("Destroy submission failed"));
-            Assert.Throws<InvalidOperationException>(() => _controller.Teardown("eph-pr-10", null));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => _controller.Teardown("eph-pr-10", null));
             _environmentsPersistentSource.Received(2).UpdateEphemeralState("eph-pr-10", EphemeralEnvironmentStates.TeardownFailed);
 
             // Now cover Teardown when TemplateId is null, project has no Terraform components, and default metadata deletion vs RetainMetadataAfterTeardown = true
@@ -1867,7 +1940,7 @@ namespace Dorc.Api.Tests.Controllers
             _environmentsPersistentSource.GetMappedProjects("eph-no-tf").Returns(Array.Empty<ProjectApiModel>());
             _environmentsPersistentSource.DeleteEnvironmentInternal(11).Returns(true);
 
-            var noTfDeleteOk = _controller.Teardown(
+            var noTfDeleteOk = await _controller.Teardown(
                 "eph-no-tf",
                 new EphemeralEnvironmentTeardownRequestApiModel { ForceDeleteMetadataOnNoComponents = true }) as OkObjectResult;
 
@@ -1939,16 +2012,16 @@ namespace Dorc.Api.Tests.Controllers
                 new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" },
                 new ProjectApiModel { ProjectId = 20, ProjectName = "Companion" }
             });
-            var noTplWithProjOk = _controller.Teardown("eph-no-tf", null) as OkObjectResult;
+            var noTplWithProjOk = (await _controller.Teardown("eph-no-tf", null)) as OkObjectResult;
             Assert.IsNotNull(noTplWithProjOk);
             Assert.AreEqual(3, ((EphemeralEnvironmentTeardownResponseApiModel)noTplWithProjOk.Value!).DestroyRequestIds.Count);
-            var noTplWithNullDurableOk = _controller.Teardown("eph-no-tf", null) as OkObjectResult;
+            var noTplWithNullDurableOk = (await _controller.Teardown("eph-no-tf", null)) as OkObjectResult;
             Assert.IsNotNull(noTplWithNullDurableOk);
 
             // When GetProvisionedProjectsForComponent includes a project that no longer owns the component (even alongside a still-mapped project), fail closed to TeardownFailed (409 Conflict)
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(11).Returns(new[] { 201 });
             _requestsPersistentSource.GetProvisionedProjectsForComponent(11, 201).Returns(new[] { "Companion", "RemovedProject" });
-            Assert.IsInstanceOfType<ConflictObjectResult>(_controller.Teardown("eph-no-tf", null));
+            Assert.IsInstanceOfType<ConflictObjectResult>(await _controller.Teardown("eph-no-tf", null));
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(11).Returns((IReadOnlyList<int>)null!);
             _environmentsPersistentSource.GetMappedProjects("eph-no-tf").Returns(Array.Empty<ProjectApiModel>());
             Assert.IsNotNull(noTfDeleteOk);
@@ -1971,12 +2044,12 @@ namespace Dorc.Api.Tests.Controllers
             {
                 new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" }
             });
-            var unprovNoTplOk = _controller.Teardown("eph-unprov-no-tpl", new EphemeralEnvironmentTeardownRequestApiModel()) as OkObjectResult;
+            var unprovNoTplOk = (await _controller.Teardown("eph-unprov-no-tpl", new EphemeralEnvironmentTeardownRequestApiModel())) as OkObjectResult;
             Assert.IsNotNull(unprovNoTplOk);
             Assert.AreEqual(0, ((EphemeralEnvironmentTeardownResponseApiModel)unprovNoTplOk.Value!).DestroyRequestIds.Count);
 
             // When RetainMetadataAfterTeardown = true (or DeleteEnvironmentInternal returns false), metadata is not deleted
-            var noTfKeepOk = _controller.Teardown(
+            var noTfKeepOk = await _controller.Teardown(
                 "eph-no-tf",
                 new EphemeralEnvironmentTeardownRequestApiModel { RetainMetadataAfterTeardown = true }) as OkObjectResult;
             Assert.IsNotNull(noTfKeepOk);
@@ -1989,15 +2062,15 @@ namespace Dorc.Api.Tests.Controllers
                 DeploymentRequestStatus.Running,
                 DeploymentRequestStatus.Requesting,
                 DeploymentRequestStatus.WaitingConfirmation,
-                false).Returns((IEnumerable<DeploymentRequestApiModel>)null!);
+                false).Returns(Array.Empty<DeploymentRequestApiModel>());
             _requestsPersistentSource.GetRequestsWithStatus(
                 DeploymentRequestStatus.Confirmed,
                 DeploymentRequestStatus.Paused,
-                false).Returns((IEnumerable<DeploymentRequestApiModel>)null!);
+                false).Returns(Array.Empty<DeploymentRequestApiModel>());
             _requestsPersistentSource.GetRequestsWithStatus(
                 DeploymentRequestStatus.Cancelling,
-                false).Returns((IEnumerable<DeploymentRequestApiModel>)null!);
-            var noTfDelFalseOk = _controller.Teardown("eph-no-tf", null) as OkObjectResult;
+                false).Returns(Array.Empty<DeploymentRequestApiModel>());
+            var noTfDelFalseOk = (await _controller.Teardown("eph-no-tf", null)) as OkObjectResult;
             Assert.IsNotNull(noTfDelFalseOk);
             Assert.IsFalse(((EphemeralEnvironmentTeardownResponseApiModel)noTfDelFalseOk.Value!).EnvironmentDeleted);
 
@@ -2008,19 +2081,19 @@ namespace Dorc.Api.Tests.Controllers
             {
                 new DeploymentRequestApiModel { Id = 888, EnvironmentName = "eph-no-tf", Status = DeploymentRequestStatus.Cancelling.ToString(), RequestDetails = "<DeploymentRequestDetail />" }
             });
-            var noTfCancellingOk = _controller.Teardown("eph-no-tf", null) as OkObjectResult;
+            var noTfCancellingOk = (await _controller.Teardown("eph-no-tf", null)) as OkObjectResult;
             Assert.IsNotNull(noTfCancellingOk);
             var noTfCancellingResp = (EphemeralEnvironmentTeardownResponseApiModel)noTfCancellingOk.Value!;
             Assert.AreEqual(EphemeralEnvironmentStates.TearingDown, noTfCancellingResp.EphemeralState);
             Assert.IsFalse(noTfCancellingResp.EnvironmentDeleted);
-            var noTfCancellingRetainOk = _controller.Teardown(
+            var noTfCancellingRetainOk = await _controller.Teardown(
                 "eph-no-tf",
                 new EphemeralEnvironmentTeardownRequestApiModel { RetainMetadataAfterTeardown = true }) as OkObjectResult;
             Assert.IsNotNull(noTfCancellingRetainOk);
             _environmentsPersistentSource.Received(1).UpdateEphemeralState(11, EphemeralEnvironmentStates.TearingDown, DateTime.UnixEpoch);
             _requestsPersistentSource.GetRequestsWithStatus(
                 DeploymentRequestStatus.Cancelling,
-                false).Returns((IEnumerable<DeploymentRequestApiModel>)null!);
+                false).Returns(Array.Empty<DeploymentRequestApiModel>());
 
             // Also cover SubmitComponentRequest fallback when a pinned component was hard-deleted from [deploy].[Component] and RequestService/DeployLibrary throws "Cannot find deployment component"
             _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(11).Returns(new[] { 301 });
@@ -2039,7 +2112,7 @@ namespace Dorc.Api.Tests.Controllers
                     })
                 });
             _requestService
-                .When(r => r.CreateRequest(Arg.Is<RequestDto>(dto => dto.Components.Contains("DeletedPinnedComp")), _user))
+                .When(r => r.CreateRequestAsync(Arg.Is<RequestDto>(dto => dto.Components.Contains("DeletedPinnedComp")), _user, Arg.Any<CancellationToken>()))
                 .Do(ci =>
                 {
                     var dto = ci.Arg<RequestDto>();
@@ -2047,7 +2120,7 @@ namespace Dorc.Api.Tests.Controllers
                     throw new InvalidOperationException("Cannot find deployment component called 'DeletedPinnedComp'");
                 });
             _requestsPersistentSource.SubmitRequest(Arg.Any<Dorc.PersistentData.Model.DeploymentRequest>()).Returns(4004);
-            var hardDeletedTeardownOk = _controller.Teardown("eph-no-tf", new EphemeralEnvironmentTeardownRequestApiModel
+            var hardDeletedTeardownOk = await _controller.Teardown("eph-no-tf", new EphemeralEnvironmentTeardownRequestApiModel
             {
                 Reason = "cleanup"
             }) as OkObjectResult;
@@ -2208,6 +2281,7 @@ namespace Dorc.Api.Tests.Controllers
                 }
             });
 
+            _securityPrivilegesChecker.CanModifyProject(_user, "Traveler").Returns(true);
             var result = await _controller.GetTemplateSchemaContext(10, 20, CancellationToken.None) as OkObjectResult;
             Assert.IsNotNull(result);
             var ctx = result.Value as EnvironmentBlueprintSchemaContextApiModel;

@@ -1,9 +1,12 @@
+using System.Data;
 using System.Text.Json;
 using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Dorc.PersistentData.Sources
 {
@@ -20,10 +23,14 @@ namespace Dorc.PersistentData.Sources
         };
 
         private readonly IDeploymentContextFactory _contextFactory;
+        private readonly ILogger<EnvironmentTemplatesPersistentSource> _logger;
 
-        public EnvironmentTemplatesPersistentSource(IDeploymentContextFactory contextFactory)
+        public EnvironmentTemplatesPersistentSource(
+            IDeploymentContextFactory contextFactory,
+            ILogger<EnvironmentTemplatesPersistentSource>? logger = null)
         {
             _contextFactory = contextFactory;
+            _logger = logger ?? NullLogger<EnvironmentTemplatesPersistentSource>.Instance;
         }
 
         public IEnumerable<EnvironmentTemplateApiModel> GetTemplatesForProject(int projectId)
@@ -132,8 +139,6 @@ namespace Dorc.PersistentData.Sources
             return MapToApiModel(entity, context);
         }
 
-        internal static readonly object TemplateReferenceSyncRoot = new();
-
         internal static void PrepareProjectTemplatesForDeletion(IDeploymentContext context, int projectId, string projectName)
         {
             if (context.Environments != null && context.TerraformDeploymentReceipts != null)
@@ -213,35 +218,53 @@ namespace Dorc.PersistentData.Sources
 
         public bool DeleteTemplate(int templateId)
         {
-            lock (TemplateReferenceSyncRoot)
+            using var context = _contextFactory.GetContext();
+            if (context.Database is null)
             {
-                using var context = _contextFactory.GetContext();
-                var entity = context.EnvironmentTemplates.SingleOrDefault(t => t.Id == templateId);
-                if (entity == null)
-                    return false;
+                return DeleteTemplateCore(context, templateId);
+            }
 
-                if (context.Environments != null)
+            var strategy = context.Database.CreateExecutionStrategy();
+            return strategy.Execute(() =>
+            {
+                context.ChangeTracker.Clear();
+                using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
+                var deleted = DeleteTemplateCore(context, templateId);
+                if (deleted)
                 {
-                    var referencingEnvs = context.Environments.Where(e => e.TemplateId == templateId).ToList();
-                    var activeEphemeralEnvs = referencingEnvs
-                        .Where(e => e.IsEphemeral && !string.Equals(e.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase))
-                        .ToList();
-                    if (activeEphemeralEnvs.Count > 0)
-                    {
-                        throw new InvalidOperationException(
-                            $"Cannot delete environment template '{entity.Name}' while it is referenced by active ephemeral environment(s): {string.Join(", ", activeEphemeralEnvs.Select(e => e.Name))}.");
-                    }
+                    transaction.Commit();
+                }
+                return deleted;
+            });
+        }
 
-                    foreach (var env in referencingEnvs)
-                    {
-                        env.TemplateId = null;
-                    }
+        private static bool DeleteTemplateCore(IDeploymentContext context, int templateId)
+        {
+            var entity = context.EnvironmentTemplates.SingleOrDefault(t => t.Id == templateId);
+            if (entity is null)
+                return false;
+
+            if (context.Environments != null)
+            {
+                var referencingEnvs = context.Environments.Where(e => e.TemplateId == templateId).ToList();
+                var activeEphemeralEnvs = referencingEnvs
+                    .Where(e => e.IsEphemeral && !string.Equals(e.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (activeEphemeralEnvs.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot delete environment template '{entity.Name}' while it is referenced by active ephemeral environment(s): {string.Join(", ", activeEphemeralEnvs.Select(e => e.Name))}.");
                 }
 
-                context.EnvironmentTemplates.Remove(entity);
-                context.SaveChanges();
-                return true;
+                foreach (var env in referencingEnvs)
+                {
+                    env.TemplateId = null;
+                }
             }
+
+            context.EnvironmentTemplates.Remove(entity);
+            context.SaveChanges();
+            return true;
         }
 
         private static void ValidateTemplate(IDeploymentContext context, EnvironmentTemplateApiModel model, int? existingTemplateId)
@@ -335,7 +358,7 @@ namespace Dorc.PersistentData.Sources
             return JsonSerializer.Serialize(componentIds);
         }
 
-        private static IList<int> DeserializeComponentIds(string? json)
+        private IList<int> DeserializeComponentIds(string? json, int templateId, string templateName, string fieldName)
         {
             if (string.IsNullOrWhiteSpace(json))
                 return new List<int>();
@@ -344,29 +367,34 @@ namespace Dorc.PersistentData.Sources
             {
                 return JsonSerializer.Deserialize<List<int>>(json) ?? new List<int>();
             }
-            catch
+            catch (JsonException ex)
             {
-                return new List<int>();
+                _logger.LogError(ex,
+                    "Environment template {TemplateId} ('{TemplateName}') has corrupt {FieldName} JSON.",
+                    templateId, templateName, fieldName);
+                throw new InvalidDataException(
+                    $"Environment template {templateId} ('{templateName}') has corrupt {fieldName} JSON.",
+                    ex);
             }
         }
 
-        private static EnvironmentTemplateApiModel MapToApiModel(EnvironmentTemplate entity, IDeploymentContext context)
+        private EnvironmentTemplateApiModel MapToApiModel(EnvironmentTemplate entity, IDeploymentContext context)
         {
-            var projectName = entity.Project != null
+            var projectName = entity.Project is not null
                 ? entity.Project.Name
-                : context.Projects.FirstOrDefault(p => p.Id == entity.ProjectId)!.Name;
+                : context.Projects.FirstOrDefault(p => p.Id == entity.ProjectId)?.Name ?? string.Empty;
 
-            var baseEnvName = entity.BaseEnvironment != null
+            var baseEnvName = entity.BaseEnvironment is not null
                 ? entity.BaseEnvironment.Name
                 : (entity.BaseEnvironmentId.HasValue
-                    ? context.Environments.FirstOrDefault(e => e.Id == entity.BaseEnvironmentId.Value)!.Name
+                    ? context.Environments.FirstOrDefault(e => e.Id == entity.BaseEnvironmentId.Value)?.Name
                     : null);
 
             return new EnvironmentTemplateApiModel
             {
                 Id = entity.Id,
                 ProjectId = entity.ProjectId,
-                ProjectName = projectName!,
+                ProjectName = projectName,
                 Name = entity.Name,
                 Description = entity.Description!,
                 DefaultTier = entity.DefaultTier,
@@ -374,8 +402,10 @@ namespace Dorc.PersistentData.Sources
                 BaseEnvironmentName = baseEnvName!,
                 DefaultTtlMinutes = entity.DefaultTtlMinutes,
                 MaxTtlMinutes = entity.MaxTtlMinutes,
-                ProvisionComponentIds = DeserializeComponentIds(entity.ProvisionComponentIdsJson),
-                ValidationComponentIds = DeserializeComponentIds(entity.ValidationComponentIdsJson),
+                ProvisionComponentIds = DeserializeComponentIds(
+                    entity.ProvisionComponentIdsJson, entity.Id, entity.Name, nameof(entity.ProvisionComponentIdsJson)),
+                ValidationComponentIds = DeserializeComponentIds(
+                    entity.ValidationComponentIdsJson, entity.Id, entity.Name, nameof(entity.ValidationComponentIdsJson)),
                 TierParameterOverridesJson = entity.TierParameterOverridesJson!,
                 CreatedBy = entity.CreatedBy!,
                 CreatedAtUtc = entity.CreatedAtUtc,

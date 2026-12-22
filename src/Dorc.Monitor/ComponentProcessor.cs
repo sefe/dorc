@@ -113,7 +113,7 @@ namespace Dorc.Monitor
                    !isProductionEnvironment;
         }
 
-        public bool DeployComponent(ComponentApiModel component,
+        public async Task<bool> DeployComponentAsync(ComponentApiModel component,
             DeploymentResultApiModel deploymentResult,
             int requestId,
             bool isProductionRequest,
@@ -175,7 +175,12 @@ namespace Dorc.Monitor
                 throw new InvalidOperationException(
                     $"Terraform component '{component.ComponentName}' changed status before dispatch.");
 
-            _logger.LogInformation($"Deploying component with the name '{component.ComponentName}' and id '{component.ComponentId}' of type '{component.ComponentType}' (Enum Value: {(int)component.ComponentType}).");
+            _logger.LogInformation(
+                "Deploying component with the name '{ComponentName}' and id '{ComponentId}' of type '{ComponentType}' (Enum Value: {ComponentTypeValue}).",
+                component.ComponentName,
+                component.ComponentId,
+                component.ComponentType,
+                (int)component.ComponentType);
 
             var deploymentResultStatus = DeploymentResultStatus.StatusNotSet;
             var autoApproveCasFailed = false;
@@ -191,17 +196,19 @@ namespace Dorc.Monitor
                 switch (component.ComponentType)
                 {
                     case ComponentType.Terraform:
-                        _logger.LogInformation($"Processing Terraform component '{component.ComponentName}' - routing to TerraformDispatcher.");
+                        _logger.LogInformation(
+                            "Processing Terraform component '{ComponentName}' - routing to TerraformDispatcher.",
+                            component.ComponentName);
 
                         var terreformOperation = terraformOperation;
 
-                        eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                        _ = eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                         {
                             Status = DeploymentResultStatus.Running.ToString()
                         }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
                             "fire-and-forget publish failed for result"), TaskContinuationOptions.OnlyOnFaulted);
 
-                        isSuccessful = terraformDispatcher.Dispatch(
+                        isSuccessful = await terraformDispatcher.DispatchAsync(
                             component,
                             deploymentResult,
                             commonProperties,
@@ -219,71 +226,8 @@ namespace Dorc.Monitor
 
                             if (isPlanPhase && ShouldAutoApproveEphemeralPlan(targetEnvironment, isProductionRequest, isProductionEnvironment))
                             {
-                                var receipt = requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id);
-                                var approval = new TerraformPlanApproval
-                                {
-                                    DeploymentResultId = deploymentResult.Id,
-                                    DeploymentRequestId = requestId,
-                                    ApprovedBy = TerraformPlanApproval.EphemeralAutoApproveActor,
-                                    ConfirmedBy = TerraformPlanApproval.EphemeralAutoApproveActor,
-                                    ApprovedAt = DateTimeOffset.UtcNow,
-                                    PlanSha256 = receipt?.PlanSha256 ?? string.Empty,
-                                    SourceSha256 = receipt?.SourceSha256 ?? string.Empty,
-                                    PlanContentSha256 = receipt?.PlanContentSha256 ?? string.Empty
-                                };
-
-                                var canAutoApprove = !cancellationToken.IsCancellationRequested &&
-                                                     requestsPersistentSource.TryConfirmTerraformPlan(deploymentResult, approval) &&
-                                                     requestsPersistentSource.UpdateResultStatus(
-                                                         deploymentResult,
-                                                         DeploymentResultStatus.Running,
-                                                         DeploymentResultStatus.Confirmed);
-
-                                if (!canAutoApprove)
-                                {
-                                    autoApproveCasFailed = true;
-                                    _logger.LogWarning(
-                                        $"Auto-approval CAS or cancellation check failed for ephemeral Terraform plan on component '{component.ComponentName}'; skipping apply.");
-                                    var currentResult = requestsPersistentSource.GetDeploymentResults(deploymentResult.Id);
-                                    var isCancelled = cancellationToken.IsCancellationRequested ||
-                                                      string.Equals(
-                                                          currentResult?.Status,
-                                                          DeploymentResultStatus.Cancelled.ToString(),
-                                                          StringComparison.OrdinalIgnoreCase);
-                                    deploymentResultStatus = isCancelled
-                                        ? DeploymentResultStatus.Cancelled
-                                        : DeploymentResultStatus.Failed;
-                                    if (isCancelled)
-                                    {
-                                        deploymentResult.Status = DeploymentResultStatus.Cancelled.ToString();
-                                        if (!string.Equals(
-                                                currentResult?.Status,
-                                                DeploymentResultStatus.Cancelled.ToString(),
-                                                StringComparison.OrdinalIgnoreCase))
-                                        {
-                                            requestsPersistentSource.UpdateResultStatus(
-                                                deploymentResult,
-                                                DeploymentResultStatus.Cancelled);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        deploymentResult.Status = !string.IsNullOrWhiteSpace(currentResult?.Status)
-                                            ? currentResult.Status
-                                            : deploymentResultStatus.ToString();
-                                    }
-                                }
-                                else
-                                {
-                                    deploymentResult.Status = DeploymentResultStatus.Running.ToString();
-                                    var applyOperation = terreformOperation == TerraformRunnerOperations.CreateDestroyPlan
-                                        ? TerraformRunnerOperations.ApplyDestroyPlan
-                                        : TerraformRunnerOperations.ApplyPlan;
-
-                                    _logger.LogInformation(
-                                        $"Auto-approved ephemeral non-prod Terraform plan for component '{component.ComponentName}'; transitioning immediately to '{applyOperation}'.");
-
-                                    isSuccessful = terraformDispatcher.Dispatch(
+                                (isSuccessful, deploymentResultStatus, autoApproveCasFailed) =
+                                    await TryAutoApproveAndApplyEphemeralPlanAsync(
                                         component,
                                         deploymentResult,
                                         commonProperties,
@@ -291,26 +235,28 @@ namespace Dorc.Monitor
                                         isProductionRequest,
                                         environmentName,
                                         componentResultLogBuilder,
-                                        applyOperation,
+                                        terreformOperation,
                                         cancellationToken);
-
-                                    deploymentResultStatus = isSuccessful
-                                        ? DeploymentResultStatus.Complete
-                                        : DeploymentResultStatus.Failed;
-                                }
                             }
                             else
                             {
                                 deploymentResultStatus = isPlanPhase
                                     ? DeploymentResultStatus.WaitingConfirmation
                                     : DeploymentResultStatus.Complete;
-                                _logger.LogInformation($"Terraform component '{component.ComponentName}' operation '{terreformOperation}' completed with status '{deploymentResultStatus}'.");
+                                _logger.LogInformation(
+                                    "Terraform component '{ComponentName}' operation '{TerraformOperation}' completed with status '{DeploymentResultStatus}'.",
+                                    component.ComponentName,
+                                    terreformOperation,
+                                    deploymentResultStatus);
                             }
                         }
                         else
                         {
                             deploymentResultStatus = DeploymentResultStatus.Failed;
-                            _logger.LogError($"Terraform component '{component.ComponentName}' plan creation failed.");
+                            _logger.LogError(
+                                "Terraform component '{ComponentName}' operation '{TerraformOperation}' failed.",
+                                component.ComponentName,
+                                terreformOperation);
                         }
                         break;
                     case ComponentType.PowerShell:
@@ -318,7 +264,7 @@ namespace Dorc.Monitor
                             deploymentResult!,
                             DeploymentResultStatus.Running);
 
-                        eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                        _ = eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                         {
                             Status = DeploymentResultStatus.Running.ToString()
                         }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
@@ -343,7 +289,7 @@ namespace Dorc.Monitor
                                 deploymentResult,
                                 deploymentResultStatus);
 
-                            eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                            _ = eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                             {
                                 Status = deploymentResultStatus.ToString()
                             }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
@@ -438,7 +384,7 @@ namespace Dorc.Monitor
                         deploymentResult.Status ?? deploymentResultStatus.ToString(),
                         requestId);
 
-                    eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
+                    _ = eventsPublisher.PublishResultStatusChangedAsync(new DeploymentResultEventData(deploymentResult)
                     {
                         Status = deploymentResult.Status ?? deploymentResultStatus.ToString()
                     }).ContinueWith(t => _logger.LogWarning(t.Exception!.InnerException,
@@ -447,6 +393,123 @@ namespace Dorc.Monitor
             }
 
             return deploymentResultStatus != DeploymentResultStatus.Failed && deploymentResultStatus != DeploymentResultStatus.Cancelled;
+        }
+
+        private async Task<(bool IsSuccessful, DeploymentResultStatus Status, bool AutoApproveCasFailed)>
+            TryAutoApproveAndApplyEphemeralPlanAsync(
+                ComponentApiModel component,
+                DeploymentResultApiModel deploymentResult,
+                IDictionary<string, VariableValue> commonProperties,
+                int requestId,
+                bool isProductionRequest,
+                string environmentName,
+                StringBuilder componentResultLogBuilder,
+                TerraformRunnerOperations planOperation,
+                CancellationToken cancellationToken)
+        {
+            var receipt = requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id);
+            if (receipt is null ||
+                string.IsNullOrWhiteSpace(receipt.PlanSha256) ||
+                string.IsNullOrWhiteSpace(receipt.SourceSha256) ||
+                string.IsNullOrWhiteSpace(receipt.PlanContentSha256))
+            {
+                _logger.LogWarning(
+                    "Refusing to auto-approve ephemeral Terraform plan for component '{ComponentName}' (result {DeploymentResultId}) because plan receipt or required SHA-256 digests are missing.",
+                    component.ComponentName,
+                    deploymentResult.Id);
+                return (false, DeploymentResultStatus.Failed, false);
+            }
+
+            var approval = new TerraformPlanApproval
+            {
+                DeploymentResultId = deploymentResult.Id,
+                DeploymentRequestId = requestId,
+                ApprovedBy = TerraformPlanApproval.EphemeralAutoApproveActor,
+                ConfirmedBy = TerraformPlanApproval.EphemeralAutoApproveActor,
+                ApprovedAt = DateTimeOffset.UtcNow,
+                PlanSha256 = receipt.PlanSha256,
+                SourceSha256 = receipt.SourceSha256,
+                PlanContentSha256 = receipt.PlanContentSha256
+            };
+
+            var canAutoApprove = !cancellationToken.IsCancellationRequested &&
+                                 requestsPersistentSource.TryConfirmTerraformPlan(deploymentResult, approval) &&
+                                 requestsPersistentSource.UpdateResultStatus(
+                                     deploymentResult,
+                                     DeploymentResultStatus.Running,
+                                     DeploymentResultStatus.Confirmed);
+
+            if (!canAutoApprove)
+            {
+                var status = HandleAutoApproveCasFailure(component.ComponentName, deploymentResult, cancellationToken);
+                return (false, status, true);
+            }
+
+            deploymentResult.Status = DeploymentResultStatus.Running.ToString();
+            var applyOperation = planOperation == TerraformRunnerOperations.CreateDestroyPlan
+                ? TerraformRunnerOperations.ApplyDestroyPlan
+                : TerraformRunnerOperations.ApplyPlan;
+
+            _logger.LogInformation(
+                "Auto-approved ephemeral non-prod Terraform plan for component '{ComponentName}'; transitioning immediately to '{ApplyOperation}'.",
+                component.ComponentName,
+                applyOperation);
+
+            var applySucceeded = await terraformDispatcher.DispatchAsync(
+                component,
+                deploymentResult,
+                commonProperties,
+                requestId,
+                isProductionRequest,
+                environmentName,
+                componentResultLogBuilder,
+                applyOperation,
+                cancellationToken);
+
+            var finalStatus = applySucceeded
+                ? DeploymentResultStatus.Complete
+                : DeploymentResultStatus.Failed;
+            return (applySucceeded, finalStatus, false);
+        }
+
+        private DeploymentResultStatus HandleAutoApproveCasFailure(
+            string componentName,
+            DeploymentResultApiModel deploymentResult,
+            CancellationToken cancellationToken)
+        {
+            _logger.LogWarning(
+                "Auto-approval CAS or cancellation check failed for ephemeral Terraform plan on component '{ComponentName}'; skipping apply.",
+                componentName);
+            var currentResult = requestsPersistentSource.GetDeploymentResults(deploymentResult.Id);
+            var isCancelled = cancellationToken.IsCancellationRequested ||
+                              string.Equals(
+                                  currentResult?.Status,
+                                  DeploymentResultStatus.Cancelled.ToString(),
+                                  StringComparison.OrdinalIgnoreCase);
+            var status = isCancelled
+                ? DeploymentResultStatus.Cancelled
+                : DeploymentResultStatus.Failed;
+            if (isCancelled)
+            {
+                deploymentResult.Status = DeploymentResultStatus.Cancelled.ToString();
+                if (!string.Equals(
+                        currentResult?.Status,
+                        DeploymentResultStatus.Cancelled.ToString(),
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    requestsPersistentSource.UpdateResultStatus(
+                        deploymentResult,
+                        DeploymentResultStatus.Cancelled);
+                }
+            }
+            else
+            {
+                deploymentResult.Status = !string.IsNullOrWhiteSpace(currentResult?.Status)
+                    ? currentResult.Status
+                    : status.ToString();
+            }
+
+            return status;
         }
 
         private bool IsUserRequestedCancellation(int requestId)

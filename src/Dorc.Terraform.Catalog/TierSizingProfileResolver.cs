@@ -46,13 +46,13 @@ namespace Dorc.Terraform.Catalog
         private static readonly IReadOnlyDictionary<string, Func<TerraformTemplateParameter, CatalogInputSuggestions.Context, CatalogInputSuggestions.Suggestion?>> TierRuleEvaluators =
             new Dictionary<string, Func<TerraformTemplateParameter, CatalogInputSuggestions.Context, CatalogInputSuggestions.Suggestion?>>(StringComparer.Ordinal)
             {
-                [CatalogInputSuggestions.Hints.CreateService] = static (_, context) => SuggestCreateService(context),
+                [CatalogInputSuggestions.Hints.CreateService] = static (_, context) => SuggestDedicatedInstanceMode(context),
                 [CatalogInputSuggestions.Hints.CreateResourceGroup] = static (_, context) => SuggestCreateResourceGroup(context),
                 [CatalogInputSuggestions.Hints.Partitions] = static (_, context) => SuggestPartitions(context),
                 [CatalogInputSuggestions.Hints.RetentionMs] = static (_, context) => SuggestRetentionMs(context),
                 [CatalogInputSuggestions.Hints.Throughput] = static (_, context) => SuggestThroughput(context),
                 [CatalogInputSuggestions.Hints.Plan] = static (_, context) => SuggestPlan(context),
-                [CatalogInputSuggestions.Hints.ServiceName] = static (parameter, context) => SuggestServiceName(parameter, context),
+                [CatalogInputSuggestions.Hints.ServiceName] = static (parameter, context) => SuggestKafkaClusterName(parameter, context),
                 [CatalogInputSuggestions.Hints.DatabaseName] = static (_, context) => SuggestDatabaseName(context),
                 [CatalogInputSuggestions.Hints.Sku] = static (parameter, context) => SuggestSku(parameter, context),
                 [CatalogInputSuggestions.Hints.ResourceName] = static (parameter, context) => SuggestResourceName(parameter, context),
@@ -130,11 +130,11 @@ namespace Dorc.Terraform.Catalog
             string.Equals(parameterName, "termination_protection", StringComparison.OrdinalIgnoreCase)
             || string.Equals(parameterName, "service_termination_protection", StringComparison.OrdinalIgnoreCase);
 
-        public static CatalogInputSuggestions.Suggestion SuggestCreateService(CatalogInputSuggestions.Context context)
+        public static CatalogInputSuggestions.Suggestion SuggestDedicatedInstanceMode(CatalogInputSuggestions.Context context)
         {
             var tier = CatalogInputSuggestions.EnvironmentTier(context, out _);
-            var isShared = IsLowTier(tier);
-            return isShared
+            var isMultiTenant = IsLowTier(tier);
+            return isMultiTenant
                 ? new CatalogInputSuggestions.Suggestion(
                     "false",
                     $"Tier \"{tier}\" reuses the shared service from the parent environment.")
@@ -175,7 +175,7 @@ namespace Dorc.Terraform.Catalog
                 $"Tier-weighted plan \"{plan}\" for tier \"{tier}\".");
         }
 
-        public static CatalogInputSuggestions.Suggestion? SuggestServiceName(
+        public static CatalogInputSuggestions.Suggestion? SuggestKafkaClusterName(
             TerraformTemplateParameter parameter,
             CatalogInputSuggestions.Context context)
         {
@@ -406,19 +406,9 @@ namespace Dorc.Terraform.Catalog
                 || string.Equals(parameterName, "storage_account_name", StringComparison.OrdinalIgnoreCase);
             if (isStorageAccount)
             {
-                var appAlnum = NormalizeAlphanumeric(applicationCode, "app");
-                var envAlnum = NormalizeAlphanumeric(environmentName, "env");
-                var hasLossyApp = appAlnum.Length > 8 || !string.Equals(rawAppKey, appAlnum, StringComparison.Ordinal);
-                if (appAlnum.Length > 8) appAlnum = CompressHeadTail(appAlnum, 8);
-                var maxEnvLen = 24 - 4 - appAlnum.Length;
-                var hasLossyEnv = envAlnum.Length > maxEnvLen || !string.Equals(rawEnvKey, envAlnum, StringComparison.Ordinal) || EndsWithCompactHex6(envAlnum);
-                if (hasLossyApp || hasLossyEnv)
-                {
-                    var hash6 = ComputeShortHash(rawCompositeKey);
-                    var prefixSlice = CompressHeadTail(envAlnum, maxEnvLen - 6);
-                    envAlnum = $"{prefixSlice}{hash6}";
-                }
-                return $"sa{tier2}{appAlnum}{envAlnum}";
+                return BuildBoundedResourceName(
+                    "sa", tier2, applicationCode, environmentName, rawAppKey, rawEnvKey, rawCompositeKey,
+                    maxAppLen: 8, maxTotalLen: 24, delimiter: null);
             }
 
             var isKeyVault = string.Equals(moduleName, "key-vault", StringComparison.OrdinalIgnoreCase)
@@ -426,36 +416,67 @@ namespace Dorc.Terraform.Catalog
                 || string.Equals(parameterName, "vault_name", StringComparison.OrdinalIgnoreCase);
             if (isKeyVault)
             {
-                var appAlnum = NormalizeAlphanumeric(applicationCode, "app");
-                var envSlug = NormalizeHyphenSlug(environmentName, "env");
-                var hasLossyApp = appAlnum.Length > 6 || !string.Equals(rawAppKey, appAlnum, StringComparison.Ordinal);
-                if (appAlnum.Length > 6) appAlnum = CompressHeadTail(appAlnum, 6);
-                var maxEnvLen = 24 - 8 - appAlnum.Length;
-                var hasLossyEnv = envSlug.Length > maxEnvLen || !string.Equals(rawEnvKey, envSlug, StringComparison.Ordinal) || EndsWithDelimitedHex6(envSlug, '-');
-                if (hasLossyApp || hasLossyEnv)
-                {
-                    var hash6 = ComputeShortHash(rawCompositeKey);
-                    var envPrefix = CompressHeadTail(envSlug, maxEnvLen - 7).Trim('-');
-                    envSlug = $"{envPrefix}-{hash6}";
-                }
-                return $"akv-{tier2}-{appAlnum}-{envSlug}";
+                return BuildBoundedResourceName(
+                    "akv", tier2, applicationCode, environmentName, rawAppKey, rawEnvKey, rawCompositeKey,
+                    maxAppLen: 6, maxTotalLen: 24, delimiter: '-');
             }
 
             var prefix = ResolveResourcePrefix(moduleName, parameterName);
-            var appToken = NormalizeAlphanumeric(applicationCode, "app");
-            var envToken = NormalizeHyphenSlug(environmentName, "env");
-            var hasLossyAppToken = appToken.Length > 12 || !string.Equals(rawAppKey, appToken, StringComparison.Ordinal);
-            if (appToken.Length > 12) appToken = CompressHeadTail(appToken, 12);
             var maxTotalLen = prefix == "cosno" ? 44 : 50;
-            var maxEnvTokenLen = maxTotalLen - prefix.Length - tier2.Length - appToken.Length - 3;
-            var hasLossyEnvToken = envToken.Length > maxEnvTokenLen || !string.Equals(rawEnvKey, envToken, StringComparison.Ordinal) || EndsWithDelimitedHex6(envToken, '-');
-            if (hasLossyAppToken || hasLossyEnvToken)
+            return BuildBoundedResourceName(
+                prefix, tier2, applicationCode, environmentName, rawAppKey, rawEnvKey, rawCompositeKey,
+                maxAppLen: 12, maxTotalLen: maxTotalLen, delimiter: '-');
+        }
+
+        private static string BuildBoundedResourceName(
+            string prefix,
+            string tier2,
+            string? applicationCode,
+            string environmentName,
+            string rawAppKey,
+            string rawEnvKey,
+            string rawCompositeKey,
+            int maxAppLen,
+            int maxTotalLen,
+            char? delimiter)
+        {
+            var app = NormalizeAlphanumeric(applicationCode, "app");
+            var hasLossyApp = app.Length > maxAppLen || !string.Equals(rawAppKey, app, StringComparison.Ordinal);
+            if (app.Length > maxAppLen)
+            {
+                app = CompressHeadTail(app, maxAppLen);
+            }
+
+            var separatorCount = delimiter.HasValue ? 3 : 0;
+            var maxEnvLen = maxTotalLen - prefix.Length - tier2.Length - app.Length - separatorCount;
+            var env = delimiter.HasValue
+                ? NormalizeHyphenSlug(environmentName, "env")
+                : NormalizeAlphanumeric(environmentName, "env");
+            var endsWithHex = delimiter.HasValue
+                ? EndsWithDelimitedHex6(env, delimiter.Value)
+                : EndsWithCompactHex6(env);
+            var hasLossyEnv = env.Length > maxEnvLen
+                || !string.Equals(rawEnvKey, env, StringComparison.Ordinal)
+                || endsWithHex;
+
+            if (hasLossyApp || hasLossyEnv)
             {
                 var hash6 = ComputeShortHash(rawCompositeKey);
-                var envPrefix = CompressHeadTail(envToken, maxEnvTokenLen - 7).Trim('-');
-                envToken = $"{envPrefix}-{hash6}";
+                if (delimiter.HasValue)
+                {
+                    var envPrefix = CompressHeadTail(env, maxEnvLen - 7).Trim(delimiter.Value);
+                    env = $"{envPrefix}{delimiter.Value}{hash6}";
+                }
+                else
+                {
+                    var envPrefix = CompressHeadTail(env, maxEnvLen - 6);
+                    env = $"{envPrefix}{hash6}";
+                }
             }
-            return $"{prefix}-{tier2}-{appToken}-{envToken}";
+
+            return delimiter.HasValue
+                ? $"{prefix}{delimiter.Value}{tier2}{delimiter.Value}{app}{delimiter.Value}{env}"
+                : $"{prefix}{tier2}{app}{env}";
         }
 
         private static string ResolveResourceTierToken(string? explicitTier, string environmentName)

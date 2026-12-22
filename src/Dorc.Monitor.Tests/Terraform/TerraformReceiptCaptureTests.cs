@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using Dorc.ApiModel;
@@ -19,6 +20,7 @@ using NSubstitute;
 namespace Dorc.Monitor.Tests.Terraform;
 
 [TestClass]
+[SupportedOSPlatform("windows")]
 public class TerraformReceiptCaptureTests
 {
     [TestMethod]
@@ -70,7 +72,7 @@ public class TerraformReceiptCaptureTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public void Receipt_UsesActualArchiveProvenanceAndRefusesMismatchedIdentity(bool wrongResult)
+    public async Task Receipt_UsesActualArchiveProvenanceAndRefusesMismatchedIdentity(bool wrongResult)
     {
         var directory = Path.Combine(System.Environment.CurrentDirectory, "receipt-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -108,7 +110,7 @@ public class TerraformReceiptCaptureTests
     }
 
     [TestMethod]
-    public void TerraformDispatcher_CreateDestroyPlanAndApplyDestroyPlan_RecordsDestroyReceiptAndDeregistersResources()
+    public async Task TerraformDispatcher_CreateDestroyPlanAndApplyDestroyPlan_RecordsDestroyReceiptAndDeregistersResources()
     {
         var blobs = new Dictionary<string, byte[]>();
         var storage = Substitute.For<IAzureStorageAccountWorker>();
@@ -161,7 +163,8 @@ public class TerraformReceiptCaptureTests
         });
 
         var configValues = Substitute.For<IConfigValuesPersistentSource>();
-        configValues.GetConfigValue("DORC_NonProdDeployUsername").Returns(System.Security.Principal.WindowsIdentity.GetCurrent().Name);
+        configValues.GetConfigValue("DORC_NonProdDeployUsername").Returns(
+            OperatingSystem.IsWindows() ? System.Security.Principal.WindowsIdentity.GetCurrent().Name : "test-runner");
         configValues.GetConfigValue("DORC_NonProdDeployPassword").Returns("runner-pass");
 
         var projects = Substitute.For<IProjectsPersistentSource>();
@@ -244,14 +247,14 @@ public class TerraformReceiptCaptureTests
         {
             [ComponentProcessor.EphemeralPropertyName] = new() { Value = "true" }
         };
-        Assert.IsTrue(dispatcher.Dispatch(
+        Assert.IsTrue(await dispatcher.DispatchAsync(
             component, result, nonEphProps, 7, false, "non-eph-env",
             new StringBuilder(), TerraformRunnerOperations.CreatePlan, CancellationToken.None));
         Assert.AreEqual("Plan", savedReceipt!.Operation);
         Assert.IsFalse(nonEphProps.ContainsKey(ComponentProcessor.EphemeralPropertyName));
 
         // 1. CreateDestroyPlan
-        var planOk = dispatcher.Dispatch(
+        var planOk = await dispatcher.DispatchAsync(
             component, result, props, 7, false, "eph-pr-1",
             new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None);
 
@@ -260,7 +263,7 @@ public class TerraformReceiptCaptureTests
         Assert.AreEqual("Destroy", savedReceipt!.Operation);
 
         // 2. ApplyDestroyPlan
-        var applyOk = dispatcher.Dispatch(
+        var applyOk = await dispatcher.DispatchAsync(
             component, result, props, 7, false, "eph-pr-1",
             new StringBuilder(), TerraformRunnerOperations.ApplyDestroyPlan, CancellationToken.None);
 
@@ -300,16 +303,16 @@ public class TerraformReceiptCaptureTests
         // 4. Runner returning non-zero exit code during ApplyPlan records FailedOrUnknown and returns false (also cover targetEnvironment.EnvironmentIsProd == true when isProduction == false, and isProduction == true)
         environments.GetEnvironment("prod-eph-env").Returns(new EnvironmentApiModel { EnvironmentId = 2599, EnvironmentName = "prod-eph-env", IsEphemeral = true, EnvironmentIsProd = true });
         dispatcher.RunnerProcessRunner = (_, _, _, _, _) => 1;
-        Assert.IsFalse(dispatcher.Dispatch(
+        Assert.IsFalse(await dispatcher.DispatchAsync(
             component, result, props, 7, false, "prod-eph-env",
             new StringBuilder(), TerraformRunnerOperations.ApplyPlan, CancellationToken.None));
-        Assert.IsFalse(dispatcher.Dispatch(
+        Assert.IsFalse(await dispatcher.DispatchAsync(
             component, result, props, 7, true, "eph-pr-1",
             new StringBuilder(), TerraformRunnerOperations.ApplyPlan, CancellationToken.None));
 
             // 5b. Runner returning ProcessTerminatedExitCode throws OperationCanceledException
             dispatcher.RunnerProcessRunner = (_, _, _, _, _) => Dorc.Monitor.RunnerProcess.RunnerProcess.ProcessTerminatedExitCode;
-            Assert.Throws<OperationCanceledException>(() => dispatcher.Dispatch(
+            await Assert.ThrowsAsync<OperationCanceledException>(async () => await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
 
@@ -409,14 +412,14 @@ public class TerraformReceiptCaptureTests
             requests.GetTerraformDeploymentOutcome(49).Returns(new TerraformDeploymentOutcome { DeploymentResultId = 49, ApplyOutcome = "FailedOrUnknown" });
             requests.GetTerraformDeploymentOutcome(50).Returns(new TerraformDeploymentOutcome { DeploymentResultId = 50, ApplyOutcome = "Succeeded" });
             requests.GetTerraformDeploymentOutcome(51).Returns(new TerraformDeploymentOutcome { DeploymentResultId = 51, ApplyOutcome = "Succeeded" });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 gitDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Assert.AreEqual("0123456789abcdef0123456789abcdef01234567", capturedDestroyGroup!.TerraformGitBranch);
             Assert.AreEqual("https://github.com/org/pinned-repo.git", capturedDestroyGroup.TerraformGitRepoUrl);
             Assert.AreEqual("envs/pr", capturedDestroyGroup.TerraformSubPath);
 
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 catalogDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Assert.AreEqual("0.9.0", capturedDestroyGroup!.TerraformTemplateVersion);
@@ -451,28 +454,28 @@ public class TerraformReceiptCaptureTests
                 new RequestProperty { PropertyName = "unqualified_prop", PropertyValue = "unq-val", IsSensitive = false },
                 new RequestProperty { PropertyName = TerraformDestroyOperationConstants.IsDestroyPropertyName, PropertyValue = "true", IsSensitive = false }
             });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 gitDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             // Receipt 53 (Succeeded) followed by 54 (FailedOrUnknown) is an ambiguous partial apply requiring reconciliation
-            var ambiguousEx = Assert.ThrowsExactly<InvalidOperationException>(() => dispatcher.Dispatch(
+            var ambiguousEx = await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await dispatcher.DispatchAsync(
                 catalogDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             StringAssert.Contains(ambiguousEx.Message, "Reconcile Terraform state");
             // RunningOrUnknown also requires reconciliation even without a prior confirmed apply
             requests.GetTerraformDeploymentOutcome(54).Returns(new TerraformDeploymentOutcome { DeploymentResultId = 54, ApplyOutcome = "RunningOrUnknown" });
-            Assert.ThrowsExactly<InvalidOperationException>(() => dispatcher.Dispatch(
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await dispatcher.DispatchAsync(
                 catalogDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             // Retry cancelled before runner started (NotStarted) is ignored, preserving confirmed apply 53
             requests.GetTerraformDeploymentOutcome(54).Returns(new TerraformDeploymentOutcome { DeploymentResultId = 54, ApplyOutcome = TerraformDeploymentOutcome.ApplyNotStarted });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 catalogDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             requests.GetTerraformDeploymentOutcome(54).Returns((TerraformDeploymentOutcome?)null);
             Assert.AreEqual("from-provision", capturedDestroyGroup!.CommonProperties["secret_token"].Value);
             Assert.AreEqual("unq-val", capturedDestroyGroup.CommonProperties["unqualified_prop"].Value);
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             StringAssert.Contains(capturedDestroyGroup!.ScriptsLocation, $"dorc-destroy-src-{resultId}-");
@@ -497,50 +500,20 @@ public class TerraformReceiptCaptureTests
                         SourceSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(blobs[srcBlob9991])).ToLowerInvariant()
                     };
                 });
-                Assert.Throws<OperationCanceledException>(() => dispatcher.Dispatch(
+                await Assert.ThrowsAsync<OperationCanceledException>(async () => await dispatcher.DispatchAsync(
                     component, preRunnerResult, props, 7, false, "eph-pr-1",
                     new StringBuilder(), TerraformRunnerOperations.ApplyPlan, preRunnerCts.Token));
                 requests.DidNotReceive().SaveTerraformDeploymentOutcome(Arg.Is<TerraformDeploymentOutcome>(o => o.DeploymentResultId == 9991));
             }
 
-            // Cover TryStagePriorAppliedSourceArchive when ArchiveOutcome == "Succeeded" (for SharedFolder with retained tfvars archive, AzureArtifact, GitHubArtifact, and download exception fallback)
+            // Cover TryStagePriorAppliedSourceArchive when ArchiveOutcome == "Succeeded" (for SharedFolder, AzureArtifact, GitHubArtifact, and download exception fallback)
+            // Security requirement (Fix #8): unredacted *tfvars* files in SharedFolder must NEVER be archived to blob storage.
             var tfvarsDir = Path.Join(Path.GetTempPath(), $"dorc-tfvars-test-{Guid.NewGuid():N}");
             var planStorageTempDir = Path.Join(DorcProgramData.Root, "TerraformPlans", $"dorc-plan-storage-{Guid.NewGuid():N}");
             Directory.CreateDirectory(Path.Join(tfvarsDir, "shared/sub"));
             Directory.CreateDirectory(planStorageTempDir);
-            dispatcher.ArchiveSharedFolderTfvarsIfPresent(
-                new ComponentApiModel { TerraformSourceType = TerraformSourceType.Git, ScriptPath = tfvarsDir },
-                resultId,
-                planStorageTempDir);
-            dispatcher.ArchiveSharedFolderTfvarsIfPresent(
-                new ComponentApiModel { TerraformSourceType = TerraformSourceType.SharedFolder, ScriptPath = string.Empty },
-                resultId,
-                planStorageTempDir);
-            Assert.ThrowsExactly<ArgumentException>(() =>
-                dispatcher.ArchiveSharedFolderTfvarsIfPresent(
-                    new ComponentApiModel { TerraformSourceType = TerraformSourceType.SharedFolder, ScriptPath = tfvarsDir, TerraformSubPath = "../outside" },
-                    resultId,
-                    planStorageTempDir));
-            dispatcher.ArchiveSharedFolderTfvarsIfPresent(
-                new ComponentApiModel { TerraformSourceType = TerraformSourceType.SharedFolder, ScriptPath = Path.Join(tfvarsDir, "missing-dir") },
-                resultId,
-                planStorageTempDir);
-            dispatcher.ArchiveSharedFolderTfvarsIfPresent(
-                new ComponentApiModel { TerraformSourceType = TerraformSourceType.SharedFolder, ScriptPath = tfvarsDir, TerraformSubPath = "shared/sub" },
-                resultId,
-                planStorageTempDir);
-            File.WriteAllText(Path.Join(tfvarsDir, "shared/sub", "terraform.tfvars"), "x = 1");
-            dispatcher.ArchiveSharedFolderTfvarsIfPresent(
-                new ComponentApiModel { TerraformSourceType = TerraformSourceType.SharedFolder, ScriptPath = tfvarsDir, TerraformSubPath = "shared/sub" },
-                resultId,
-                planStorageTempDir);
-            Assert.IsTrue(blobs.ContainsKey($"{resultId}.shared-tfvars.zip"));
-            using (var badZipStream = new MemoryStream())
-            using (var badZip = new ZipArchive(badZipStream, ZipArchiveMode.Create, leaveOpen: true))
-            {
-                Assert.ThrowsExactly<ArgumentException>(() =>
-                    TerraformDispatcher.AddTfvarsFileToZip(badZip, Path.GetFullPath(tfvarsDir), Path.Join(tfvarsDir, "..", "outside.tfvars")));
-            }
+            File.WriteAllText(Path.Join(tfvarsDir, "shared/sub", "terraform.tfvars"), "secret = \"do-not-archive\"");
+            Assert.IsFalse(blobs.ContainsKey($"{resultId}.shared-tfvars.zip"));
             Assert.ThrowsExactly<ArgumentException>(() =>
                 dispatcher.TryDeleteFile(Path.Join(DorcProgramData.Root, "..", "outside.txt")));
             Assert.ThrowsExactly<ArgumentException>(() =>
@@ -565,7 +538,7 @@ public class TerraformReceiptCaptureTests
             {
                 new() { DeploymentResultId = resultId, ComponentId = 1, EnvironmentId = 2598, ProjectName = "proj", Operation = "Plan", SourceType = "SharedFolder", RequestedSource = tfvarsDir, SourceSubPath = "shared/sub" }
             });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Directory.Delete(tfvarsDir, recursive: true);
@@ -623,7 +596,7 @@ public class TerraformReceiptCaptureTests
             {
                 new() { DeploymentResultId = resultId, ComponentId = 1, EnvironmentId = 2598, ProjectName = "proj", Operation = "Plan", SourceType = "SharedFolder", RequestedSource = @"\\share\pinned", SourceSubPath = "shared/sub" }
             });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Assert.AreEqual(TerraformSourceType.SharedFolder, capturedDestroyGroup!.TerraformSourceType);
@@ -633,7 +606,7 @@ public class TerraformReceiptCaptureTests
             requests.GetSubmittedProject(7, 1).Returns(
                 _ => throw new InvalidOperationException("Simulated GetScriptGroup failure after staging"),
                 _ => new ProjectApiModel { ProjectId = 12, ProjectName = "proj", TerraformStateBackends = stateBackends });
-            Assert.ThrowsExactly<InvalidOperationException>(() => dispatcher.Dispatch(
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Assert.AreEqual(0, Directory.GetDirectories(stagingRoot, $"dorc-destroy-src-{resultId}-*").Length);
@@ -643,7 +616,7 @@ public class TerraformReceiptCaptureTests
             {
                 new() { DeploymentResultId = resultId, ComponentId = 1, EnvironmentId = 2598, ProjectName = "proj", Operation = "Plan", SourceType = "AzureArtifact", RequestedSource = "https://dev.azure.com/org/proj", SourceSubPath = "shared/sub" }
             });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Assert.AreEqual(TerraformSourceType.AzureArtifact, capturedDestroyGroup!.TerraformSourceType);
@@ -651,7 +624,7 @@ public class TerraformReceiptCaptureTests
             {
                 new() { DeploymentResultId = resultId, ComponentId = 1, EnvironmentId = 2598, ProjectName = "proj", Operation = "Plan", SourceType = "AzureArtifact", RequestedSource = "", SourceSubPath = "shared/sub" }
             });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
 
@@ -662,7 +635,7 @@ public class TerraformReceiptCaptureTests
             {
                 new() { DeploymentResultId = resultId, ComponentId = 1, EnvironmentId = 2598, ProjectName = "proj", Operation = "Plan", SourceType = "SharedFolder", RequestedSource = @"\\share\pinned", SourceSubPath = "shared/sub" }
             });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Assert.AreEqual(@"\\share\pinned", capturedDestroyGroup!.ScriptsLocation);
@@ -675,7 +648,7 @@ public class TerraformReceiptCaptureTests
                 new() { DeploymentResultId = 56, ComponentId = 1, EnvironmentId = 2598, ProjectName = "proj", Operation = "Apply", SourceType = "SharedFolder", RequestedSource = "" }
             });
             requests.GetCatalogRequestInputs(70, 11).Returns((CatalogRequestInputs?)null);
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 catalogDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             requests.GetCatalogRequestInputs(70, 11).Returns(new CatalogRequestInputs
@@ -693,35 +666,35 @@ public class TerraformReceiptCaptureTests
                 EnvironmentName = "eph-pr-1",
                 RequestDetails = "<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair><PropertyPair><Name>CatInfra:secret_token</Name><Value>stale-sub-val</Value></PropertyPair><PropertyPair><Name>unqualified_prop</Name><Value>stale-unq</Value></PropertyPair></Properties></DeploymentRequestDetail>"
             });
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 catalogDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             Assert.AreEqual("fresher-in-flight-vnet", capturedDestroyGroup!.CommonProperties["vnet_name"].Value);
             Assert.AreEqual("from-provision", capturedDestroyGroup.CommonProperties["secret_token"].Value);
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 component, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             environments.GetEnvironment("eph-pr-1").Returns((EnvironmentApiModel?)null);
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 catalogDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
             requests.GetTerraformReceiptsForEnvironment("eph-pr-1").Returns((IReadOnlyList<TerraformDeploymentReceipt>)null!);
-            Assert.IsTrue(dispatcher.Dispatch(
+            Assert.IsTrue(await dispatcher.DispatchAsync(
                 gitDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.CreateDestroyPlan, CancellationToken.None));
 
             // Non-destroy dispatch aborts when request is Cancelling/Cancelled or target environment is TearingDown
             requests.GetRequest(7).Returns(new DeploymentRequestApiModel { Id = 7, Project = "proj", EnvironmentName = "eph-pr-1", Status = "Cancelling" });
-            Assert.IsFalse(dispatcher.Dispatch(
+            Assert.IsFalse(await dispatcher.DispatchAsync(
                 gitDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.ApplyPlan, CancellationToken.None));
             requests.GetRequest(7).Returns(new DeploymentRequestApiModel { Id = 7, Project = "proj", EnvironmentName = "eph-pr-1", Status = "Cancelled" });
-            Assert.IsFalse(dispatcher.Dispatch(
+            Assert.IsFalse(await dispatcher.DispatchAsync(
                 gitDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.ApplyPlan, CancellationToken.None));
             requests.GetRequest(7).Returns(new DeploymentRequestApiModel { Id = 7, Project = "proj", EnvironmentName = "eph-pr-1", Status = "Running" });
             environments.GetEnvironment("eph-pr-1").Returns(new EnvironmentApiModel { EnvironmentId = 100, EnvironmentName = "eph-pr-1", IsEphemeral = true, EphemeralState = EphemeralEnvironmentStates.TearingDown });
-            Assert.IsFalse(dispatcher.Dispatch(
+            Assert.IsFalse(await dispatcher.DispatchAsync(
                 gitDestroyComp, result, props, 7, false, "eph-pr-1",
                 new StringBuilder(), TerraformRunnerOperations.ApplyPlan, CancellationToken.None));
 

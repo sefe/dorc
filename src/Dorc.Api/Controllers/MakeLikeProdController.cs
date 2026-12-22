@@ -121,7 +121,7 @@ namespace Dorc.Api.Controllers
         /// <param name="mlpRequest"></param>
         /// <returns></returns>
         [HttpPut]
-        public IActionResult Put([FromBody] MakeLikeProdRequest mlpRequest)
+        public async Task<IActionResult> Put([FromBody] MakeLikeProdRequest mlpRequest, CancellationToken cancellationToken = default)
         {
             try
             {
@@ -236,7 +236,7 @@ namespace Dorc.Api.Controllers
 
                             job.Environment = mlpRequest.TargetEnv;
                             job.RequestProperties = variables;
-                            var createdJobRequest = _requestService.CreateRequest(job, User);
+                            var createdJobRequest = await _requestService.CreateRequestAsync(job, User, cancellationToken);
                             if (createdJobRequest == null || createdJobRequest.Id <= 0)
                             {
                                 return StatusCode(

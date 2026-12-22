@@ -500,36 +500,33 @@ namespace Dorc.PersistentData.Sources
 
         public void DeleteProject(int projectId)
         {
-            lock (EnvironmentTemplatesPersistentSource.TemplateReferenceSyncRoot)
+            using (var context = _contextFactory.GetContext())
             {
-                using (var context = _contextFactory.GetContext())
+                var project = context.Projects
+                    .Include(p => p.Components)
+                    .Include(p => p.Environments)
+                    .FirstOrDefault(p => p.Id == projectId);
+
+                if (project is null)
+                    throw new ArgumentException($"Project with ID {projectId} not found.");
+
+                EnvironmentTemplatesPersistentSource.PrepareProjectTemplatesForDeletion(context, projectId, project.Name);
+
+                var projectAccessControls = context.AccessControls
+                    ?.Where(ac => ac.ObjectId == project.ObjectId)
+                    .ToList();
+                if (projectAccessControls is { Count: > 0 })
                 {
-                    var project = context.Projects
-                        .Include(p => p.Components)
-                        .Include(p => p.Environments)
-                        .FirstOrDefault(p => p.Id == projectId);
-
-                    if (project == null)
-                        throw new ArgumentException($"Project with ID {projectId} not found.");
-
-                    EnvironmentTemplatesPersistentSource.PrepareProjectTemplatesForDeletion(context, projectId, project.Name);
-
-                    var projectAccessControls = context.AccessControls
-                        ?.Where(ac => ac.ObjectId == project.ObjectId)
-                        .ToList();
-                    if (projectAccessControls is { Count: > 0 })
-                    {
-                        context.AccessControls!.RemoveRange(projectAccessControls);
-                    }
-
-                    // Remove relationships before deleting the project
-                    project.Components.Clear();
-                    project.Environments.Clear();
-
-                    // Remove the project itself
-                    context.Projects.Remove(project);
-                    context.SaveChanges();
+                    context.AccessControls!.RemoveRange(projectAccessControls);
                 }
+
+                // Remove relationships before deleting the project
+                project.Components.Clear();
+                project.Environments.Clear();
+
+                // Remove the project itself
+                context.Projects.Remove(project);
+                context.SaveChanges();
             }
         }
 

@@ -17,7 +17,7 @@ namespace Dorc.Monitor.Tests
         [DataRow("WaitingConfirmation")]
         [DataRow("Complete")]
         [DataRow("Confirmed")]
-        public void UnapprovedCompletedOrConcurrentlyClaimedResult_IsNotDispatchedOrOverwritten(string status)
+        public async Task UnapprovedCompletedOrConcurrentlyClaimedResult_IsNotDispatchedOrOverwritten(string status)
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(),
@@ -33,7 +33,7 @@ namespace Dorc.Monitor.Tests
                 ComponentId = 1, ComponentName = "catalog", ComponentType = ComponentType.Terraform
             };
 
-            Assert.Throws<InvalidOperationException>(() => processor.DeployComponent(
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await processor.DeployComponentAsync(
                 component, result, 7, false, 1, false, "test", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
@@ -44,7 +44,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void EphemeralNonProd_Provisioning_AutoApprovesAndAppliesInSamePass()
+        public async Task EphemeralNonProd_Provisioning_AutoApprovesAndAppliesInSamePass()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(),
@@ -53,6 +53,13 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<DeploymentResultStatus>()).Returns(true);
             requests.TryConfirmTerraformPlan(Arg.Any<DeploymentResultApiModel>(), Arg.Any<TerraformPlanApproval>())
                 .Returns(true);
+            requests.GetTerraformDeploymentReceipt(42).Returns(new TerraformDeploymentReceipt
+            {
+                DeploymentResultId = 42,
+                PlanSha256 = "plan-sha-42",
+                SourceSha256 = "source-sha-42",
+                PlanContentSha256 = "content-sha-42"
+            });
 
             var environments = Substitute.For<IEnvironmentsPersistentSource>();
             environments.GetEnvironment(10).Returns(new EnvironmentApiModel
@@ -65,7 +72,7 @@ namespace Dorc.Monitor.Tests
 
             var operations = new List<TerraformRunnerOperations>();
             var terraform = Substitute.For<ITerraformDispatcher>();
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
@@ -85,7 +92,7 @@ namespace Dorc.Monitor.Tests
                 ComponentId = 1, ComponentName = "Infra-Postgres", ComponentType = ComponentType.Terraform
             };
 
-            var success = processor.DeployComponent(
+            var success = await processor.DeployComponentAsync(
                 component, result, 7, false, 10, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None);
 
@@ -99,7 +106,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void EphemeralNonProd_Destroy_AutoApprovesAndAppliesDestroyInSamePass()
+        public async Task EphemeralNonProd_Destroy_AutoApprovesAndAppliesDestroyInSamePass()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(),
@@ -127,7 +134,7 @@ namespace Dorc.Monitor.Tests
 
             var operations = new List<TerraformRunnerOperations>();
             var terraform = Substitute.For<ITerraformDispatcher>();
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
@@ -151,7 +158,7 @@ namespace Dorc.Monitor.Tests
                 [ComponentProcessor.TerraformOperationPropertyName] = new() { Value = ComponentProcessor.DestroyOperationValue }
             };
 
-            var success = processor.DeployComponent(
+            var success = await processor.DeployComponentAsync(
                 component, result, 8, false, 10, false, "eph-pr-1", "unused",
                 props, CancellationToken.None);
 
@@ -172,7 +179,7 @@ namespace Dorc.Monitor.Tests
         [DataRow(true, false, false)]
         [DataRow(false, true, false)]
         [DataRow(false, false, true)]
-        public void EphemeralProd_SafetyCheck_RejectsDeploymentAndNeverAutoApproves(bool requestIsProd, bool envIsProd, bool isProdEnvFlag)
+        public async Task EphemeralProd_SafetyCheck_RejectsDeploymentAndNeverAutoApproves(bool requestIsProd, bool envIsProd, bool isProdEnvFlag)
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             var environments = Substitute.For<IEnvironmentsPersistentSource>();
@@ -197,7 +204,7 @@ namespace Dorc.Monitor.Tests
                 ComponentId = 1, ComponentName = "Infra-Postgres", ComponentType = ComponentType.Terraform
             };
 
-            Assert.Throws<InvalidOperationException>(() => processor.DeployComponent(
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await processor.DeployComponentAsync(
                 component, result, 9, requestIsProd, 10, isProdEnvFlag, "prod-eph", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
@@ -207,13 +214,20 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void EphemeralAutoApprove_WhenApplyFails_MarksResultFailed()
+        public async Task EphemeralAutoApprove_WhenApplyFails_MarksResultFailed()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<DeploymentResultStatus>(), Arg.Any<DeploymentResultStatus>()).Returns(true);
             requests.TryConfirmTerraformPlan(Arg.Any<DeploymentResultApiModel>(), Arg.Any<TerraformPlanApproval>())
                 .Returns(true);
+            requests.GetTerraformDeploymentReceipt(70).Returns(new TerraformDeploymentReceipt
+            {
+                DeploymentResultId = 70,
+                PlanSha256 = "plan-sha-70",
+                SourceSha256 = "source-sha-70",
+                PlanContentSha256 = "content-sha-70"
+            });
 
             var environments = Substitute.For<IEnvironmentsPersistentSource>();
             environments.GetEnvironment("eph-pr-1").Returns(new EnvironmentApiModel
@@ -222,14 +236,14 @@ namespace Dorc.Monitor.Tests
             });
 
             var terraform = Substitute.For<ITerraformDispatcher>();
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
                 TerraformRunnerOperations.CreatePlan,
                 Arg.Any<CancellationToken>())
                 .Returns(true);
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
@@ -246,14 +260,14 @@ namespace Dorc.Monitor.Tests
             var result = new DeploymentResultApiModel { Id = 70, RequestId = 9, Status = DeploymentResultStatus.Pending.Value };
             var component = new ComponentApiModel { ComponentId = 1, ComponentName = "c", ComponentType = ComponentType.Terraform };
 
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, result, 9, false, 0, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
             requests.Received().UpdateResultStatus(result, Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
         }
 
         [TestMethod]
-        public void NonEphemeralDestroy_IsRejectedAndConfirmedEphemeralDestroyAppliesDestroy()
+        public async Task NonEphemeralDestroy_IsRejectedAndConfirmedEphemeralDestroyAppliesDestroy()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(),
@@ -286,7 +300,7 @@ namespace Dorc.Monitor.Tests
 
             var operations = new List<TerraformRunnerOperations>();
             var terraform = Substitute.For<ITerraformDispatcher>();
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
@@ -314,19 +328,19 @@ namespace Dorc.Monitor.Tests
 
             // 1) Null environment with destroy -> fails immediately without dispatching
             var nullEnvResult = new DeploymentResultApiModel { Id = 80, RequestId = 11, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, nullEnvResult, 11, false, 0, false, "", "unused", props, CancellationToken.None));
             requests.Received().UpdateResultStatus(nullEnvResult, Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
 
             // 2) Non-ephemeral environment with destroy -> fails immediately without dispatching
             var nonEphResult = new DeploymentResultApiModel { Id = 81, RequestId = 11, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, nonEphResult, 11, false, 10, false, "non-eph", "unused", props, CancellationToken.None));
             requests.Received().UpdateResultStatus(nonEphResult, Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
 
             // 3) Prod ephemeral environment with destroy -> fails immediately without dispatching
             var prodEphResult = new DeploymentResultApiModel { Id = 82, RequestId = 11, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, prodEphResult, 11, false, 11, false, "prod-eph", "unused", props, CancellationToken.None));
             requests.Received().UpdateResultStatus(prodEphResult, Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
             Assert.IsEmpty(operations);
@@ -334,13 +348,13 @@ namespace Dorc.Monitor.Tests
             // 4) Non-ephemeral Pending non-destroy -> pauses at WaitingConfirmation
             var nonDestroyProps = new Dictionary<string, VariableValue>();
             var pendingNonEphResult = new DeploymentResultApiModel { Id = 83, RequestId = 11, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsTrue(processor.DeployComponent(
+            Assert.IsTrue(await processor.DeployComponentAsync(
                 component, pendingNonEphResult, 11, false, 10, false, "non-eph", "unused", nonDestroyProps, CancellationToken.None));
             requests.Received().UpdateResultStatus(pendingNonEphResult, Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.WaitingConfirmation));
 
             // 5) Confirmed ephemeral destroy -> ApplyDestroyPlan -> Complete (and injects DOrcIsEphemeral + forces termination_protection false)
             var confirmedResult = new DeploymentResultApiModel { Id = 84, RequestId = 11, Status = DeploymentResultStatus.Confirmed.Value };
-            Assert.IsTrue(processor.DeployComponent(
+            Assert.IsTrue(await processor.DeployComponentAsync(
                 component, confirmedResult, 11, false, 12, false, "eph-pr-12", "unused", props, CancellationToken.None));
             requests.Received().UpdateResultStatus(confirmedResult, Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Complete));
             Assert.AreEqual("true", props[ComponentProcessor.EphemeralPropertyName].Value);
@@ -353,7 +367,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void EphemeralAutoApprove_WhenCasOrRunningTransitionFailsOrCancelled_StaysWaitingConfirmation()
+        public async Task EphemeralAutoApprove_WhenCasOrRunningTransitionFailsOrCancelled_StaysWaitingConfirmation()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             var environments = Substitute.For<IEnvironmentsPersistentSource>();
@@ -367,13 +381,21 @@ namespace Dorc.Monitor.Tests
 
             var operations = new List<TerraformRunnerOperations>();
             var terraform = Substitute.For<ITerraformDispatcher>();
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
                 Arg.Do<TerraformRunnerOperations>(op => operations.Add(op)),
                 Arg.Any<CancellationToken>())
                 .Returns(true);
+
+            requests.GetTerraformDeploymentReceipt(Arg.Any<int>()).Returns(ci => new TerraformDeploymentReceipt
+            {
+                DeploymentResultId = ci.Arg<int>(),
+                PlanSha256 = "p-sha",
+                SourceSha256 = "s-sha",
+                PlanContentSha256 = "c-sha"
+            });
 
             var processor = new ComponentProcessor(
                 Substitute.For<IScriptDispatcher>(), terraform, requests,
@@ -394,19 +416,19 @@ namespace Dorc.Monitor.Tests
                 (DeploymentResultApiModel)null!);
 
             var result1 = new DeploymentResultApiModel { Id = 91, RequestId = 12, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, result1, 12, false, 10, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
             Assert.AreEqual(DeploymentResultStatus.Cancelled.Value, result1.Status);
 
             var result1Waiting = new DeploymentResultApiModel { Id = 91, RequestId = 12, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, result1Waiting, 12, false, 10, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
             Assert.AreEqual(DeploymentResultStatus.WaitingConfirmation.Value, result1Waiting.Status);
 
             var result1Null = new DeploymentResultApiModel { Id = 91, RequestId = 12, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, result1Null, 12, false, 10, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
             Assert.AreEqual(DeploymentResultStatus.Failed.Value, result1Null.Status);
@@ -421,14 +443,14 @@ namespace Dorc.Monitor.Tests
             requests.GetDeploymentResults(92).Returns(new DeploymentResultApiModel { Id = 92, Status = DeploymentResultStatus.Cancelled.Value });
 
             var result2 = new DeploymentResultApiModel { Id = 92, RequestId = 12, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, result2, 12, false, 10, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
             Assert.AreEqual(DeploymentResultStatus.Cancelled.Value, result2.Status);
 
             // Case 3: Cancellation requested before TryConfirmTerraformPlan -> sets Cancelled
             using var cts3 = new CancellationTokenSource();
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Is<DeploymentResultApiModel>(r => r.Id == 93),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
@@ -442,7 +464,7 @@ namespace Dorc.Monitor.Tests
             requests.GetDeploymentResults(93).Returns((DeploymentResultApiModel)null!);
 
             var result3 = new DeploymentResultApiModel { Id = 93, RequestId = 12, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, result3, 12, false, 10, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), cts3.Token));
             Assert.AreEqual(DeploymentResultStatus.Cancelled.Value, result3.Status);
@@ -465,19 +487,19 @@ namespace Dorc.Monitor.Tests
             {
                 [ComponentProcessor.TerraformOperationPropertyName] = new VariableValue { Value = ComponentProcessor.DestroyOperationValue }
             };
-            Assert.IsTrue(processor.DeployComponent(
+            Assert.IsTrue(await processor.DeployComponentAsync(
                 component, result5, 12, false, 10, false, "eph-pr-1", "unused",
                 destroyProps, CancellationToken.None));
 
             // Case 6: Terraform dispatch returns false -> sets result to Failed
-            terraform.Dispatch(
+            terraform.DispatchAsync(
                 Arg.Any<ComponentApiModel>(), Arg.Is<DeploymentResultApiModel>(r => r.Id == 96),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
                 Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
                 Arg.Any<TerraformRunnerOperations>(), Arg.Any<CancellationToken>())
                 .Returns(false);
             var result6 = new DeploymentResultApiModel { Id = 96, RequestId = 12, Status = DeploymentResultStatus.Pending.Value };
-            Assert.IsFalse(processor.DeployComponent(
+            Assert.IsFalse(await processor.DeployComponentAsync(
                 component, result6, 12, false, 10, false, "eph-pr-1", "unused",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
@@ -487,7 +509,67 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void IsDestroyOperation_And_ShouldAutoApproveEphemeralPlan_HandleAllBranches()
+        [DataRow(null, null, null, DisplayName = "Missing receipt")]
+        [DataRow("", "source-sha", "content-sha", DisplayName = "Empty PlanSha256")]
+        [DataRow("plan-sha", "   ", "content-sha", DisplayName = "Whitespace SourceSha256")]
+        [DataRow("plan-sha", "source-sha", "", DisplayName = "Empty PlanContentSha256")]
+        public async Task EphemeralAutoApprove_WhenReceiptOrDigestMissing_FailsClosedWithoutApproving(
+            string? planSha, string? sourceSha, string? contentSha)
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.UpdateResultStatus(Arg.Any<DeploymentResultApiModel>(),
+                Arg.Any<DeploymentResultStatus>(), Arg.Any<DeploymentResultStatus>()).Returns(true);
+            requests.GetTerraformDeploymentReceipt(101).Returns(
+                planSha is null && sourceSha is null && contentSha is null
+                    ? null
+                    : new TerraformDeploymentReceipt
+                    {
+                        DeploymentResultId = 101,
+                        PlanSha256 = planSha ?? string.Empty,
+                        SourceSha256 = sourceSha ?? string.Empty,
+                        PlanContentSha256 = contentSha ?? string.Empty
+                    });
+
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment(10).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 10,
+                EnvironmentName = "eph-pr-1",
+                EnvironmentIsProd = false,
+                IsEphemeral = true
+            });
+
+            var operations = new List<TerraformRunnerOperations>();
+            var terraform = Substitute.For<ITerraformDispatcher>();
+            terraform.DispatchAsync(
+                Arg.Any<ComponentApiModel>(), Arg.Any<DeploymentResultApiModel>(),
+                Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<int>(),
+                Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<System.Text.StringBuilder>(),
+                Arg.Do<TerraformRunnerOperations>(op => operations.Add(op)),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            var processor = new ComponentProcessor(
+                Substitute.For<IScriptDispatcher>(), terraform, requests,
+                Substitute.For<IComponentsPersistentSource>(), Substitute.For<IDeploymentEventsPublisher>(),
+                Substitute.For<IConfigValuesPersistentSource>(), Substitute.For<ILogger<ComponentProcessor>>(),
+                environments);
+
+            var result = new DeploymentResultApiModel { Id = 101, RequestId = 20, Status = DeploymentResultStatus.Pending.Value };
+            var component = new ComponentApiModel { ComponentId = 1, ComponentName = "Infra", ComponentType = ComponentType.Terraform };
+
+            var success = await processor.DeployComponentAsync(
+                component, result, 20, false, 10, false, "eph-pr-1", "unused",
+                new Dictionary<string, VariableValue>(), CancellationToken.None);
+
+            Assert.IsFalse(success);
+            CollectionAssert.AreEqual(new[] { TerraformRunnerOperations.CreatePlan }, operations);
+            requests.DidNotReceiveWithAnyArgs().TryConfirmTerraformPlan(default!, default!);
+            requests.Received().UpdateResultStatus(result, Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
+        }
+
+        [TestMethod]
+        public async Task IsDestroyOperation_And_ShouldAutoApproveEphemeralPlan_HandleAllBranches()
         {
             ComponentProcessor.ApplyEphemeralPropertyInvariants(null);
 
@@ -562,18 +644,18 @@ namespace Dorc.Monitor.Tests
                 Substitute.For<IConfigValuesPersistentSource>(),
                 Substitute.For<ILogger<ComponentProcessor>>(),
                 null);
-            procWithoutEnvSource.DeployComponent(
+            await procWithoutEnvSource.DeployComponentAsync(
                 new ComponentApiModel { ComponentId = 1, ComponentName = "TF", ComponentType = ComponentType.Terraform },
                 new DeploymentResultApiModel { Id = 99, RequestId = 1, Status = DeploymentResultStatus.Pending.Value },
                 1, false, 1, false, "env", "unused", new Dictionary<string, VariableValue>(), CancellationToken.None);
-            procWithoutEnvSource.DeployComponent(
+            await procWithoutEnvSource.DeployComponentAsync(
                 new ComponentApiModel { ComponentId = 2, ComponentName = "PS", ComponentType = ComponentType.PowerShell, ScriptPath = "deploy.ps1" },
                 new DeploymentResultApiModel { Id = 100, RequestId = 1, Status = DeploymentResultStatus.Pending.Value },
                 1, false, 1, true, "env", "unused", new Dictionary<string, VariableValue>(), CancellationToken.None);
         }
 
         [TestMethod]
-        public void DeployComponent_InterruptedWhileRequestStillRunning_KeepsResultStatusRunning()
+        public async Task DeployComponent_InterruptedWhileRequestStillRunning_KeepsResultStatusRunning()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.GetRequest(7).Returns(new DeploymentRequestApiModel
@@ -623,7 +705,7 @@ namespace Dorc.Monitor.Tests
                 ComponentType = ComponentType.PowerShell
             };
 
-            Assert.Throws<OperationCanceledException>(() => processor.DeployComponent(
+            await Assert.ThrowsAsync<OperationCanceledException>(async () => await processor.DeployComponentAsync(
                 component, result, 7, false, 1, false, "RVC DEV", "C:\\Scripts",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
@@ -639,7 +721,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void DeployComponent_InterruptedWhileRequestStillRunningWithBuilderLog_UpdatesResultLog()
+        public async Task DeployComponent_InterruptedWhileRequestStillRunningWithBuilderLog_UpdatesResultLog()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.GetRequest(7).Returns((DeploymentRequestApiModel)null!);
@@ -690,7 +772,7 @@ namespace Dorc.Monitor.Tests
                 ComponentType = ComponentType.PowerShell
             };
 
-            Assert.Throws<OperationCanceledException>(() => processor.DeployComponent(
+            await Assert.ThrowsAsync<OperationCanceledException>(async () => await processor.DeployComponentAsync(
                 component, result, 7, false, 1, false, "RVC DEV", "C:\\Scripts",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
@@ -698,7 +780,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void DeployComponent_InterruptedWhenGetRequestThrows_PreservesRunningStatus()
+        public async Task DeployComponent_InterruptedWhenGetRequestThrows_PreservesRunningStatus()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.GetRequest(7).Returns(_ => throw new TimeoutException("SQL connection timeout"));
@@ -743,7 +825,7 @@ namespace Dorc.Monitor.Tests
                 ComponentType = ComponentType.PowerShell
             };
 
-            Assert.Throws<OperationCanceledException>(() => processor.DeployComponent(
+            await Assert.ThrowsAsync<OperationCanceledException>(async () => await processor.DeployComponentAsync(
                 component, result, 7, false, 1, false, "RVC DEV", "C:\\Scripts",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 
@@ -757,7 +839,7 @@ namespace Dorc.Monitor.Tests
         }
 
         [TestMethod]
-        public void DeployComponent_InterruptedWhenUserCancelling_MarksResultStatusCancelled()
+        public async Task DeployComponent_InterruptedWhenUserCancelling_MarksResultStatusCancelled()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
             requests.GetRequest(7).Returns(new DeploymentRequestApiModel
@@ -806,7 +888,7 @@ namespace Dorc.Monitor.Tests
                 ComponentType = ComponentType.PowerShell
             };
 
-            Assert.Throws<OperationCanceledException>(() => processor.DeployComponent(
+            await Assert.ThrowsAsync<OperationCanceledException>(async () => await processor.DeployComponentAsync(
                 component, result, 7, false, 1, false, "RVC DEV", "C:\\Scripts",
                 new Dictionary<string, VariableValue>(), CancellationToken.None));
 

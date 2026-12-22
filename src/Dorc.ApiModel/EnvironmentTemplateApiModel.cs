@@ -13,8 +13,8 @@ namespace Dorc.ApiModel
         public string DefaultTier { get; set; } = "ephemeral";
         public int? BaseEnvironmentId { get; set; }
         public string BaseEnvironmentName { get; set; }
-        public int DefaultTtlMinutes { get; set; } = 240;
-        public int MaxTtlMinutes { get; set; } = 1440;
+        public int DefaultTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.DefaultTtlMinutes;
+        public int MaxTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.MaxTtlMinutes;
         public IList<int> ProvisionComponentIds { get; set; } = new List<int>();
         public IList<int> ValidationComponentIds { get; set; } = new List<int>();
         public string TierParameterOverridesJson { get; set; }

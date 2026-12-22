@@ -1,3 +1,4 @@
+#nullable enable
 using Dorc.ApiModel;
 using Dorc.Core;
 using Dorc.Core.Configuration;
@@ -66,7 +67,7 @@ namespace Tools.RequestCLI
         internal static Func<bool> IsUserInteractive { get; set; } = () => Environment.UserInteractive;
         internal static Action ReadKeyAction { get; set; } = () => Console.ReadKey();
 
-        internal static int Main(string[] args)
+        internal static async Task<int> Main(string[] args)
         {
             int status = 0;
             AppDomain.CurrentDomain.UnhandledException += CatchAllUnhandledExceptions;
@@ -81,7 +82,7 @@ namespace Tools.RequestCLI
                 {
                     var ephemeralArgs = new EphemeralCliArgs(args);
                     var ephemeralClient = EphemeralClientFactory(config, Output);
-                    status = ephemeralClient.ExecuteAsync(ephemeralArgs).GetAwaiter().GetResult();
+                    status = await ephemeralClient.ExecuteAsync(ephemeralArgs);
                     Output("=== Execution finished ===");
                     return status;
                 }

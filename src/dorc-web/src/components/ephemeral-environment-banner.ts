@@ -11,7 +11,7 @@ import '../icons/dorc-icons.js';
 import { Notification } from '@vaadin/notification';
 import '@vaadin/number-field';
 import '@vaadin/text-field';
-import { css, html, LitElement, nothing, PropertyValues } from 'lit';
+import { html, LitElement, nothing, PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { Subscription } from 'rxjs';
 import {
@@ -23,80 +23,29 @@ import {
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
 import { navigate } from '../router/router';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { ephemeralEnvironmentBannerStyles } from './ephemeral-environment-banner.styles';
+import {
+  DEFAULT_EPHEMERAL_TIER,
+  EXTEND_TTL_PRESETS,
+  formatRemainingDuration,
+  getEphemeralStateBadgeClass,
+  getTierProfileMeta,
+  getTierStrategyClass,
+  isFailedEphemeralState,
+  isTransitionalEphemeralState,
+  parseUtcMs as parseUtcTimestampMs,
+  TIER_PROFILES_META,
+  type TierProfileBadgeMeta
+} from './ephemeral-tier-policy';
 import { ErrorNotification } from './notifications/error-notification';
 import './notifications/error-notification';
 
-export interface TierProfileBadgeMeta {
-  code: string;
-  label: string;
-  isolationSummary: string;
-}
-
-export const TIER_PROFILES_META: Record<string, TierProfileBadgeMeta> = {
-  ephemeral: {
-    code: 'ephemeral',
-    label: 'Ephemeral PR',
-    isolationSummary:
-      'Shared Host Services (create_service = false, shared Aiven PG/CH, traveler-unstable-dev Kafka 1p/1h, 400 RU/s / Basic SKU)'
-  },
-  xx: {
-    code: 'xx',
-    label: 'Temporary Use (xx)',
-    isolationSummary:
-      'Shared Host Services (create_service = false, shared Aiven PG/CH, traveler-unstable-dev Kafka 1p/1h, 400 RU/s / Basic SKU)'
-  },
-  dv: {
-    code: 'dv',
-    label: 'Dev (dv)',
-    isolationSummary:
-      'Shared Host Services (create_service = false, shared Aiven PG/CH, traveler-unstable-dev Kafka 1p/1h, 400 RU/s / Basic SKU)'
-  },
-  qa: {
-    code: 'qa',
-    label: 'QA (qa)',
-    isolationSummary:
-      'Dedicated Non-Prod Services (create_service = true, startup-4, traveler-non-prod Kafka 3p/24h, 1000 RU/s / Standard SKU)'
-  },
-  it: {
-    code: 'it',
-    label: 'Integration (it)',
-    isolationSummary:
-      'Dedicated Non-Prod Services (create_service = true, startup-4, traveler-non-prod Kafka 3p/24h, 1000 RU/s / Standard SKU)'
-  },
-  in: {
-    code: 'in',
-    label: 'Integration (in)',
-    isolationSummary:
-      'Dedicated Non-Prod Services (create_service = true, startup-4, traveler-non-prod Kafka 3p/24h, 1000 RU/s / Standard SKU)'
-  },
-  np: {
-    code: 'np',
-    label: 'Non-Prod (np)',
-    isolationSummary:
-      'Dedicated Non-Prod Services (create_service = true, startup-4, traveler-non-prod Kafka 3p/24h, 1000 RU/s / Standard SKU)'
-  },
-  ut: {
-    code: 'ut',
-    label: 'UAT (ut)',
-    isolationSummary:
-      'Dedicated Non-Prod Services (create_service = true, startup-16, traveler-non-prod Kafka 3p/24h, 1000 RU/s / Standard SKU)'
-  },
-  pp: {
-    code: 'pp',
-    label: 'Pre-Prod (pp)',
-    isolationSummary:
-      'Pre-Prod Dedicated Sizing (create_service = true, isolated RG, business-8/16, traveler-non-prod Kafka 6p/7d, 4000 RU/s / Premium SKU)'
-  },
-  ff: {
-    code: 'ff',
-    label: 'Fix-on-Fail (ff)',
-    isolationSummary:
-      'Fix-on-Fail Dedicated Sizing (create_service = true, isolated RG, business-8/16, traveler-non-prod Kafka 6p/7d, 4000 RU/s / Premium SKU)'
-  }
-};
+export { TIER_PROFILES_META, type TierProfileBadgeMeta };
 
 @customElement('ephemeral-environment-banner')
 export class EphemeralEnvironmentBanner extends LitElement {
+  static styles = ephemeralEnvironmentBannerStyles;
+
   @property({ type: Object }) environment: EnvironmentApiModel | undefined;
 
   @property({ type: Boolean }) compact = false;
@@ -134,230 +83,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
 
   private statePollSubscription?: Subscription;
 
-  static get styles() {
-    return css`
-      :host {
-        display: inline-block;
-        box-sizing: border-box;
-      }
-
-      :host([full-width]) {
-        display: block;
-        width: 100%;
-      }
-
-      .banner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: var(--dorc-space-sm, 8px) var(--dorc-space-md, 12px);
-        padding: 6px 12px;
-        border-radius: var(--dorc-radius-md, 6px);
-        background: var(--lumo-primary-color-10pct);
-        border: 1px solid var(--dorc-border-color, rgba(0, 0, 0, 0.12));
-        font-size: var(--dorc-font-size-sm, 0.8125rem);
-      }
-
-      .banner.banner-warning {
-        background: var(--lumo-warning-color-10pct);
-        border-color: var(--lumo-warning-color-50pct);
-      }
-
-      .banner.banner-danger {
-        background: var(--lumo-error-color-10pct);
-        border-color: var(--lumo-error-color-50pct);
-      }
-
-      .banner.banner-muted {
-        background: var(--lumo-contrast-5pct);
-        border-color: var(--dorc-border-color, rgba(0, 0, 0, 0.12));
-      }
-
-      .badges-group {
-        display: inline-flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-      }
-
-      .compact-strip {
-        display: inline-flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 4px 6px;
-        vertical-align: middle;
-        max-width: 100%;
-      }
-
-      .pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 0.72rem;
-        font-weight: 600;
-        line-height: 1.35;
-        letter-spacing: 0.02em;
-        white-space: nowrap;
-      }
-
-      .compact-strip .pill {
-        padding: 1px 6px;
-        font-size: 0.68rem;
-      }
-
-      .pill vaadin-icon {
-        width: 12px;
-        height: 12px;
-      }
-
-      .pill-ephemeral {
-        background: #ede9fe;
-        color: #5b21b6;
-        border: 1px solid #c4b5fd;
-      }
-
-      .pill-tier {
-        background: var(--lumo-contrast-10pct);
-        color: var(--dorc-text-primary, #1f2937);
-        border: 1px solid var(--dorc-border-color, rgba(0, 0, 0, 0.12));
-        text-transform: uppercase;
-      }
-
-      .pill-tier.tier-shared {
-        background: #e0f2fe;
-        color: #0369a1;
-        border-color: #7dd3fc;
-      }
-
-      .pill-tier.tier-dedicated {
-        background: #fef3c7;
-        color: #92400e;
-        border-color: #fcd34d;
-      }
-
-      .pill-tier.tier-preprod {
-        background: #fce7f3;
-        color: #9d174d;
-        border-color: #f9a8d4;
-      }
-
-      .pill-state-provisioning,
-      .pill-state-testing {
-        background: var(--lumo-primary-color-10pct);
-        color: var(--lumo-primary-text-color);
-        border: 1px solid var(--lumo-primary-color-50pct);
-      }
-
-      .pill-state-ready {
-        background: var(--lumo-success-color-10pct);
-        color: var(--lumo-success-text-color);
-        border: 1px solid var(--lumo-success-color-50pct);
-      }
-
-      .pill-state-tearingdown {
-        background: var(--lumo-warning-color-10pct);
-        color: var(--lumo-warning-text-color);
-        border: 1px solid var(--lumo-warning-color-50pct);
-      }
-
-      .pill-state-torndown {
-        background: var(--lumo-contrast-10pct);
-        color: var(--dorc-text-secondary, #6b7280);
-        border: 1px solid var(--dorc-border-color, rgba(0, 0, 0, 0.15));
-      }
-
-      .pill-state-teardownfailed,
-      .pill-state-provisionfailed,
-      .pill-state-validationfailed {
-        background: var(--lumo-error-color-10pct);
-        color: var(--lumo-error-text-color);
-        border: 1px solid var(--lumo-error-color-50pct);
-      }
-
-      .pill-countdown {
-        font-variant-numeric: tabular-nums;
-        background: var(--dorc-bg-secondary, #ffffff);
-        color: var(--dorc-text-primary, #1f2937);
-        border: 1px solid var(--dorc-border-color, rgba(0, 0, 0, 0.15));
-      }
-
-      .pill-countdown.countdown-warning {
-        background: #fef3c7;
-        color: #b45309;
-        border-color: #f59e0b;
-      }
-
-      .pill-countdown.countdown-danger {
-        background: #fee2e2;
-        color: #b91c1c;
-        border-color: #ef4444;
-      }
-
-      .actions-group {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        flex-wrap: wrap;
-      }
-
-      .actions-group vaadin-button {
-        margin: 0;
-      }
-
-      .dialog-content {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-        width: 100%;
-        max-width: 480px;
-        min-width: 0;
-        box-sizing: border-box;
-      }
-
-      .dialog-content vaadin-number-field,
-      .dialog-content vaadin-text-field {
-        width: 100%;
-        min-width: 0;
-      }
-
-      .dialog-desc {
-        margin: 0;
-        font-size: 0.85rem;
-        color: var(--dorc-text-secondary, #4b5563);
-        line-height: 1.45;
-      }
-
-      .preset-buttons {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-
-      .preset-btn {
-        cursor: pointer;
-      }
-
-      .warning-callout {
-        padding: 10px 12px;
-        border-radius: 6px;
-        background: var(--lumo-error-color-10pct);
-        border-left: 4px solid var(--lumo-error-color);
-        color: var(--dorc-text-primary);
-        font-size: 0.82rem;
-        line-height: 1.45;
-      }
-
-      .dialog-footer {
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-        width: 100%;
-      }
-    `;
-  }
+  private pollInFlight = false;
 
   connectedCallback() {
     super.connectedCallback();
@@ -386,6 +112,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
         this.isSubmitting = false;
         this.lastDestroyRequestId = null;
         this.lastDestroyRequestIds = [];
+        this.pollInFlight = false;
         this.statePollSubscription?.unsubscribe();
         this.statePollSubscription = undefined;
       }
@@ -415,21 +142,11 @@ export class EphemeralEnvironmentBanner extends LitElement {
   }
 
   private isTransitionalState(stateValue: string): boolean {
-    const normalized = stateValue.toLowerCase();
-    return (
-      normalized === 'provisioning' ||
-      normalized === 'testing' ||
-      normalized === 'tearingdown'
-    );
+    return isTransitionalEphemeralState(stateValue);
   }
 
   private isFailedState(stateValue: string): boolean {
-    const normalized = stateValue.toLowerCase();
-    return (
-      normalized === 'teardownfailed' ||
-      normalized === 'provisionfailed' ||
-      normalized === 'validationfailed'
-    );
+    return isFailedEphemeralState(stateValue);
   }
 
   private shouldPollState(): boolean {
@@ -474,6 +191,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
       this.statePollTimer = undefined;
     }
     this.currentPollIntervalMs = undefined;
+    this.pollInFlight = false;
     if (this.statePollSubscription) {
       this.statePollSubscription.unsubscribe();
       this.statePollSubscription = undefined;
@@ -500,80 +218,76 @@ export class EphemeralEnvironmentBanner extends LitElement {
   }
 
   private pollEnvironmentState() {
+    // Skip overlapping interval ticks while a previous poll HTTP request is still in flight
+    if (this.pollInFlight) {
+      return;
+    }
+
     const envName = this.environment?.EnvironmentName;
     if (!this.shouldPollState() || !envName) {
       this.stopStatePolling();
       return;
     }
 
-    this.statePollSubscription?.unsubscribe();
+    this.pollInFlight = true;
     const currentEnvId = this.environment?.EnvironmentId;
     const api = new RefDataEnvironmentsApi(dorcApiConfiguration);
-    this.statePollSubscription = api
-      .refDataEnvironmentsGet({ env: envName })
-      .subscribe({
-        next: (envs: EnvironmentApiModel[]) => {
-          const match = (envs || []).find(
-            e =>
-              e.EnvironmentName?.toLowerCase() === envName.toLowerCase() &&
-              (!currentEnvId || e.EnvironmentId === currentEnvId)
-          );
-          if (match) {
-            const prevState = this.environment?.EphemeralState;
-            const prevExpires = this.environment?.ExpiresAtUtc;
-            const mergedMatch: EnvironmentApiModel = {
-              ...match,
-              UserEditable:
-                match.UserEditable ?? this.environment?.UserEditable,
-              IsOwner: match.IsOwner ?? this.environment?.IsOwner
-            };
-            this.environment = mergedMatch;
-            if (
-              mergedMatch.EphemeralState !== prevState ||
-              mergedMatch.ExpiresAtUtc !== prevExpires
-            ) {
-              this.dispatchEvent(
-                new CustomEvent('ephemeral-environment-updated', {
-                  detail: { environment: mergedMatch },
-                  bubbles: true,
-                  composed: true
-                })
-              );
-            }
-            this.syncStatePolling();
-          } else {
-            this.handleDeletedEnvironmentOnPoll();
+    const sub = api.refDataEnvironmentsGet({ env: envName }).subscribe({
+      next: (envs: EnvironmentApiModel[]) => {
+        const match = (envs || []).find(
+          e =>
+            e.EnvironmentName?.toLowerCase() === envName.toLowerCase() &&
+            (!currentEnvId || e.EnvironmentId === currentEnvId)
+        );
+        if (match) {
+          const prevState = this.environment?.EphemeralState;
+          const prevExpires = this.environment?.ExpiresAtUtc;
+          const mergedMatch: EnvironmentApiModel = {
+            ...match,
+            UserEditable:
+              match.UserEditable ?? this.environment?.UserEditable,
+            IsOwner: match.IsOwner ?? this.environment?.IsOwner
+          };
+          this.environment = mergedMatch;
+          if (
+            mergedMatch.EphemeralState !== prevState ||
+            mergedMatch.ExpiresAtUtc !== prevExpires
+          ) {
+            this.dispatchEvent(
+              new CustomEvent('ephemeral-environment-updated', {
+                detail: { environment: mergedMatch },
+                bubbles: true,
+                composed: true
+              })
+            );
           }
-        },
-        error: (err: any) => {
-          const status = err?.status ?? err?.response?.status;
-          if (status === 404) {
-            this.handleDeletedEnvironmentOnPoll();
-          }
+          this.syncStatePolling();
+        } else {
+          this.handleDeletedEnvironmentOnPoll();
         }
-      });
+      },
+      error: (err: any) => {
+        this.pollInFlight = false;
+        this.statePollSubscription = undefined;
+        const status = err?.status ?? err?.response?.status;
+        if (status === 404) {
+          this.handleDeletedEnvironmentOnPoll();
+        }
+      },
+      complete: () => {
+        this.pollInFlight = false;
+        this.statePollSubscription = undefined;
+      }
+    });
+    if (this.pollInFlight) {
+      this.statePollSubscription = sub;
+    }
   }
 
   private parseUtcMs(
     dateValue: string | Date | null | undefined
   ): number | null {
-    if (!dateValue) {
-      return null;
-    }
-    if (dateValue instanceof Date) {
-      const ms = dateValue.getTime();
-      return Number.isNaN(ms) ? null : ms;
-    }
-    const trimmed = String(dateValue).trim();
-    if (!trimmed) {
-      return null;
-    }
-    const normalized =
-      trimmed.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(trimmed)
-        ? trimmed
-        : `${trimmed}Z`;
-    const parsed = Date.parse(normalized);
-    return Number.isNaN(parsed) ? null : parsed;
+    return parseUtcTimestampMs(dateValue);
   }
 
   private getRemainingInfo(): {
@@ -611,16 +325,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
       };
     }
 
-    const totalSec = Math.floor(diffMs / 1000);
-    const hours = Math.floor(totalSec / 3600);
-    const minutes = Math.floor((totalSec % 3600) / 60);
-    const seconds = totalSec % 60;
-
-    const formatted =
-      hours > 0
-        ? `${hours}h ${minutes}m ${seconds}s`
-        : `${minutes}m ${seconds}s`;
-
+    const formatted = formatRemainingDuration(diffMs);
     const isWarning = diffMs < 30 * 60 * 1000;
     const isFailed = this.isFailedState(state);
 
@@ -632,51 +337,11 @@ export class EphemeralEnvironmentBanner extends LitElement {
   }
 
   private getTierClass(tierCode: string): string {
-    const normalized = tierCode.toLowerCase();
-    if (
-      normalized === 'ephemeral' ||
-      normalized === 'xx' ||
-      normalized === 'dv'
-    ) {
-      return 'tier-shared';
-    }
-    if (
-      normalized === 'qa' ||
-      normalized === 'it' ||
-      normalized === 'in' ||
-      normalized === 'np' ||
-      normalized === 'ut'
-    ) {
-      return 'tier-dedicated';
-    }
-    if (normalized === 'pp' || normalized === 'ff') {
-      return 'tier-preprod';
-    }
-    return '';
+    return getTierStrategyClass(tierCode);
   }
 
   private getStateBadgeClass(stateValue: string): string {
-    const normalized = stateValue.toLowerCase();
-    switch (normalized) {
-      case 'provisioning':
-        return 'pill-state-provisioning';
-      case 'ready':
-        return 'pill-state-ready';
-      case 'testing':
-        return 'pill-state-testing';
-      case 'tearingdown':
-        return 'pill-state-tearingdown';
-      case 'torndown':
-        return 'pill-state-torndown';
-      case 'teardownfailed':
-        return 'pill-state-teardownfailed';
-      case 'provisionfailed':
-        return 'pill-state-provisionfailed';
-      case 'validationfailed':
-        return 'pill-state-validationfailed';
-      default:
-        return 'pill-state-ready';
-    }
+    return getEphemeralStateBadgeClass(stateValue);
   }
 
   private getStateClass(stateValue: string): string {
@@ -898,12 +563,7 @@ export class EphemeralEnvironmentBanner extends LitElement {
         time for <strong>${this.environment?.EnvironmentName}</strong>.
       </p>
       <div class="preset-buttons">
-        ${[
-          { label: '+30m', minutes: 30 },
-          { label: '+1h', minutes: 60 },
-          { label: '+2h', minutes: 120 },
-          { label: '+4h', minutes: 240 }
-        ].map(
+        ${EXTEND_TTL_PRESETS.map(
           preset => html`
             <vaadin-button
               theme="small primary contrast"
@@ -1141,13 +801,9 @@ export class EphemeralEnvironmentBanner extends LitElement {
     }
 
     const tierCode = (
-      this.environment.EnvironmentTier || 'ephemeral'
+      this.environment.EnvironmentTier || DEFAULT_EPHEMERAL_TIER
     ).toLowerCase();
-    const tierMeta = TIER_PROFILES_META[tierCode] || {
-      code: tierCode,
-      label: tierCode.toUpperCase(),
-      isolationSummary: `Tier: ${tierCode}`
-    };
+    const tierMeta = getTierProfileMeta(tierCode);
 
     const rawState = this.environment.EphemeralState || 'Ready';
     const stateClass = this.getStateClass(rawState);

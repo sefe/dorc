@@ -15,6 +15,7 @@ using Dorc.Monitor.TerraformSourceConfig;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using System.Runtime.Versioning;
 using System.Text;
 using Dorc.Kafka.Events.Publisher;
 
@@ -41,8 +42,11 @@ namespace Dorc.Monitor
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly ITemplateCatalog? _templateCatalog;
 
+        [SupportedOSPlatform("windows")]
         internal Func<ProcessSecurityContextBuilder, ProcessSecurityContextBuilder.ProcessSecurityContext?> SecurityContextFactory { get; set; } = static b => b.Build();
-        internal Func<TerraformRunnerProcessStarter, ProcessSecurityContextBuilder.ProcessSecurityContext?, int, string, CancellationToken, uint> RunnerProcessRunner { get; set; }
+        [SupportedOSPlatform("windows")]
+        internal Func<TerraformRunnerProcessStarter, ProcessSecurityContextBuilder.ProcessSecurityContext?, int, string, CancellationToken, uint> RunnerProcessRunner { get; set; } =
+            static (_, _, _, _, _) => throw new PlatformNotSupportedException("Terraform process dispatch requires Windows.");
 
         private bool isScriptExecutionSuccessful; // This field is needed to be instance-wide since Runner process errors are processed as instance-wide events.
 
@@ -83,10 +87,13 @@ namespace Dorc.Monitor
                 environmentsPersistentSource,
                 databasesPersistentSource,
                 requestsPersistentSource);
-            RunnerProcessRunner = ExecuteRunnerProcess;
+            if (OperatingSystem.IsWindows())
+            {
+                RunnerProcessRunner = ExecuteRunnerProcess;
+            }
         }
 
-        public bool Dispatch(
+        public async Task<bool> DispatchAsync(
             ComponentApiModel component,
             DeploymentResultApiModel deploymentResult,
             IDictionary<string, VariableValue> properties,
@@ -191,6 +198,16 @@ namespace Dorc.Monitor
             // Project information for Terraform source configuration (the
             // request itself was loaded before the concurrency guard).
             var project = _requestsPersistentSource.GetSubmittedProject(requestId, component.ComponentId!.Value);
+            if (project is null)
+            {
+                logger.LogError(
+                    "Unable to resolve submitted project for request {RequestId}, component {ComponentName} ({ComponentId}).",
+                    requestId,
+                    component.ComponentName,
+                    component.ComponentId);
+                isScriptExecutionSuccessful = false;
+                return isScriptExecutionSuccessful;
+            }
 
             var domainName = _configurationSettingsEngine.GetConfigurationDomainNameIntra();
             var contextBuilder = new ProcessSecurityContextBuilder(logger)
@@ -199,6 +216,11 @@ namespace Dorc.Monitor
                 Domain = domainName,
                 Password = processAccountPassword
             };
+
+            if (!OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("Terraform process dispatch requires Windows.");
+            }
 
             using (var pipeCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (var securityContext = SecurityContextFactory(contextBuilder))
@@ -378,149 +400,53 @@ namespace Dorc.Monitor
                 
                     cancellationToken.ThrowIfCancellationRequested();
                     if (isScriptExecutionSuccessful)
-                    switch (terreformOperation)
                     {
-                        case TerraformRunnerOperations.CreatePlan:
-                        case TerraformRunnerOperations.CreateDestroyPlan:
-                            // save Terraform binary plan file to Azure Storage Account
-                            _azureStorageAccountWorker.SaveFileToBlobs(terraformPlanFilePath);
-                            // save Terraform human-readable plan file to Azure Storage Account
-                            _azureStorageAccountWorker.SaveFileToBlobs(terraformPlanContentFilePath);
-                            TerraformPlanSourceArtifacts.Upload(_azureStorageAccountWorker, terraformPlanFilePath);
-                            ArchiveSharedFolderTfvarsIfPresent(component, deploymentResult.Id, planStorageDir);
-                            var receipt = new Dorc.PersistentData.Model.TerraformDeploymentReceipt
-                            {
-                                DeploymentResultId = deploymentResult.Id,
-                                DeploymentRequestId = requestId,
-                                ProjectId = project.ProjectId,
-                                Operation = terreformOperation == TerraformRunnerOperations.CreateDestroyPlan ? "Destroy" : "Plan",
-                                DefinitionRevision = _requestsPersistentSource.GetRequestDefinitions(requestId)
-                                    .Single(d => d.ComponentId == component.ComponentId).DefinitionRevision,
-                                SourceType = component.TerraformSourceType.ToString(),
-                                RequestedSource = component.TerraformSourceType == TerraformSourceType.Git ? project.TerraformGitRepoUrl :
-                                    component.TerraformSourceType == TerraformSourceType.SharedFolder ? component.ScriptPath :
-                                    component.TerraformSourceType == TerraformSourceType.Catalog ? component.TerraformTemplateName : project.ArtefactsUrl,
-                                RequestedRef = component.TerraformGitBranch,
-                                SourceSubPath = component.TerraformSubPath,
-                                BuildIdentity = request.BuildNumber,
-                                ComponentId = component.ComponentId ?? throw new InvalidOperationException("Terraform component identity is missing."),
-                                EnvironmentId = _environmentsPersistentSource.GetEnvironment(environmentName)?.EnvironmentId,
-                                ProjectName = projectName,
-                                EnvironmentName = environmentName,
-                                ComponentName = component.ComponentName,
-                                EffectiveInputsJson = terreformOperation == TerraformRunnerOperations.CreatePlan &&
-                                                      component.TerraformSourceType == TerraformSourceType.Catalog
-                                    ? CaptureCatalogEffectiveInputsJson(
-                                        component,
-                                        properties,
-                                        scriptGroup.SensitivePropertyNames,
-                                        cancellationToken)
-                                    : null
-                            };
-                            TerraformReceiptCapture.ReadPlannedSource(receipt,
-                                planSourceArchiveFilePath, terraformPlanContentFilePath, terraformPlanFilePath);
-                            _requestsPersistentSource.SaveTerraformDeploymentReceipt(receipt);
-                            // save .terraform.lock.hcl alongside the plan so
-                            // the apply phase resolves identical provider versions.
-                            // Lock file is only present when terraform init wrote
-                            // it (i.e. for projects with required_providers). The
-                            // runner skips persistence cleanly when missing.
-                            if (File.Exists(terraformLockFilePath))
-                            {
-                                _azureStorageAccountWorker.SaveFileToBlobs(terraformLockFilePath);
-                            }
+                        switch (terreformOperation)
+                        {
+                            case TerraformRunnerOperations.CreatePlan:
+                            case TerraformRunnerOperations.CreateDestroyPlan:
+                                await HandleCreatePlanOutcomeAsync(
+                                    component,
+                                    deploymentResult,
+                                    properties,
+                                    requestId,
+                                    projectName,
+                                    environmentName,
+                                    request,
+                                    project,
+                                    scriptGroup,
+                                    terreformOperation,
+                                    terraformPlanFilePath,
+                                    terraformPlanContentFilePath,
+                                    planSourceArchiveFilePath,
+                                    terraformLockFilePath,
+                                    cancellationToken);
+                                break;
 
-                            // Update status to WaitingConfirmation
-                            cancellationToken.ThrowIfCancellationRequested();
-                            _requestsPersistentSource.UpdateResultStatus(
-                                deploymentResult,
-                                DeploymentResultStatus.WaitingConfirmation);
+                            case TerraformRunnerOperations.ApplyPlan:
+                                HandleApplyPlanOutcome(
+                                    component,
+                                    deploymentResult,
+                                    environmentName,
+                                    request,
+                                    planStorageDir,
+                                    appliedResourcesFilePath,
+                                    sourceArchiveFileName,
+                                    sourceArchiveFilePath,
+                                    postApplyOutcome!,
+                                    cancellationToken);
+                                break;
 
-                            logger.LogInformation("Terraform plan created for component {Component}. Waiting for confirmation.", component.ComponentName);
-                            break;
-
-                        case TerraformRunnerOperations.ApplyPlan:
-                            // Surface what the apply created on the environment's
-                            // Cloud tab. Best-effort: the infrastructure change
-                            // has already happened, so registration problems are
-                            // logged, never failed.
-                            var registration = _cloudResourceRegistrar.RegisterAppliedResources(
-                                appliedResourcesFilePath,
-                                environmentName,
-                                request?.UserName ?? string.Empty,
-                                deploymentResult.Id);
-                            postApplyOutcome!.InventoryOutcome = registration.Status;
-                            postApplyOutcome.RegisteredCount = registration.RegisteredCount;
-                            postApplyOutcome.FailedCount = registration.FailedCount;
-                            postApplyOutcome.InventoryWarningsJson = System.Text.Json.JsonSerializer.Serialize(registration.Warnings);
-                            try
-                            {
-                                var appliedResourcesFile = !string.IsNullOrWhiteSpace(appliedResourcesFilePath)
-                                    && Directory.Exists(planStorageDir)
-                                    ? new DirectoryInfo(planStorageDir)
-                                        .EnumerateFiles(Path.GetFileName(appliedResourcesFilePath))
-                                        .FirstOrDefault()
-                                    : null;
-                                if (appliedResourcesFile is not null)
-                                {
-                                    _azureStorageAccountWorker.SaveFileToBlobs(appliedResourcesFile.FullName);
-                                    using var inventoryStream = appliedResourcesFile.OpenRead();
-                                    postApplyOutcome.InventoryArtifactSha256 = Convert.ToHexString(
-                                        System.Security.Cryptography.SHA256.HashData(inventoryStream));
-                                }
-                                var appliedReceipt = _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id);
-                                if (appliedReceipt != null && registration.EnvironmentId > 0)
-                                    _requestsPersistentSource.RecordTerraformInventory(appliedReceipt.ComponentId, registration.EnvironmentId,
-                                        deploymentResult.Id, postApplyOutcome.AppliedAt!.Value, registration.Observed,
-                                        registration.Status == "Succeeded");
-                            }
-                            catch (Exception ex)
-                            {
-                                postApplyOutcome.InventoryOutcome = "RecoveryOrProvenanceFailed";
-                                logger.LogWarning(ex, "Terraform succeeded but inventory recovery material or provenance could not be retained.");
-                            }
-                            TryDeleteFile(appliedResourcesFilePath);
-
-                            // Persist the deployed-source archive next to the
-                            // plan artefacts. Best-effort like the resource
-                            // registration: the runner only writes the archive
-                            // when archival itself succeeded, and a missing
-                            // file must not fail a completed deployment.
-                            if (File.Exists(sourceArchiveFilePath))
-                            {
-                                try
-                                {
-                                    _azureStorageAccountWorker.SaveFileToBlobs(sourceArchiveFilePath);
-                                    postApplyOutcome.ArchiveOutcome = "Succeeded";
-                                    logger.LogInformation("Deployed Terraform source archived to blob {ArtifactName}.", sourceArchiveFileName);
-                                }
-                                catch (Exception ex)
-                                {
-                                    postApplyOutcome.ArchiveOutcome = "Failed";
-                                    logger.LogWarning(ex, "Could not upload deployed Terraform source archive {ArtifactName}; the deployment itself succeeded.", sourceArchiveFileName);
-                                }
-                            }
-                            else postApplyOutcome.ArchiveOutcome = "Unavailable";
-                            TryDeleteFile(sourceArchiveFilePath);
-                            _requestsPersistentSource.SaveTerraformDeploymentOutcome(postApplyOutcome);
-
-                            cancellationToken.ThrowIfCancellationRequested();
-                            _requestsPersistentSource.UpdateResultStatus(
-                                deploymentResult,
-                                DeploymentResultStatus.Complete);
-
-                            logger.LogInformation("Terraform plan applied for component {Component}. Completed.", component.ComponentName);
-                            break;
-
-                        case TerraformRunnerOperations.ApplyDestroyPlan:
-                            CompleteApplyDestroyPlan(
-                                component,
-                                deploymentResult,
-                                environmentName,
-                                sourceArchiveFilePath,
-                                postApplyOutcome!,
-                                cancellationToken);
-                            break;
+                            case TerraformRunnerOperations.ApplyDestroyPlan:
+                                CompleteApplyDestroyPlan(
+                                    component,
+                                    deploymentResult,
+                                    environmentName,
+                                    sourceArchiveFilePath,
+                                    postApplyOutcome!,
+                                    cancellationToken);
+                                break;
+                        }
                     }
                 }
                 finally
@@ -542,6 +468,157 @@ namespace Dorc.Monitor
             return isScriptExecutionSuccessful;
         }
 
+        private async Task HandleCreatePlanOutcomeAsync(
+            ComponentApiModel component,
+            DeploymentResultApiModel deploymentResult,
+            IDictionary<string, VariableValue> properties,
+            int requestId,
+            string projectName,
+            string environmentName,
+            DeploymentRequestApiModel request,
+            ProjectApiModel project,
+            ScriptGroup scriptGroup,
+            TerraformRunnerOperations terraformOperation,
+            string terraformPlanFilePath,
+            string terraformPlanContentFilePath,
+            string planSourceArchiveFilePath,
+            string terraformLockFilePath,
+            CancellationToken cancellationToken)
+        {
+            _azureStorageAccountWorker.SaveFileToBlobs(terraformPlanFilePath);
+            _azureStorageAccountWorker.SaveFileToBlobs(terraformPlanContentFilePath);
+            TerraformPlanSourceArtifacts.Upload(_azureStorageAccountWorker, terraformPlanFilePath);
+
+            var effectiveInputsJson = terraformOperation == TerraformRunnerOperations.CreatePlan &&
+                                      component.TerraformSourceType == TerraformSourceType.Catalog
+                ? await CaptureCatalogEffectiveInputsJsonAsync(
+                    component,
+                    properties,
+                    scriptGroup.SensitivePropertyNames,
+                    cancellationToken)
+                : null;
+
+            var receipt = new Dorc.PersistentData.Model.TerraformDeploymentReceipt
+            {
+                DeploymentResultId = deploymentResult.Id,
+                DeploymentRequestId = requestId,
+                ProjectId = project.ProjectId,
+                Operation = terraformOperation == TerraformRunnerOperations.CreateDestroyPlan ? "Destroy" : "Plan",
+                DefinitionRevision = _requestsPersistentSource.GetRequestDefinitions(requestId)
+                    .Single(d => d.ComponentId == component.ComponentId).DefinitionRevision,
+                SourceType = component.TerraformSourceType.ToString(),
+                RequestedSource = component.TerraformSourceType == TerraformSourceType.Git ? project.TerraformGitRepoUrl :
+                    component.TerraformSourceType == TerraformSourceType.SharedFolder ? component.ScriptPath :
+                    component.TerraformSourceType == TerraformSourceType.Catalog ? component.TerraformTemplateName : project.ArtefactsUrl,
+                RequestedRef = component.TerraformGitBranch,
+                SourceSubPath = component.TerraformSubPath,
+                BuildIdentity = request.BuildNumber,
+                ComponentId = component.ComponentId ?? throw new InvalidOperationException("Terraform component identity is missing."),
+                EnvironmentId = _environmentsPersistentSource.GetEnvironment(environmentName)?.EnvironmentId,
+                ProjectName = projectName,
+                EnvironmentName = environmentName,
+                ComponentName = component.ComponentName,
+                EffectiveInputsJson = effectiveInputsJson
+            };
+            TerraformReceiptCapture.ReadPlannedSource(
+                receipt,
+                planSourceArchiveFilePath,
+                terraformPlanContentFilePath,
+                terraformPlanFilePath);
+            _requestsPersistentSource.SaveTerraformDeploymentReceipt(receipt);
+
+            if (File.Exists(terraformLockFilePath))
+            {
+                _azureStorageAccountWorker.SaveFileToBlobs(terraformLockFilePath);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            _requestsPersistentSource.UpdateResultStatus(
+                deploymentResult,
+                DeploymentResultStatus.WaitingConfirmation);
+
+            logger.LogInformation("Terraform plan created for component {Component}. Waiting for confirmation.", component.ComponentName);
+        }
+
+        private void HandleApplyPlanOutcome(
+            ComponentApiModel component,
+            DeploymentResultApiModel deploymentResult,
+            string environmentName,
+            DeploymentRequestApiModel request,
+            string planStorageDir,
+            string appliedResourcesFilePath,
+            string sourceArchiveFileName,
+            string sourceArchiveFilePath,
+            Dorc.PersistentData.Model.TerraformDeploymentOutcome postApplyOutcome,
+            CancellationToken cancellationToken)
+        {
+            var registration = _cloudResourceRegistrar.RegisterAppliedResources(
+                appliedResourcesFilePath,
+                environmentName,
+                request?.UserName ?? string.Empty,
+                deploymentResult.Id);
+            postApplyOutcome.InventoryOutcome = registration.Status;
+            postApplyOutcome.RegisteredCount = registration.RegisteredCount;
+            postApplyOutcome.FailedCount = registration.FailedCount;
+            postApplyOutcome.InventoryWarningsJson = System.Text.Json.JsonSerializer.Serialize(registration.Warnings);
+            try
+            {
+                var appliedResourcesFile = !string.IsNullOrWhiteSpace(appliedResourcesFilePath)
+                    && Directory.Exists(planStorageDir)
+                    ? new DirectoryInfo(planStorageDir)
+                        .EnumerateFiles(Path.GetFileName(appliedResourcesFilePath))
+                        .FirstOrDefault()
+                    : null;
+                if (appliedResourcesFile is not null)
+                {
+                    _azureStorageAccountWorker.SaveFileToBlobs(appliedResourcesFile.FullName);
+                    using var inventoryStream = appliedResourcesFile.OpenRead();
+                    postApplyOutcome.InventoryArtifactSha256 = Convert.ToHexString(
+                        System.Security.Cryptography.SHA256.HashData(inventoryStream));
+                }
+                var appliedReceipt = _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResult.Id);
+                if (appliedReceipt != null && registration.EnvironmentId > 0)
+                    _requestsPersistentSource.RecordTerraformInventory(appliedReceipt.ComponentId, registration.EnvironmentId,
+                        deploymentResult.Id, postApplyOutcome.AppliedAt!.Value, registration.Observed,
+                        registration.Status == "Succeeded");
+            }
+            catch (Exception ex)
+            {
+                postApplyOutcome.InventoryOutcome = "RecoveryOrProvenanceFailed";
+                logger.LogWarning(ex, "Terraform succeeded but inventory recovery material or provenance could not be retained.");
+            }
+            TryDeleteFile(appliedResourcesFilePath);
+
+            if (File.Exists(sourceArchiveFilePath))
+            {
+                try
+                {
+                    _azureStorageAccountWorker.SaveFileToBlobs(sourceArchiveFilePath);
+                    postApplyOutcome.ArchiveOutcome = "Succeeded";
+                    logger.LogInformation("Deployed Terraform source archived to blob {ArtifactName}.", sourceArchiveFileName);
+                }
+                catch (Exception ex)
+                {
+                    postApplyOutcome.ArchiveOutcome = "Failed";
+                    logger.LogWarning(ex, "Could not upload deployed Terraform source archive {ArtifactName}; the deployment itself succeeded.", sourceArchiveFileName);
+                }
+            }
+            else
+            {
+                postApplyOutcome.ArchiveOutcome = "Unavailable";
+            }
+
+            TryDeleteFile(sourceArchiveFilePath);
+            _requestsPersistentSource.SaveTerraformDeploymentOutcome(postApplyOutcome);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            _requestsPersistentSource.UpdateResultStatus(
+                deploymentResult,
+                DeploymentResultStatus.Complete);
+
+            logger.LogInformation("Terraform plan applied for component {Component}. Completed.", component.ComponentName);
+        }
+
         internal void CompleteApplyDestroyPlan(
             ComponentApiModel component,
             DeploymentResultApiModel deploymentResult,
@@ -556,18 +633,45 @@ namespace Dorc.Monitor
                 _cloudResourceRegistrar.DeregisterEnvironmentResources(targetEnvironmentId, deploymentResult.Id);
                 postApplyOutcome.InventoryOutcome = "Deregistered";
             }
-            catch
+            catch (Exception ex)
             {
                 postApplyOutcome.InventoryOutcome = "Failed";
                 _requestsPersistentSource.SaveTerraformDeploymentOutcome(postApplyOutcome);
+                logger.LogError(
+                    ex,
+                    "Failed to deregister resources for component {Component} in environment {Environment} (result {DeploymentResultId}); destroy completion aborted.",
+                    component.ComponentName,
+                    environmentName,
+                    deploymentResult.Id);
                 throw;
             }
-            postApplyOutcome.ArchiveOutcome = File.Exists(sourceArchiveFilePath) ? "Succeeded" : "Unavailable";
+
             if (File.Exists(sourceArchiveFilePath))
             {
-                _azureStorageAccountWorker.SaveFileToBlobs(sourceArchiveFilePath);
-                TryDeleteFile(sourceArchiveFilePath);
+                try
+                {
+                    _azureStorageAccountWorker.SaveFileToBlobs(sourceArchiveFilePath);
+                    postApplyOutcome.ArchiveOutcome = "Succeeded";
+                }
+                catch (Exception ex)
+                {
+                    postApplyOutcome.ArchiveOutcome = "Failed";
+                    logger.LogWarning(
+                        ex,
+                        "Could not upload destroy source archive {ArtifactPath} for component {Component}; destroy and deregistration succeeded.",
+                        sourceArchiveFilePath,
+                        component.ComponentName);
+                }
+                finally
+                {
+                    TryDeleteFile(sourceArchiveFilePath);
+                }
             }
+            else
+            {
+                postApplyOutcome.ArchiveOutcome = "Unavailable";
+            }
+
             _requestsPersistentSource.SaveTerraformDeploymentOutcome(postApplyOutcome);
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -578,7 +682,7 @@ namespace Dorc.Monitor
             logger.LogInformation("Terraform destroy plan applied for component {Component}. Completed.", component.ComponentName);
         }
 
-        [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
+        [SupportedOSPlatform("windows")]
         private uint ExecuteRunnerProcess(
             TerraformRunnerProcessStarter processStarter,
             ProcessSecurityContextBuilder.ProcessSecurityContext? securityContext,
@@ -586,6 +690,11 @@ namespace Dorc.Monitor
             string terraformPlanFilePath,
             CancellationToken cancellationToken)
         {
+            if (securityContext is null)
+            {
+                throw new InvalidOperationException("Process security context could not be built.");
+            }
+
             Interop.Kernel32.STARTUPINFO startupInfo = new ProcessStartupInfoBuilder(logger).Build();
             logger.LogInformation("Starting Runner process.");
 
@@ -658,75 +767,7 @@ namespace Dorc.Monitor
             }
         }
 
-        internal void ArchiveSharedFolderTfvarsIfPresent(
-            ComponentApiModel component,
-            int deploymentResultId,
-            string planStorageDir)
-        {
-            if (component.TerraformSourceType != TerraformSourceType.SharedFolder ||
-                string.IsNullOrWhiteSpace(component.ScriptPath))
-            {
-                return;
-            }
-
-            var sharedSourceDir = Path.Join(component.ScriptPath, component.TerraformSubPath);
-            var baseFull = Path.GetFullPath(component.ScriptPath).TrimEnd(Path.DirectorySeparatorChar);
-            var fullPath = Path.GetFullPath(sharedSourceDir);
-            if (!fullPath.StartsWith(baseFull + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                && fullPath != baseFull)
-            {
-                throw new ArgumentException("Invalid file path");
-            }
-            var sharedDirInfo = new DirectoryInfo(fullPath);
-            if (!sharedDirInfo.Exists)
-            {
-                return;
-            }
-
-            var tfvarsFiles = sharedDirInfo.GetFiles("*tfvars*");
-            if (tfvarsFiles.Length == 0)
-            {
-                return;
-            }
-
-            var tfvarsZipPath = Path.Join(planStorageDir, $"{deploymentResultId}.shared-tfvars.zip");
-            TryDeleteFile(tfvarsZipPath);
-            using (var zip = System.IO.Compression.ZipFile.Open(tfvarsZipPath, System.IO.Compression.ZipArchiveMode.Create))
-            {
-                foreach (var file in tfvarsFiles)
-                {
-                    AddTfvarsFileToZip(zip, fullPath, file.FullName);
-                }
-            }
-            _azureStorageAccountWorker.SaveFileToBlobs(tfvarsZipPath);
-            TryDeleteFile(tfvarsZipPath);
-        }
-
-        internal static void AddTfvarsFileToZip(
-            System.IO.Compression.ZipArchive zip,
-            string sharedSourceDirFull,
-            string file)
-        {
-            var fullPath = Path.GetFullPath(file);
-            if (!fullPath.StartsWith(sharedSourceDirFull + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            {
-                throw new ArgumentException("Invalid file path");
-            }
-            var dir = Path.GetDirectoryName(fullPath);
-            var name = Path.GetFileName(fullPath);
-            var fileInfo = !string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(name) && Directory.Exists(dir)
-                ? new DirectoryInfo(dir).EnumerateFiles(name).FirstOrDefault()
-                : null;
-            if (fileInfo is null)
-            {
-                return;
-            }
-            using var entryStream = zip.CreateEntry(fileInfo.Name).Open();
-            using var fileStream = fileInfo.OpenRead();
-            fileStream.CopyTo(entryStream);
-        }
-
-        private string? CaptureCatalogEffectiveInputsJson(
+        private async Task<string?> CaptureCatalogEffectiveInputsJsonAsync(
             ComponentApiModel component,
             IDictionary<string, VariableValue> properties,
             IEnumerable<string>? sensitivePropertyNames,
@@ -741,10 +782,10 @@ namespace Dorc.Monitor
 
             try
             {
-                var manifest = _templateCatalog
-                    .GetAsync(component.TerraformTemplateName, component.TerraformTemplateVersion, cancellationToken)
-                    .GetAwaiter()
-                    .GetResult();
+                var manifest = await _templateCatalog.GetAsync(
+                    component.TerraformTemplateName,
+                    component.TerraformTemplateVersion,
+                    cancellationToken);
                 if (manifest is null)
                 {
                     return null;
@@ -758,7 +799,7 @@ namespace Dorc.Monitor
                     sensitivePropertyNames,
                     allowedNonSensitive);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning(ex,
                     "Unable to resolve catalog manifest {TemplateName}@{TemplateVersion} when capturing effective inputs; skipping receipt input capture.",
@@ -785,7 +826,6 @@ namespace Dorc.Monitor
             Directory.CreateDirectory(stagingRoot);
             var tempDir = Path.Join(stagingRoot, $"dorc-destroy-src-{priorDeploymentResultId}-{Guid.NewGuid():N}");
             var tempZipPath = tempDir + ".zip";
-            var tempTfvarsZipPath = tempDir + ".tfvars.zip";
             try
             {
                 _azureStorageAccountWorker.DownloadFileFromBlobs(archiveBlobName, tempZipPath);
@@ -794,7 +834,6 @@ namespace Dorc.Monitor
                 TryDeleteFile(tempZipPath);
                 TryDeleteFile(Path.Join(tempDir, "_dorc_provenance.json"));
                 TryDeleteFile(Path.Join(tempDir, "_dorc_backend.tf"));
-                TryRestoreRetainedSharedFolderTfvars(priorDeploymentResultId, tempTfvarsZipPath, tempDir);
                 stagedArchiveDir = tempDir;
                 return true;
             }
@@ -802,23 +841,8 @@ namespace Dorc.Monitor
             {
                 logger.LogWarning(ex, "Could not stage retained Terraform source archive {ArchiveBlobName}; falling back to recorded source location.", archiveBlobName);
                 TryDeleteFile(tempZipPath);
-                TryDeleteFile(tempTfvarsZipPath);
                 TryDeleteDirectory(tempDir);
                 return false;
-            }
-        }
-
-        private void TryRestoreRetainedSharedFolderTfvars(int priorDeploymentResultId, string tempTfvarsZipPath, string tempDir)
-        {
-            try
-            {
-                _azureStorageAccountWorker.DownloadFileFromBlobs($"{priorDeploymentResultId}.shared-tfvars.zip", tempTfvarsZipPath);
-                System.IO.Compression.ZipFile.ExtractToDirectory(tempTfvarsZipPath, tempDir, overwriteFiles: true);
-                TryDeleteFile(tempTfvarsZipPath);
-            }
-            catch
-            {
-                TryDeleteFile(tempTfvarsZipPath);
             }
         }
 
@@ -902,7 +926,7 @@ namespace Dorc.Monitor
                              !string.IsNullOrWhiteSpace(priorReceipt.GitCommitSha))
                     {
                         component.TerraformGitBranch = priorReceipt.GitCommitSha;
-                        if (!string.IsNullOrWhiteSpace(priorReceipt.RequestedSource))
+                        if (project is not null && !string.IsNullOrWhiteSpace(priorReceipt.RequestedSource))
                         {
                             project.TerraformGitRepoUrl = priorReceipt.RequestedSource;
                         }
@@ -916,7 +940,7 @@ namespace Dorc.Monitor
                             component.TerraformTemplateName = priorReceipt.TemplateName;
                         }
                     }
-                    else if (!string.IsNullOrWhiteSpace(priorReceipt.RequestedSource))
+                    else if (project is not null && !string.IsNullOrWhiteSpace(priorReceipt.RequestedSource))
                     {
                         project.ArtefactsUrl = priorReceipt.RequestedSource;
                     }
@@ -947,11 +971,17 @@ namespace Dorc.Monitor
                         UserName = request.UserName,
                         IsProd = request.IsProd
                     };
-                    RestorePriorAppliedInputs(priorRequest, component.ComponentId!.Value, project!, properties);
+                    if (project is not null && component.ComponentId.HasValue)
+                    {
+                        RestorePriorAppliedInputs(priorRequest, component.ComponentId.Value, project, properties);
+                    }
                 }
             }
-            scriptGroup.SourceBuildIdentity = effectiveRequest.BuildNumber;
-            _sourceConfigurator.ConfigureScriptGroup(scriptGroup, component, effectiveRequest, project, properties);
+            scriptGroup.SourceBuildIdentity = effectiveRequest?.BuildNumber;
+            if (effectiveRequest is not null)
+            {
+                _sourceConfigurator.ConfigureScriptGroup(scriptGroup, component, effectiveRequest, project, properties);
+            }
             scriptGroup.SensitivePropertyNames = scriptGroup.SensitivePropertyNames
                 .Concat(_propertiesPersistentSource.GetAllProperties().Where(p => p.Secure).Select(p => p.Name))
                 .Concat(_configValuesPersistentSource.GetAllConfigValues(false).Where(c => c.Secure).Select(c => c.Key))

@@ -1,0 +1,217 @@
+import { of } from 'rxjs';
+import { vi } from 'vitest';
+import { expect, fixture, html, settle } from '../_helpers';
+import type {
+  EnvironmentBlueprintSchemaContextApiModel,
+  EnvironmentTemplateApiModel
+} from '../../src/apis/dorc-api';
+import type { EphemeralBlueprintEditorDialog } from '../../src/components/ephemeral-blueprint-editor-dialog';
+import {
+  countBlueprintOverrides,
+  parseBlueprintOverridesJson,
+  resolveComponentIsolation,
+  serializeBlueprintOverridesJson
+} from '../../src/components/ephemeral-tier-policy';
+
+const mocks = vi.hoisted(() => ({
+  getSchemaContext: vi.fn(),
+  createTemplate: vi.fn(),
+  updateTemplate: vi.fn()
+}));
+
+vi.mock('../../src/apis/dorc-api', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  EphemeralEnvironmentsApi: class {
+    ephemeralEnvironmentsTemplatesSchemaContextGet = mocks.getSchemaContext;
+    ephemeralEnvironmentsTemplatesPost = mocks.createTemplate;
+    ephemeralEnvironmentsTemplatesTemplateIdPut = mocks.updateTemplate;
+  }
+}));
+
+await import('../../src/components/ephemeral-blueprint-editor-dialog');
+
+const sampleSchemaContext: EnvironmentBlueprintSchemaContextApiModel = {
+  ProjectId: 10,
+  ProjectName: 'Traveler',
+  Components: [
+    {
+      ComponentId: 1,
+      ComponentName: 'Aiven-Postgres',
+      IsCatalogTerraform: true,
+      IsEnabled: true,
+      TerraformTemplateName: 'aiven-postgresql',
+      Parameters: [
+        {
+          Name: 'create_service',
+          Type: 'bool',
+          DefaultValue: 'true'
+        }
+      ]
+    }
+  ]
+};
+
+describe('EphemeralBlueprintEditorDialog & Tier Policy', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getSchemaContext.mockReturnValue(of(sampleSchemaContext));
+  });
+
+  it('preserves root-level global scalar overrides alongside nested tier overrides through edit and save', async () => {
+    const importedOverridesJson = JSON.stringify({
+      global_region: 'westeurope',
+      'Aiven-Postgres:backup_hour': 3,
+      enable_telemetry: true,
+      ephemeral: {
+        create_service: 'false',
+        'Aiven-Postgres:plan': 'startup-4'
+      },
+      qa: {
+        create_service: 'true'
+      }
+    });
+
+    const importedTemplate: EnvironmentTemplateApiModel = {
+      Id: 42,
+      ProjectId: 10,
+      ProjectName: 'Traveler',
+      Name: 'Imported Blueprint',
+      Description: 'Imported with global scalar overrides',
+      BaseEnvironmentId: 101,
+      DefaultTier: 'ephemeral',
+      DefaultTtlMinutes: 240,
+      MaxTtlMinutes: 1440,
+      ProvisionComponentIds: [1],
+      ValidationComponentIds: [],
+      TierParameterOverridesJson: importedOverridesJson
+    };
+
+    mocks.updateTemplate.mockImplementation(
+      (req: { environmentTemplateApiModel: EnvironmentTemplateApiModel }) =>
+        of(req.environmentTemplateApiModel)
+    );
+
+    const el = await fixture<EphemeralBlueprintEditorDialog>(html`
+      <ephemeral-blueprint-editor-dialog></ephemeral-blueprint-editor-dialog>
+    `);
+
+    const savedEvents: CustomEvent[] = [];
+    el.addEventListener('blueprint-saved', e =>
+      savedEvents.push(e as CustomEvent)
+    );
+
+    el.openEdit({
+      projectId: 10,
+      projectName: 'Traveler',
+      template: importedTemplate,
+      nonProdEnvironments: [
+        { EnvironmentId: 101, EnvironmentName: 'Traveler-Dev' }
+      ]
+    });
+    await settle(50);
+
+    // Add a new tier-scoped override while editing to ensure serialization merges both
+    const internal = el as unknown as {
+      customParamKey: string;
+      customParamValue: string;
+      addCustomTierOverride: () => void;
+      saveBlueprint: () => void;
+      buildPortablePreviewObject: () => Record<string, unknown>;
+    };
+    internal.customParamKey = 'kafka_partitions';
+    internal.customParamValue = '2';
+    internal.addCustomTierOverride();
+    await el.updateComplete;
+
+    // Portable preview includes both GlobalParameterOverrides and TierParameterOverrides
+    const preview = internal.buildPortablePreviewObject();
+    expect(preview.GlobalParameterOverrides).to.deep.equal({
+      global_region: 'westeurope',
+      'Aiven-Postgres:backup_hour': '3',
+      enable_telemetry: 'true'
+    });
+
+    internal.saveBlueprint();
+    await settle(50);
+
+    expect(mocks.updateTemplate.mock.calls.length).to.equal(1);
+    expect(savedEvents.length).to.equal(1);
+
+    const sentPayload = mocks.updateTemplate.mock.calls[0][0]
+      .environmentTemplateApiModel as EnvironmentTemplateApiModel;
+    const savedParsed = JSON.parse(
+      sentPayload.TierParameterOverridesJson || '{}'
+    ) as Record<string, unknown>;
+
+    expect(savedParsed).to.deep.equal({
+      global_region: 'westeurope',
+      'Aiven-Postgres:backup_hour': '3',
+      enable_telemetry: 'true',
+      ephemeral: {
+        create_service: 'false',
+        'Aiven-Postgres:plan': 'startup-4',
+        'Aiven-Postgres:kafka_partitions': '2'
+      },
+      qa: {
+        create_service: 'true'
+      }
+    });
+  });
+
+  it('round-trips global scalar and nested tier overrides in policy helpers and counts all overrides', () => {
+    const raw = JSON.stringify({
+      global_key: 'global_val',
+      QA: { create_service: 'true', replicas: 2 }
+    });
+
+    const parsed = parseBlueprintOverridesJson(raw);
+    expect(parsed.globalOverrides).to.deep.equal({ global_key: 'global_val' });
+    expect(parsed.tierOverrides).to.deep.equal({
+      qa: { create_service: 'true', replicas: '2' }
+    });
+    expect(countBlueprintOverrides(raw)).to.equal(3);
+
+    const serialized = serializeBlueprintOverridesJson(
+      parsed.globalOverrides,
+      parsed.tierOverrides
+    );
+    expect(JSON.parse(serialized)).to.deep.equal({
+      global_key: 'global_val',
+      qa: { create_service: 'true', replicas: '2' }
+    });
+  });
+
+  it('models service and Azure resource-group isolation accurately in resolveComponentIsolation', () => {
+    const sharedBoth = resolveComponentIsolation({
+      IsSharedService: false,
+      ResolvedParameters: {
+        create_service: 'false',
+        create_resource_group: 'false'
+      }
+    });
+    expect(sharedBoth.label).to.equal('Shared Host Service (Shared RG)');
+    expect(sharedBoth.badgeClass).to.equal('badge-shared');
+
+    const dedicatedSharedRg = resolveComponentIsolation({
+      IsSharedService: false,
+      ResolvedParameters: {
+        create_service: 'true',
+        create_resource_group: 'false'
+      }
+    });
+    expect(dedicatedSharedRg.label).to.equal('Dedicated Service (Shared RG)');
+    expect(dedicatedSharedRg.badgeClass).to.equal('badge-shared-rg');
+
+    const dedicatedIsolatedRg = resolveComponentIsolation({
+      IsSharedService: false,
+      ResolvedParameters: {
+        create_service: 'true',
+        create_resource_group: 'true'
+      }
+    });
+    expect(dedicatedIsolatedRg.label).to.equal(
+      'Dedicated Service (Isolated RG)'
+    );
+    expect(dedicatedIsolatedRg.badgeClass).to.equal('badge-dedicated');
+  });
+});

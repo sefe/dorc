@@ -216,7 +216,7 @@ namespace Dorc.PersistentData.Sources
                 }
 
                 var attached = cloudResource.Environments.FirstOrDefault(e => e.Id == environmentId);
-                if (attached != null)
+                if (attached is not null)
                 {
                     cloudResource.Environments.Remove(attached);
                 }

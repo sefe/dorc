@@ -7,6 +7,8 @@ namespace Dorc.Monitor.Notifications
     {
         private readonly ILogger<NoOpDeploymentNotificationSink> _logger;
 
+        public bool IsActive => false;
+
         public NoOpDeploymentNotificationSink(ILoggerFactory loggerFactory)
         {
             _logger = loggerFactory.CreateLogger<NoOpDeploymentNotificationSink>();

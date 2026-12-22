@@ -1,0 +1,390 @@
+using Dorc.ApiModel;
+using Dorc.Core.Terraform;
+using Dorc.PersistentData.Sources.Interfaces;
+using NSubstitute;
+
+namespace Dorc.Core.Tests
+{
+    [TestClass]
+    public class EphemeralTeardownPlannerTests
+    {
+        private IProjectsPersistentSource _projectsSource = null!;
+        private IEnvironmentsPersistentSource _environmentsSource = null!;
+        private IRequestsPersistentSource _requestsSource = null!;
+        private EphemeralTeardownPlanner _planner = null!;
+
+        [TestInitialize]
+        public void Initialize()
+        {
+            _projectsSource = Substitute.For<IProjectsPersistentSource>();
+            _environmentsSource = Substitute.For<IEnvironmentsPersistentSource>();
+            _requestsSource = Substitute.For<IRequestsPersistentSource>();
+
+            _projectsSource.GetComponentsForProject(Arg.Any<int>())
+                .Returns(Array.Empty<ComponentApiModel>());
+            _requestsSource.GetProvisionedComponentDefinitionsForEnvironment(Arg.Any<int>())
+                .Returns(Array.Empty<(ProjectApiModel, ComponentApiModel)>());
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(Arg.Any<int>())
+                .Returns(Array.Empty<int>());
+            _requestsSource.GetProvisionedProjectsForComponent(Arg.Any<int>(), Arg.Any<int>())
+                .Returns(Array.Empty<string>());
+            _requestsSource.GetRequestsWithStatus(
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<bool>())
+                .Returns(Array.Empty<DeploymentRequestApiModel>());
+            _requestsSource.GetRequestsWithStatus(
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<bool>())
+                .Returns(Array.Empty<DeploymentRequestApiModel>());
+            _requestsSource.GetRequestsWithStatus(
+                    Arg.Any<DeploymentRequestStatus>(),
+                    Arg.Any<bool>())
+                .Returns(Array.Empty<DeploymentRequestApiModel>());
+
+            _planner = new EphemeralTeardownPlanner(_projectsSource, _environmentsSource, _requestsSource);
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_NullEnvironment_ThrowsArgumentNullException()
+        {
+            Assert.Throws<ArgumentNullException>(() => _planner.ResolveTeardownPlan(null!, null));
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_UnresolvedDurableComponentId_ReturnsHasUnresolvedTrue()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 10,
+                EnvironmentName = "eph-10",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            };
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(10).Returns(new[] { 999 });
+
+            var plan = _planner.ResolveTeardownPlan(env, null);
+
+            Assert.IsTrue(plan.HasUnresolvedDurableComponents);
+            Assert.AreEqual(0, plan.ProjectBatches.Count);
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_UnresolvedAppliedProject_ReturnsHasUnresolvedTrue()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "ProjA" };
+            var comp = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "TfNet",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 10,
+                EnvironmentName = "eph-10",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            };
+
+            _environmentsSource.GetMappedProjects("eph-10").Returns(new[] { proj });
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { comp });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(10).Returns(new[] { 101 });
+            _requestsSource.GetProvisionedProjectsForComponent(10, 101).Returns(new[] { "MissingProj" });
+
+            var plan = _planner.ResolveTeardownPlan(env, null);
+
+            Assert.IsTrue(plan.HasUnresolvedDurableComponents);
+            Assert.AreEqual(0, plan.ProjectBatches.Count);
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_ReversesAndBatchesByProjectAndBuildIdentity()
+        {
+            var projA = new ProjectApiModel { ProjectId = 1, ProjectName = "ProjA" };
+            var projB = new ProjectApiModel { ProjectId = 2, ProjectName = "ProjB" };
+            var parentComp = new ComponentApiModel
+            {
+                ComponentId = 100,
+                ComponentName = "Parent",
+                ComponentType = ComponentType.Terraform,
+                Children = new List<ComponentApiModel>
+                {
+                    new()
+                    {
+                        ComponentId = 101,
+                        ComponentName = "GitComp1",
+                        ComponentType = ComponentType.Terraform,
+                        TerraformSourceType = TerraformSourceType.Git
+                    },
+                    new()
+                    {
+                        ComponentId = 102,
+                        ComponentName = "CatalogComp",
+                        ComponentType = ComponentType.Terraform,
+                        TerraformSourceType = TerraformSourceType.Catalog
+                    },
+                    new()
+                    {
+                        ComponentId = 103,
+                        ComponentName = "GitComp2",
+                        ComponentType = ComponentType.Terraform,
+                        TerraformSourceType = TerraformSourceType.Git
+                    },
+                    new()
+                    {
+                        ComponentId = 104,
+                        ComponentName = "PsComp",
+                        ComponentType = ComponentType.PowerShell
+                    },
+                    new()
+                    {
+                        ComponentId = null,
+                        ComponentName = "NoIdComp",
+                        ComponentType = ComponentType.Terraform
+                    }
+                }
+            };
+            var duplicateComp = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "GitComp1",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Git
+            };
+            var projBComp = new ComponentApiModel
+            {
+                ComponentId = 201,
+                ComponentName = "ProjBComp",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog
+            };
+
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 5,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 101, 102, 103 }
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "eph-20",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            };
+
+            _projectsSource.GetProject(1).Returns(projA);
+            _environmentsSource.GetMappedProjects("eph-20").Returns(new[] { projA, projB });
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { parentComp, duplicateComp });
+            _projectsSource.GetComponentsForProject(2).Returns(new[] { projBComp });
+            _requestsSource.GetProvisionedComponentDefinitionsForEnvironment(20)
+                .Returns(new[]
+                {
+                    (projA, duplicateComp),
+                    (projB, projBComp),
+                    (projB, new ComponentApiModel
+                    {
+                        ComponentId = 202,
+                        ComponentName = "DeletedPinnedComp",
+                        ComponentType = ComponentType.Terraform,
+                        TerraformSourceType = TerraformSourceType.Catalog
+                    })
+                });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(20)
+                .Returns(new[] { 101, 102, 103, 201 });
+            _requestsSource.GetProvisionedProjectsForComponent(20, 101).Returns(new[] { "ProjA" });
+            _requestsSource.GetProvisionedProjectsForComponent(20, 102).Returns(Array.Empty<string>());
+            _requestsSource.GetProvisionedProjectsForComponent(20, 103).Returns(new[] { "ProjA" });
+            _requestsSource.GetProvisionedProjectsForComponent(20, 201).Returns(Array.Empty<string>());
+
+            _requestsSource.GetLatestAppliedRequestForEnvironment("eph-20", "ProjA", 101)
+                .Returns(new DeploymentRequestApiModel { BuildUri = "u1", DropLocation = "d1", BuildNumber = "b1" });
+            _requestsSource.GetLatestAppliedRequestForEnvironment("eph-20", "ProjA", 103)
+                .Returns(new DeploymentRequestApiModel { BuildUri = "u2", DropLocation = "d2", BuildNumber = "b2" });
+
+            var plan = _planner.ResolveTeardownPlan(env, template);
+
+            Assert.IsFalse(plan.HasUnresolvedDurableComponents);
+            // Reverse order: 201 (ProjB) -> [103 (u2), 102 (null merges with u2)] (ProjA) -> 101 (u1, new batch) (ProjA)
+            Assert.AreEqual(3, plan.ProjectBatches.Count);
+            Assert.AreEqual(2, plan.ProjectBatches[0].Project.ProjectId);
+            CollectionAssert.AreEqual(new[] { 201 }, plan.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+            Assert.AreEqual(1, plan.ProjectBatches[1].Project.ProjectId);
+            CollectionAssert.AreEqual(new[] { 103, 102 }, plan.ProjectBatches[1].Components.Select(c => c.ComponentId).ToArray());
+            Assert.AreEqual(1, plan.ProjectBatches[2].Project.ProjectId);
+            CollectionAssert.AreEqual(new[] { 101 }, plan.ProjectBatches[2].Components.Select(c => c.ComponentId).ToArray());
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_TemplateFallbackAndDuplicateDurableIdAcrossProjects()
+        {
+            var projA = new ProjectApiModel { ProjectId = 1, ProjectName = "ProjA" };
+            var projB = new ProjectApiModel { ProjectId = 2, ProjectName = "ProjB" };
+            var comp10 = new ComponentApiModel
+            {
+                ComponentId = 10,
+                ComponentName = "SharedComp",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Git
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 30,
+                EnvironmentName = "eph-30",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            };
+
+            _environmentsSource.GetMappedProjects("eph-30").Returns(new[] { projA, projB });
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { comp10 });
+            _projectsSource.GetComponentsForProject(2).Returns(new[] { comp10 });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(30).Returns(new[] { 10, 10 });
+            _requestsSource.GetProvisionedProjectsForComponent(30, 10).Returns(new[] { "ProjA", "ProjB" });
+            _requestsSource.GetLatestAppliedRequestForEnvironment("eph-30", Arg.Any<string>(), 10)
+                .Returns((DeploymentRequestApiModel?)null);
+
+            var plan = _planner.ResolveTeardownPlan(env, null);
+
+            Assert.IsFalse(plan.HasUnresolvedDurableComponents);
+            Assert.AreEqual(2, plan.ProjectBatches.Count);
+            Assert.AreEqual(2, plan.ProjectBatches[0].Project.ProjectId);
+            Assert.AreEqual(1, plan.ProjectBatches[1].Project.ProjectId);
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_InventoryAndStatusFallbackAndUnprovisionedAndNoTemplateLeafFallback()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "ProjA" };
+            var compA = new ComponentApiModel { ComponentId = 11, ComponentName = "InvComp", ComponentType = ComponentType.Terraform, IsEnabled = true };
+            var compB = new ComponentApiModel { ComponentId = 12, ComponentName = "StatusComp", ComponentType = ComponentType.Terraform, IsEnabled = true };
+            var compC = new ComponentApiModel { ComponentId = 13, ComponentName = "DisabledComp", ComponentType = ComponentType.Terraform, IsEnabled = false };
+            var compNoId = new ComponentApiModel { ComponentId = null, ComponentName = "NoIdLeaf", ComponentType = ComponentType.Terraform, IsEnabled = true };
+
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 40,
+                EnvironmentName = "eph-40",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            };
+
+            _environmentsSource.GetMappedProjects("eph-40").Returns(new[] { proj });
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { compA, compB, compC, compNoId });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(40).Returns((IReadOnlyList<int>)null!);
+            _requestsSource.GetTerraformInventoryForEnvironment(40)
+                .Returns(new[] { new TerraformInventoryProvenanceApiModel { ComponentId = 11 } });
+            _environmentsSource.GetEnvironmentComponentStatuses(40)
+                .Returns(new[]
+                {
+                    new EnvironmentComponentStatusModel { Component = "StatusComp", Status = "Complete" },
+                    new EnvironmentComponentStatusModel { Component = "DisabledComp", Status = "Cancelled" },
+                    new EnvironmentComponentStatusModel { Component = "", Status = "Complete" }
+                });
+
+            // With inventory/status fallback enabled
+            var withFallback = _planner.ResolveTeardownPlan(env, null, includeInventoryAndStatusFallback: true);
+            Assert.IsFalse(withFallback.HasUnresolvedDurableComponents);
+            Assert.AreEqual(1, withFallback.ProjectBatches.Count);
+            CollectionAssert.AreEqual(new[] { 12, 11 }, withFallback.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+
+            // Without inventory/status fallback, template is null & provisioned -> falls back to enabled leaf components
+            var leafFallback = _planner.ResolveTeardownPlan(env, null, includeInventoryAndStatusFallback: false);
+            Assert.IsFalse(leafFallback.HasUnresolvedDurableComponents);
+            Assert.AreEqual(1, leafFallback.ProjectBatches.Count);
+            Assert.AreEqual(3, leafFallback.ProjectBatches[0].Components.Count);
+
+            // With template and null durable ids -> uses template.ProvisionComponentIds
+            var tpl = new EnvironmentTemplateApiModel { Id = 1, ProjectId = 999, ProvisionComponentIds = new List<int> { 11 } };
+            _projectsSource.GetProject(999).Returns((ProjectApiModel?)null);
+            var fromTemplate = _planner.ResolveTeardownPlan(env, tpl, includeInventoryAndStatusFallback: false);
+            Assert.AreEqual(1, fromTemplate.ProjectBatches.Count);
+            CollectionAssert.AreEqual(new[] { 11 }, fromTemplate.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+
+            // Unprovisioned states skip template and leaf fallback
+            _requestsSource.GetTerraformInventoryForEnvironment(40).Returns((IReadOnlyList<TerraformInventoryProvenanceApiModel>)null!);
+            _environmentsSource.GetEnvironmentComponentStatuses(40).Returns((IEnumerable<EnvironmentComponentStatusModel>)null!);
+            env.EphemeralState = EphemeralEnvironmentStates.Provisioning;
+            Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, tpl, includeInventoryAndStatusFallback: true).ProjectBatches.Count);
+            env.EphemeralState = EphemeralEnvironmentStates.ProvisionFailed;
+            Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+            env.EphemeralState = EphemeralEnvironmentStates.Ready;
+            env.ExpiresAtUtc = null;
+            Assert.AreEqual(1, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+            env.ExpiresAtUtc = DateTime.UnixEpoch;
+            Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+            _environmentsSource.GetMappedProjects("eph-40").Returns((IEnumerable<ProjectApiModel>)null!);
+            Assert.AreEqual(0, _planner.ResolveTeardownPlan(env, null).ProjectBatches.Count);
+        }
+
+        [TestMethod]
+        public void InFlightRequestSelectionAndQueries_ClassifyAllNonTerminalStatuses()
+        {
+            const string destroyXml = "<DeploymentRequestDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            const string applyXml = "<DeploymentRequestDetail><Properties /></DeploymentRequestDetail>";
+
+            _requestsSource.GetRequestsWithStatus(
+                    DeploymentRequestStatus.Pending,
+                    DeploymentRequestStatus.Running,
+                    DeploymentRequestStatus.Requesting,
+                    DeploymentRequestStatus.WaitingConfirmation,
+                    isProd: false)
+                .Returns(new[]
+                {
+                    new DeploymentRequestApiModel { Id = 1, EnvironmentName = "eph-50", Status = "Pending", RequestDetails = applyXml },
+                    new DeploymentRequestApiModel { Id = 2, EnvironmentName = "eph-50", Status = "Running", RequestDetails = applyXml },
+                    new DeploymentRequestApiModel { Id = 3, EnvironmentName = "eph-50", Status = "Requesting", RequestDetails = applyXml },
+                    new DeploymentRequestApiModel { Id = 4, EnvironmentName = "other-env", Status = "Running", RequestDetails = applyXml },
+                    new DeploymentRequestApiModel { Id = 5, EnvironmentName = "eph-50", Status = "Running", RequestDetails = destroyXml }
+                });
+            _requestsSource.GetRequestsWithStatus(
+                    DeploymentRequestStatus.Confirmed,
+                    DeploymentRequestStatus.Paused,
+                    isProd: false)
+                .Returns(new[]
+                {
+                    new DeploymentRequestApiModel { Id = 6, EnvironmentName = "eph-50", Status = "Paused", RequestDetails = applyXml }
+                });
+            _requestsSource.GetRequestsWithStatus(
+                    DeploymentRequestStatus.Cancelling,
+                    isProd: false)
+                .Returns(new[]
+                {
+                    new DeploymentRequestApiModel { Id = 7, EnvironmentName = "eph-50", Status = "Cancelling", RequestDetails = applyXml }
+                });
+
+            Assert.AreEqual(7, _planner.GetNonTerminalNonProdRequests().Count);
+            Assert.IsTrue(_planner.HasActiveDestroyRequest("eph-50"));
+            Assert.IsFalse(_planner.HasActiveDestroyRequest("other-env"));
+            Assert.IsTrue(_planner.HasInFlightCancellingNonDestroyRequests("eph-50"));
+            Assert.IsFalse(_planner.HasInFlightCancellingNonDestroyRequests("other-env"));
+
+            var decisions = _planner.SelectInFlightNonDestroyRequests("eph-50");
+            Assert.AreEqual(5, decisions.Count);
+
+            var pending = decisions.Single(d => d.Request.Id == 1);
+            Assert.AreEqual(DeploymentRequestStatus.Cancelled, pending.NextStatus);
+            Assert.IsFalse(pending.RequiresWaitForCancellation);
+
+            var running = decisions.Single(d => d.Request.Id == 2);
+            Assert.AreEqual(DeploymentRequestStatus.Cancelling, running.NextStatus);
+            Assert.IsTrue(running.RequiresWaitForCancellation);
+
+            var requesting = decisions.Single(d => d.Request.Id == 3);
+            Assert.AreEqual(DeploymentRequestStatus.Cancelling, requesting.NextStatus);
+            Assert.IsTrue(requesting.RequiresWaitForCancellation);
+
+            var paused = decisions.Single(d => d.Request.Id == 6);
+            Assert.AreEqual(DeploymentRequestStatus.Cancelled, paused.NextStatus);
+            Assert.IsFalse(paused.RequiresWaitForCancellation);
+
+            var cancelling = decisions.Single(d => d.Request.Id == 7);
+            Assert.IsNull(cancelling.NextStatus);
+            Assert.IsTrue(cancelling.RequiresWaitForCancellation);
+        }
+    }
+}

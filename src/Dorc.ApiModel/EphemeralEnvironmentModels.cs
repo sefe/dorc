@@ -24,7 +24,7 @@ namespace Dorc.ApiModel
         public const string EphemeralEnvironmentIdPropertyName = "EphemeralEnvironmentId";
         public const string RunValidationRequestPropertyName = "RunValidationRequest";
 
-        public static readonly IReadOnlyCollection<string> ReservedLifecycleProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        private static readonly HashSet<string> ReservedLifecyclePropertySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             PropertyName,
             IsDestroyPropertyName,
@@ -45,6 +45,8 @@ namespace Dorc.ApiModel
             RunValidationRequestPropertyName
         };
 
+        public static readonly IReadOnlyCollection<string> ReservedLifecycleProperties = ReservedLifecyclePropertySet;
+
         public static bool IsReservedLifecycleProperty(string propertyName)
         {
             if (string.IsNullOrWhiteSpace(propertyName))
@@ -52,8 +54,41 @@ namespace Dorc.ApiModel
             var trimmed = propertyName.Trim();
             var colonIdx = trimmed.LastIndexOf(':');
             var bare = colonIdx >= 0 ? trimmed.Substring(colonIdx + 1).Trim() : trimmed;
-            return ((HashSet<string>)ReservedLifecycleProperties).Contains(bare);
+            return ReservedLifecyclePropertySet.Contains(bare);
         }
+    }
+
+    public static class EphemeralEnvironmentPolicy
+    {
+        public const int MinTtlMinutes = 1;
+        public const int DefaultTtlMinutes = 240;
+        public const int MaxTtlMinutes = 1440;
+        public const int AbsoluteMaxTtlMinutes = 10080;
+
+        private static readonly HashSet<string> BlockedProductionTierSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "pr",
+            "dr",
+            "prd",
+            "live",
+            "prod",
+            "production"
+        };
+
+        private static readonly HashSet<string> MultiTenantHostNameSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "traveler-unstable-dev",
+            "traveler-non-prod"
+        };
+
+        public static readonly IReadOnlyCollection<string> BlockedProductionTiers = BlockedProductionTierSet;
+        public static readonly IReadOnlyCollection<string> MultiTenantHostNames = MultiTenantHostNameSet;
+
+        public static bool IsBlockedProductionTier(string tier) =>
+            !string.IsNullOrWhiteSpace(tier) && BlockedProductionTierSet.Contains(tier.Trim());
+
+        public static bool IsMultiTenantHostName(string hostName) =>
+            !string.IsNullOrWhiteSpace(hostName) && MultiTenantHostNameSet.Contains(hostName.Trim());
     }
 
     public static class EphemeralEnvironmentStates
@@ -173,8 +208,8 @@ namespace Dorc.ApiModel
         public string Description { get; set; }
         public string DefaultTier { get; set; } = "ephemeral";
         public string BaseEnvironmentName { get; set; }
-        public int DefaultTtlMinutes { get; set; } = 240;
-        public int MaxTtlMinutes { get; set; } = 1440;
+        public int DefaultTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.DefaultTtlMinutes;
+        public int MaxTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.MaxTtlMinutes;
         public List<string> ProvisionComponentNames { get; set; } = new List<string>();
         public List<string> ValidationComponentNames { get; set; } = new List<string>();
         public Dictionary<string, string> GlobalParameterOverrides { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -208,8 +243,8 @@ namespace Dorc.ApiModel
         public string Name { get; set; }
         public string Description { get; set; }
         public string DefaultTier { get; set; } = "ephemeral";
-        public int DefaultTtlMinutes { get; set; } = 240;
-        public int MaxTtlMinutes { get; set; } = 1440;
+        public int DefaultTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.DefaultTtlMinutes;
+        public int MaxTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.MaxTtlMinutes;
         public bool IncludeBaseEnvironmentSavedInputsAsOverrides { get; set; }
     }
 

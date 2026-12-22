@@ -1,3 +1,4 @@
+using Dorc.ApiModel;
 using Dorc.Terraform.Catalog;
 
 namespace Dorc.Terraform.Catalog.Tests
@@ -496,6 +497,98 @@ namespace Dorc.Terraform.Catalog.Tests
             {
                 ParameterValidator.NumberSyntax = originalNumberSyntax;
             }
+        }
+
+        [TestMethod]
+        public void Validate_HostIsolation_RejectsCreateServiceTrueAgainstMultiTenantHosts()
+        {
+            var manifest = Manifest(
+                Param("create_service", TerraformParameterType.Bool, required: false) with { Default = "true" },
+                Param("service_name", TerraformParameterType.String, required: false));
+
+            foreach (var host in new[] { "traveler-unstable-dev", "traveler-non-prod", "TRAVELER-UNSTABLE-DEV" })
+            {
+                var explicitTrue = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["service_name"] = host,
+                    },
+                    isEphemeral: true);
+                Assert.IsFalse(explicitTrue.IsValid, $"create_service=true against '{host}' must be rejected");
+                Assert.IsTrue(explicitTrue.Errors.Any(e =>
+                    e.ParameterName == "create_service" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+                var nonEphemeral = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["service_name"] = host,
+                    },
+                    isEphemeral: false);
+                Assert.IsFalse(nonEphemeral.IsValid, $"create_service=true against '{host}' must be rejected even on dv/non-ephemeral");
+            }
+
+            // Omitted create_service inherits manifest default "true" and must still be rejected.
+            var defaultTrue = validator.Validate(
+                manifest,
+                new Dictionary<string, string?> { ["service_name"] = "traveler-unstable-dev" },
+                isEphemeral: true);
+            Assert.IsFalse(defaultTrue.IsValid);
+            Assert.IsTrue(defaultTrue.Errors.Any(e =>
+                e.ParameterName == "create_service" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+            // create_service = false against a multi-tenant host is allowed.
+            var reuseHost = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "false",
+                    ["service_name"] = "traveler-unstable-dev",
+                },
+                isEphemeral: true);
+            Assert.IsTrue(reuseHost.IsValid);
+
+            // create_service = true against a dedicated host is allowed.
+            var dedicatedHost = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "dedicated-pg-qa-01",
+                },
+                isEphemeral: true);
+            Assert.IsTrue(dedicatedHost.IsValid);
+        }
+
+        [TestMethod]
+        public void EphemeralEnvironmentPolicy_AndReservedLifecycleProperties_EnforceExpectedRules()
+        {
+            var defaultTemplate = new EnvironmentTemplateApiModel();
+            Assert.AreEqual(EphemeralEnvironmentPolicy.DefaultTtlMinutes, defaultTemplate.DefaultTtlMinutes);
+            Assert.AreEqual(EphemeralEnvironmentPolicy.MaxTtlMinutes, defaultTemplate.MaxTtlMinutes);
+
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsBlockedProductionTier("pr"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsBlockedProductionTier(" PRODUCTION "));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsBlockedProductionTier("qa"));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsBlockedProductionTier(" "));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsBlockedProductionTier(null!));
+            Assert.Contains("pr", EphemeralEnvironmentPolicy.BlockedProductionTiers);
+
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsMultiTenantHostName("traveler-unstable-dev"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsMultiTenantHostName(" traveler-non-prod "));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsMultiTenantHostName("dedicated-host"));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsMultiTenantHostName(""));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsMultiTenantHostName(null!));
+            Assert.Contains("traveler-unstable-dev", EphemeralEnvironmentPolicy.MultiTenantHostNames);
+
+            Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("DOrcIsEphemeral"));
+            Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("Comp:TerraformOperation"));
+            Assert.IsFalse(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("NormalProp"));
+            Assert.IsFalse(TerraformDestroyOperationConstants.IsReservedLifecycleProperty(" "));
+            Assert.Contains(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.ReservedLifecycleProperties);
         }
     }
 }

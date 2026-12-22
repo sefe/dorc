@@ -63,17 +63,20 @@ namespace Dorc.Core.Terraform
 
             _cloudResourcesPersistentSource.ExecuteMutation(() =>
             {
-                var provenanceRows = _requestsPersistentSource?.GetTerraformInventoryForEnvironment(environmentId, deploymentResultId)
+                var scopedProvenance = _requestsPersistentSource?.GetTerraformInventoryForEnvironment(environmentId, deploymentResultId)
                     ?? Array.Empty<TerraformInventoryProvenanceApiModel>();
-
-                if (deploymentResultId.HasValue && provenanceRows.Count == 0)
-                {
-                    return 0;
-                }
-
-                var remainingSameEnvProvenance = deploymentResultId.HasValue
+                var allEnvironmentProvenance = deploymentResultId.HasValue
                     ? (_requestsPersistentSource?.GetTerraformInventoryForEnvironment(environmentId, null)
                         ?? Array.Empty<TerraformInventoryProvenanceApiModel>())
+                    : scopedProvenance;
+
+                var usedFallback = deploymentResultId.HasValue && scopedProvenance.Count == 0;
+                var provenanceRows = usedFallback
+                    ? ResolveFallbackProvenance(allEnvironmentProvenance, deploymentResultId!.Value)
+                    : scopedProvenance;
+
+                var remainingSameEnvProvenance = deploymentResultId.HasValue
+                    ? allEnvironmentProvenance
                         .Where(p => !provenanceRows.Any(scoped =>
                             scoped.ComponentId == p.ComponentId &&
                             scoped.CloudResourceId == p.CloudResourceId &&
@@ -101,71 +104,134 @@ namespace Dorc.Core.Terraform
                     .Select(p => p.DatabaseId!.Value)
                     .ToHashSet();
 
-                if (!deploymentResultId.HasValue)
+                if (!deploymentResultId.HasValue || (usedFallback && allEnvironmentProvenance.Count == 0))
                 {
-                    var envCloudResources = _cloudResourcesPersistentSource.GetForEnvironmentId(environmentId)
-                        ?? Array.Empty<CloudResourceApiModel>();
-                    foreach (var resource in envCloudResources.Where(r => r.Id > 0))
-                    {
-                        cloudResourceIds.Add(resource.Id);
-                    }
-
-                    var envDatabases = _databasesPersistentSource.GetDatabasesForEnvId(environmentId)
-                        ?? Array.Empty<DatabaseApiModel>();
-                    foreach (var database in envDatabases.Where(d => d.Id > 0))
-                    {
-                        databaseIds.Add(database.Id);
-                    }
+                    AddEnvironmentLinkedResources(environmentId, cloudResourceIds, databaseIds);
                 }
 
-                var exceptions = new List<Exception>();
+                var detachResultId = usedFallback ? null : deploymentResultId;
+                DetachResources(environmentId, detachResultId, cloudResourceIds, databaseIds);
 
-                foreach (var cloudResourceId in cloudResourceIds)
+                if (!usedFallback)
                 {
-                    try
-                    {
-                        _cloudResourcesPersistentSource.DetachAndDeleteIfOrphaned(
-                            cloudResourceId,
-                            environmentId,
-                            deploymentResultId);
-                    }
-                    catch (Exception ex)
-                    {
-                        exceptions.Add(ex);
-                        logger.LogWarning(ex,
-                            "Could not deregister cloud resource {CloudResourceId} from environment {EnvironmentId}.",
-                            cloudResourceId, environmentId);
-                    }
+                    _requestsPersistentSource?.DeleteTerraformInventoryProvenance(environmentId, deploymentResultId);
+                }
+                else if (provenanceRows.Count > 0 && remainingSameEnvProvenance.Count == 0)
+                {
+                    _requestsPersistentSource!.DeleteTerraformInventoryProvenance(environmentId, null);
                 }
 
-                foreach (var databaseId in databaseIds)
-                {
-                    try
-                    {
-                        _databasesPersistentSource.DetachAndDeleteDatabaseIfOrphaned(
-                            environmentId,
-                            databaseId,
-                            deploymentResultId);
-                    }
-                    catch (Exception ex)
-                    {
-                        exceptions.Add(ex);
-                        logger.LogWarning(ex,
-                            "Could not deregister database {DatabaseId} from environment {EnvironmentId}.",
-                            databaseId, environmentId);
-                    }
-                }
-
-                if (exceptions.Count > 0)
-                {
-                    throw new InvalidOperationException(
-                        $"Failed to deregister one or more resources for environment {environmentId}.",
-                        exceptions[0]);
-                }
-
-                _requestsPersistentSource?.DeleteTerraformInventoryProvenance(environmentId, deploymentResultId);
                 return 0;
             });
+        }
+
+        private IReadOnlyList<TerraformInventoryProvenanceApiModel> ResolveFallbackProvenance(
+            IReadOnlyList<TerraformInventoryProvenanceApiModel> allEnvironmentProvenance,
+            int deploymentResultId)
+        {
+            if (allEnvironmentProvenance.Count == 0)
+            {
+                return Array.Empty<TerraformInventoryProvenanceApiModel>();
+            }
+
+            var componentId = ResolveComponentIdForResult(deploymentResultId);
+            if (componentId.HasValue)
+            {
+                return allEnvironmentProvenance
+                    .Where(p => p.ComponentId == componentId.Value)
+                    .ToList();
+            }
+
+            return allEnvironmentProvenance;
+        }
+
+        private int? ResolveComponentIdForResult(int deploymentResultId)
+        {
+            var result = _requestsPersistentSource!.GetDeploymentResults(deploymentResultId);
+            if (result is not null && result.ComponentId > 0)
+            {
+                return result.ComponentId;
+            }
+
+            var receipt = _requestsPersistentSource!.GetTerraformDeploymentReceipt(deploymentResultId);
+            if (receipt is not null && receipt.ComponentId > 0)
+            {
+                return receipt.ComponentId;
+            }
+
+            return null;
+        }
+
+        private void AddEnvironmentLinkedResources(
+            int environmentId,
+            HashSet<int> cloudResourceIds,
+            HashSet<int> databaseIds)
+        {
+            var envCloudResources = _cloudResourcesPersistentSource.GetForEnvironmentId(environmentId)
+                ?? Array.Empty<CloudResourceApiModel>();
+            foreach (var resource in envCloudResources.Where(r => r.Id > 0))
+            {
+                cloudResourceIds.Add(resource.Id);
+            }
+
+            var envDatabases = _databasesPersistentSource.GetDatabasesForEnvId(environmentId)
+                ?? Array.Empty<DatabaseApiModel>();
+            foreach (var database in envDatabases.Where(d => d.Id > 0))
+            {
+                databaseIds.Add(database.Id);
+            }
+        }
+
+        private void DetachResources(
+            int environmentId,
+            int? deploymentResultId,
+            HashSet<int> cloudResourceIds,
+            HashSet<int> databaseIds)
+        {
+            var exceptions = new List<Exception>();
+
+            foreach (var cloudResourceId in cloudResourceIds)
+            {
+                try
+                {
+                    _cloudResourcesPersistentSource.DetachAndDeleteIfOrphaned(
+                        cloudResourceId,
+                        environmentId,
+                        deploymentResultId);
+                }
+                catch (Exception ex)
+                {
+                    exceptions.Add(ex);
+                    logger.LogWarning(ex,
+                        "Could not deregister cloud resource {CloudResourceId} from environment {EnvironmentId}.",
+                        cloudResourceId, environmentId);
+                }
+            }
+
+            foreach (var databaseId in databaseIds)
+            {
+                try
+                {
+                    _databasesPersistentSource.DetachAndDeleteDatabaseIfOrphaned(
+                        environmentId,
+                        databaseId,
+                        deploymentResultId);
+                }
+                catch (Exception ex)
+                {
+                    exceptions.Add(ex);
+                    logger.LogWarning(ex,
+                        "Could not deregister database {DatabaseId} from environment {EnvironmentId}.",
+                        databaseId, environmentId);
+                }
+            }
+
+            if (exceptions.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to deregister one or more resources for environment {environmentId}.",
+                    exceptions[0]);
+            }
         }
 
         public TerraformRegistrationOutcome RegisterAppliedResources(string appliedResourcesFilePath, string environmentName, string username,

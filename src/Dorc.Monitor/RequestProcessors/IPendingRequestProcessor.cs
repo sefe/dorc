@@ -6,4 +6,9 @@ namespace Dorc.Monitor.RequestProcessors
     {
         public void Execute(RequestToProcessDto requestToExecute, CancellationToken cancellationToken, ILoggerFactory loggerFactory);
     }
+
+    internal interface IAsyncPendingRequestProcessor : IPendingRequestProcessor
+    {
+        Task ExecuteAsync(RequestToProcessDto requestToExecute, CancellationToken cancellationToken, ILoggerFactory loggerFactory);
+    }
 }

@@ -1,8 +1,10 @@
+using Dorc.Core;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Terraform;
 using Dorc.Monitor.Notifications;
 using Dorc.Monitor.Notifications.Teams;
-﻿using Dorc.PersistentData.Sources;
+using Dorc.PersistentData.Sources;
 using Dorc.PersistentData.Sources.Interfaces;
 using Dorc.PersistentData.Security;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,9 +45,14 @@ namespace Dorc.Monitor.Registry
             collection.AddTransient<IConfigValuesPersistentSource, ConfigValuesPersistentSource>();
             collection.AddTransient<IScriptsAuditPersistentSource, ScriptsAuditPersistentSource>();
 
+            collection.AddTransient<IEphemeralTeardownPlanner, EphemeralTeardownPlanner>();
+            collection.AddSingleton<DeploymentRequestDetailSerializer>();
+
             collection.AddSingleton<ITeardownFailureAlertPublisher>(sp =>
-                new LoggingTeardownFailureAlertPublisher(
-                    sp.GetRequiredService<ILogger<LoggingTeardownFailureAlertPublisher>>(),
+            {
+                var alertLogger = sp.GetRequiredService<ILogger<LoggingTeardownFailureAlertPublisher>>();
+                return new LoggingTeardownFailureAlertPublisher(
+                    alertLogger,
                     (env, reason, ct) => LoggingTeardownFailureAlertPublisher.SendTeamsTeardownAlertAsync(
                         sp.GetService<ITeamsConversationClient>(),
                         sp.GetService<IActiveDirectorySearcher>(),
@@ -54,8 +61,10 @@ namespace Dorc.Monitor.Registry
                         reason,
                         ct,
                         sp.GetService<IDeploymentNotificationSink>(),
-                        sp.GetService<IDeploymentEventsPublisher>())));
-            collection.AddHostedService<EphemeralEnvironmentReaperService>();
+                        sp.GetService<IDeploymentEventsPublisher>(),
+                        alertLogger));
+            });
+            collection.AddHostedService<EphemeralEnvironmentReaper>();
         }
     }
 }

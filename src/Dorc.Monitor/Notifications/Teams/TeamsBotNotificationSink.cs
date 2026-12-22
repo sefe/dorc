@@ -15,6 +15,8 @@ namespace Dorc.Monitor.Notifications.Teams
     {
         private static readonly string[] DefaultNotifyOnStatuses = { "Completed", "Failed", "Errored" };
 
+        public bool UsesTeamsChannel => true;
+
         private readonly TeamsBotOptions _options;
         private readonly HashSet<string> _notifyOnStatuses;
         private readonly IActiveDirectorySearcher _directorySearcher;

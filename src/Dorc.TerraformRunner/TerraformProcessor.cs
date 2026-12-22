@@ -21,6 +21,7 @@ namespace Dorc.TerraformRunner
         private readonly ITerraformCodeSourceProviderFactory _codeSourceFactory;
         private readonly ITemplateCatalog _catalog;
         private readonly ITerraformStateBlobCleaner _stateBlobCleaner;
+        private readonly IParameterValidator _parameterValidator;
         private TerraformTemplateManifest? _manifest;
         private IReadOnlyDictionary<string, TerraformTemplateParameter> _parameters =
             new Dictionary<string, TerraformTemplateParameter>();
@@ -58,7 +59,8 @@ namespace Dorc.TerraformRunner
             ITemplateCatalog catalog,
             ITerraformCodeSourceProviderFactory codeSourceFactory,
             string? defaultSubscriptionId = null,
-            ITerraformStateBlobCleaner? stateBlobCleaner = null)
+            ITerraformStateBlobCleaner? stateBlobCleaner = null,
+            IParameterValidator? parameterValidator = null)
         {
             this.logger = logger;
             this._scriptGroupPipeClient = scriptGroupPipeClient;
@@ -66,6 +68,7 @@ namespace Dorc.TerraformRunner
             _catalog = catalog;
             this._defaultSubscriptionId = defaultSubscriptionId;
             this._stateBlobCleaner = stateBlobCleaner ?? new TerraformStateBlobCleaner(logger);
+            this._parameterValidator = parameterValidator ?? new ParameterValidator();
         }
 
         // Collects the cleartext values of the flagged-sensitive properties
@@ -243,28 +246,44 @@ namespace Dorc.TerraformRunner
                     effective[parameter.Name] = new VariableValue { Value = parameter.Default, Type = typeof(string) };
             }
 
-            var validator = new ParameterValidator();
             var resolvedInputs = effective.ToDictionary(
                 p => p.Key,
-                p => (string?)Convert.ToString(p.Value.Value, CultureInfo.InvariantCulture),
+                p => FormatParameterForValidation(p.Value.Value),
                 StringComparer.Ordinal);
 
             if (isEphemeral)
             {
-                resolvedInputs = validator.EnforceEphemeralInvariants(_manifest, resolvedInputs, isEphemeral: true)
+                resolvedInputs = _parameterValidator.EnforceEphemeralInvariants(_manifest, resolvedInputs, isEphemeral: true)
                     .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+
+                foreach (var staleKey in effective.Keys
+                    .Where(k => TierSizingProfileResolver.IsTerminationProtectionParameter(k)
+                                && !resolvedInputs.ContainsKey(k))
+                    .ToList())
+                {
+                    effective.Remove(staleKey);
+                }
+
                 foreach (var kvp in resolvedInputs)
                 {
-                    effective[kvp.Key] = new VariableValue { Value = kvp.Value, Type = typeof(string) };
+                    if (TierSizingProfileResolver.IsTerminationProtectionParameter(kvp.Key))
+                    {
+                        effective[kvp.Key] = new VariableValue { Value = kvp.Value, Type = typeof(bool) };
+                    }
                 }
             }
 
-            var validation = validator.Validate(_manifest, resolvedInputs, isEphemeral: isEphemeral, isProd: false);
+            var validation = _parameterValidator.Validate(_manifest, resolvedInputs, isEphemeral: isEphemeral, isProd: false);
             if (!validation.IsValid)
                 throw new InvalidOperationException("Invalid Terraform catalog inputs: " +
                     string.Join("; ", validation.Errors.Select(error => error.Message)));
             return effective;
         }
+
+        private static string? FormatParameterForValidation(object? value) =>
+            value is bool boolean
+                ? (boolean ? "true" : "false")
+                : Convert.ToString(value, CultureInfo.InvariantCulture);
 
         // Retained as a standalone diagnostic artifact as well as in the
         // required source snapshot. Apply uses the snapshot's copy only.

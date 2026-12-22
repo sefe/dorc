@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using System.Text.RegularExpressions;
+using Dorc.ApiModel;
 
 namespace Dorc.Terraform.Catalog
 {
@@ -76,6 +77,7 @@ namespace Dorc.Terraform.Catalog
                 ValidateEphemeralInvariants(suppliedValues, isProd, errors);
             }
 
+            ValidateHostIsolation(manifest, suppliedValues, errors);
             ValidateRequired(manifest, suppliedValues, errors);
             ValidateValues(manifest, suppliedValues, errors);
             ValidateUnknown(manifest, suppliedValues, errors);
@@ -146,6 +148,45 @@ namespace Dorc.Terraform.Catalog
                         $"Ephemeral environments require termination_protection = false and service_termination_protection = false; '{entry.Key}' cannot be true."));
                 }
             }
+        }
+
+        private static void ValidateHostIsolation(
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string?> supplied,
+            List<ParameterValidationError> errors)
+        {
+            var createService = ResolveEffectiveParameterValue(manifest, supplied, "create_service");
+            if (!string.Equals(createService, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var serviceName = ResolveEffectiveParameterValue(manifest, supplied, "service_name");
+            if (EphemeralEnvironmentPolicy.IsMultiTenantHostName(serviceName))
+            {
+                errors.Add(new ParameterValidationError(
+                    "create_service",
+                    ParameterValidationErrorKind.NotAllowed,
+                    $"Cannot set create_service = true when targeting multi-tenant host '{serviceName!.Trim()}'."));
+            }
+        }
+
+        private static string? ResolveEffectiveParameterValue(
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string?> supplied,
+            string parameterName)
+        {
+            foreach (var entry in supplied)
+            {
+                if (string.Equals(entry.Key, parameterName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return entry.Value;
+                }
+            }
+
+            var declared = manifest.Parameters.FirstOrDefault(
+                p => string.Equals(p.Name, parameterName, StringComparison.OrdinalIgnoreCase));
+            return declared?.Default;
         }
 
         private static void ValidateConflicts(

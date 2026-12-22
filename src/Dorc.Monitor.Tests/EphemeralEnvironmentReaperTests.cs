@@ -1,6 +1,7 @@
 using Dorc.ApiModel;
 using Dorc.Core;
 using Dorc.Core.HighAvailability;
+using Dorc.Core.Terraform;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -9,24 +10,29 @@ using NSubstitute;
 namespace Dorc.Monitor.Tests
 {
     [TestClass]
-    public class EphemeralEnvironmentReaperServiceTests
+    public class EphemeralEnvironmentReaperTests
     {
-        private ILogger<EphemeralEnvironmentReaperService> _logger = null!;
+        private ILogger<EphemeralEnvironmentReaper> _logger = null!;
         private IEnvironmentsPersistentSource _environmentsPersistentSource = null!;
         private IEnvironmentTemplatesPersistentSource _environmentTemplatesPersistentSource = null!;
         private IProjectsPersistentSource _projectsPersistentSource = null!;
         private IRequestsPersistentSource _requestsPersistentSource = null!;
         private IDistributedLockService _distributedLockService = null!;
+        private IEphemeralTeardownPlanner _teardownPlanner = null!;
 
         [TestInitialize]
         public void Setup()
         {
-            _logger = Substitute.For<ILogger<EphemeralEnvironmentReaperService>>();
+            _logger = Substitute.For<ILogger<EphemeralEnvironmentReaper>>();
             _environmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
             _environmentTemplatesPersistentSource = Substitute.For<IEnvironmentTemplatesPersistentSource>();
             _projectsPersistentSource = Substitute.For<IProjectsPersistentSource>();
             _requestsPersistentSource = Substitute.For<IRequestsPersistentSource>();
             _distributedLockService = Substitute.For<IDistributedLockService>();
+            _teardownPlanner = new EphemeralTeardownPlanner(
+                _projectsPersistentSource,
+                _environmentsPersistentSource,
+                _requestsPersistentSource);
 
             _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), Arg.Any<bool>())
                 .Returns(Array.Empty<EnvironmentApiModel>());
@@ -54,23 +60,32 @@ namespace Dorc.Monitor.Tests
                 .Returns(Array.Empty<DeploymentRequestApiModel>());
         }
 
+        private EphemeralEnvironmentReaper CreateSut(
+            TimeSpan? pollInterval = null,
+            ITeardownFailureAlertPublisher? alertPublisher = null)
+        {
+            return new EphemeralEnvironmentReaper(
+                _logger,
+                _environmentsPersistentSource,
+                _environmentTemplatesPersistentSource,
+                _teardownPlanner,
+                _requestsPersistentSource,
+                _distributedLockService,
+                pollInterval: pollInterval,
+                alertPublisher: alertPublisher);
+        }
+
         [TestMethod]
         public async Task ReapExpiredEnvironmentsAsync_WhenDistributedLockEnabledAndNotAcquired_SkipsTick()
         {
             _distributedLockService.IsEnabled.Returns(true);
             _distributedLockService.TryAcquireLockAsync(
-                EphemeralEnvironmentReaperService.ReaperLockKey,
-                EphemeralEnvironmentReaperService.ReaperLockLeaseTimeMs,
+                EphemeralEnvironmentReaper.ReaperLockKey,
+                EphemeralEnvironmentReaper.ReaperLockLeaseTimeMs,
                 Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<IDistributedLock?>(null));
 
-            using var sut = new EphemeralEnvironmentReaperService(
-                _logger,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _distributedLockService);
+            using var sut = CreateSut();
 
             await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
@@ -83,8 +98,8 @@ namespace Dorc.Monitor.Tests
             var lockHandle = Substitute.For<IDistributedLock>();
             _distributedLockService.IsEnabled.Returns(true);
             _distributedLockService.TryAcquireLockAsync(
-                EphemeralEnvironmentReaperService.ReaperLockKey,
-                EphemeralEnvironmentReaperService.ReaperLockLeaseTimeMs,
+                EphemeralEnvironmentReaper.ReaperLockKey,
+                EphemeralEnvironmentReaper.ReaperLockLeaseTimeMs,
                 Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<IDistributedLock?>(lockHandle));
 
@@ -203,23 +218,38 @@ namespace Dorc.Monitor.Tests
                 });
 
             var alerts = new List<(int Id, string Name, string Reason)>();
-            using var sut = new EphemeralEnvironmentReaperService(
-                _logger,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _distributedLockService)
-            {
-                OnTeardownFailedAlert = (env, reason) => alerts.Add((env.EnvironmentId, env.EnvironmentName, reason))
-            };
+            using var sut = CreateSut();
+            sut.OnTeardownFailedAlert = (env, reason) => alerts.Add((env.EnvironmentId, env.EnvironmentName, reason));
 
             await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
             // Verify request cancellations
-            _requestsPersistentSource.Received(1).UpdateRequestStatus(103, DeploymentRequestStatus.Cancelling, EphemeralEnvironmentReaperService.ReaperActor, Arg.Any<DateTimeOffset>());
-            _requestsPersistentSource.Received(1).UpdateRequestStatus(104, DeploymentRequestStatus.Cancelling, EphemeralEnvironmentReaperService.ReaperActor, Arg.Any<DateTimeOffset>());
-            _requestsPersistentSource.Received(1).UpdateRequestStatus(105, DeploymentRequestStatus.Cancelled, EphemeralEnvironmentReaperService.ReaperActor, Arg.Any<DateTimeOffset>());
+            _requestsPersistentSource.Received(1).UpdateRequestStatus(103, DeploymentRequestStatus.Cancelling, EphemeralEnvironmentReaper.ReaperActor, Arg.Any<DateTimeOffset>());
+            _requestsPersistentSource.Received(1).UpdateRequestStatus(104, DeploymentRequestStatus.Cancelling, EphemeralEnvironmentReaper.ReaperActor, Arg.Any<DateTimeOffset>());
+            _requestsPersistentSource.Received(1).UpdateRequestStatus(105, DeploymentRequestStatus.Cancelled, EphemeralEnvironmentReaper.ReaperActor, Arg.Any<DateTimeOffset>());
+
+            // PR Thread #1 (Fix #3): eph-with-template had active Running/Requesting non-destroy requests (103/104) transitioning to Cancelling,
+            // so teardown is deferred on tick 1 with RenewEphemeralTeardownClaim and NO destroy submitted yet.
+            Assert.IsNull(capturedSubmittedRequest);
+            _environmentsPersistentSource.Received(1).RenewEphemeralTeardownClaim(10, Arg.Any<DateTime>());
+            _environmentsPersistentSource.DidNotReceive().UpdateEphemeralState(10, EphemeralEnvironmentStates.TeardownFailed);
+
+            // Once 103/104 have settled on the next tick, reverse-order destroy IS submitted for eph-with-template
+            _requestsPersistentSource.GetRequestsWithStatus(
+                DeploymentRequestStatus.Pending,
+                DeploymentRequestStatus.Running,
+                DeploymentRequestStatus.Requesting,
+                DeploymentRequestStatus.WaitingConfirmation,
+                false)
+                .Returns(Array.Empty<DeploymentRequestApiModel>());
+            _requestsPersistentSource.GetRequestsWithStatus(
+                DeploymentRequestStatus.Confirmed,
+                DeploymentRequestStatus.Paused,
+                false)
+                .Returns(Array.Empty<DeploymentRequestApiModel>());
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { new EnvironmentApiModel { EnvironmentId = 10, EnvironmentName = "eph-with-template", IsEphemeral = true, EnvironmentIsProd = false, TemplateId = 3, EphemeralState = EphemeralEnvironmentStates.TearingDown } });
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
             // Verify reverse-order destroy submission for eph-with-template (including durable components)
             Assert.IsNotNull(capturedSubmittedRequest);
@@ -289,6 +319,8 @@ namespace Dorc.Monitor.Tests
             Assert.IsFalse(await LoggingTeardownFailureAlertPublisher.SendTeamsTeardownAlertAsync(teamsClient, adSearcher, new Dorc.Monitor.Notifications.Teams.TeamsBotOptions { Enabled = false }, externalFailedEnv, "r"));
             Assert.IsFalse(await LoggingTeardownFailureAlertPublisher.SendTeamsTeardownAlertAsync(teamsClient, adSearcher, teamsOpts, externalFailedEnv, "r"));
             var notifySvc = Substitute.For<Dorc.Monitor.Notifications.IDeploymentNotificationSink>();
+            notifySvc.IsActive.Returns(true);
+            notifySvc.UsesTeamsChannel.Returns(false);
             adSearcher.Search("throw@example.com").Returns<List<UserElementApiModel>>(_ => throw new InvalidOperationException("AD down"));
             Assert.IsFalse(await LoggingTeardownFailureAlertPublisher.SendTeamsTeardownAlertAsync(
                 teamsClient,
@@ -348,15 +380,7 @@ namespace Dorc.Monitor.Tests
 
             // Also cover OnTeardownFailedAlert == null branch, LoggingTeardownFailureAlertPublisher (with and without external sender), failed alert retry, and throwing alert publisher
             var loggingPublisher = new LoggingTeardownFailureAlertPublisher(Substitute.For<ILogger<LoggingTeardownFailureAlertPublisher>>());
-            var sutWithLoggingPublisher = new EphemeralEnvironmentReaperService(
-                _logger,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _distributedLockService,
-                TimeSpan.FromMilliseconds(5),
-                loggingPublisher);
+            using var sutWithLoggingPublisher = CreateSut(TimeSpan.FromMilliseconds(5), loggingPublisher);
             await sutWithLoggingPublisher.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
             // External sender returning true and false, and throwing
@@ -386,15 +410,7 @@ namespace Dorc.Monitor.Tests
                 });
             _environmentsPersistentSource.GetEphemeralEnvironments(null, EphemeralEnvironmentStates.TeardownFailed)
                 .Returns(new[] { externalFailedEnv });
-            var sutWithRetryPublisher = new EphemeralEnvironmentReaperService(
-                _logger,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _distributedLockService,
-                TimeSpan.FromMilliseconds(5),
-                retryPublisher);
+            using var sutWithRetryPublisher = CreateSut(TimeSpan.FromMilliseconds(5), retryPublisher);
             await sutWithRetryPublisher.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
             await sutWithRetryPublisher.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
             await sutWithRetryPublisher.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
@@ -404,15 +420,7 @@ namespace Dorc.Monitor.Tests
             throwingPublisher
                 .PublishTeardownFailureAlertAsync(Arg.Any<EnvironmentApiModel>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .Returns<Task<bool>>(_ => throw new InvalidOperationException("Alert failure"));
-            var sutWithThrowingPublisher = new EphemeralEnvironmentReaperService(
-                _logger,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _distributedLockService,
-                TimeSpan.FromMilliseconds(5),
-                throwingPublisher);
+            using var sutWithThrowingPublisher = CreateSut(TimeSpan.FromMilliseconds(5), throwingPublisher);
             await sutWithThrowingPublisher.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
         }
 
@@ -424,8 +432,8 @@ namespace Dorc.Monitor.Tests
             lockHandle.LockLostToken.Returns(_ => lockLostCts.Token);
             _distributedLockService.IsEnabled.Returns(true);
             _distributedLockService.TryAcquireLockAsync(
-                EphemeralEnvironmentReaperService.ReaperLockKey,
-                EphemeralEnvironmentReaperService.ReaperLockLeaseTimeMs,
+                EphemeralEnvironmentReaper.ReaperLockKey,
+                EphemeralEnvironmentReaper.ReaperLockLeaseTimeMs,
                 Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<IDistributedLock?>(lockHandle));
 
@@ -593,13 +601,7 @@ namespace Dorc.Monitor.Tests
             var submitted = new List<DeploymentRequest>();
             _requestsPersistentSource.SubmitRequest(Arg.Do<DeploymentRequest>(r => submitted.Add(r))).Returns(9001);
 
-            using var sut = new EphemeralEnvironmentReaperService(
-                _logger,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _distributedLockService);
+            using var sut = CreateSut();
 
             await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
 
@@ -655,20 +657,112 @@ namespace Dorc.Monitor.Tests
                     return Array.Empty<EnvironmentApiModel>();
                 });
 
-            using var sut = new EphemeralEnvironmentReaperService(
-                _logger,
-                _environmentsPersistentSource,
-                _environmentTemplatesPersistentSource,
-                _projectsPersistentSource,
-                _requestsPersistentSource,
-                _distributedLockService,
-                TimeSpan.FromMilliseconds(20));
+            using var sut = CreateSut(TimeSpan.FromMilliseconds(20));
 
             await sut.StartAsync(cts.Token);
             await Task.Delay(60);
             await sut.StopAsync(CancellationToken.None);
 
             Assert.IsTrue(callCount >= 2);
+        }
+
+        [TestMethod]
+        public async Task ReapExpiredEnvironmentsAsync_MultiProjectDestroy_AssignsSharedCorrelationIdAndBackfillsSiblingIds()
+        {
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 50,
+                EnvironmentName = "eph-multi-corr",
+                IsEphemeral = true,
+                EnvironmentIsProd = false
+            };
+            _environmentsPersistentSource.GetExpiredEphemeralEnvironments(Arg.Any<DateTime>(), true)
+                .Returns(new[] { env });
+            _environmentsPersistentSource.GetMappedProjects("eph-multi-corr").Returns(new[]
+            {
+                new ProjectApiModel { ProjectId = 1, ProjectName = "ProjA" },
+                new ProjectApiModel { ProjectId = 2, ProjectName = "ProjB" }
+            });
+            _projectsPersistentSource.GetComponentsForProject(1).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 10, ComponentName = "CompA", ComponentType = ComponentType.Terraform, IsEnabled = true }
+            });
+            _projectsPersistentSource.GetComponentsForProject(2).Returns(new[]
+            {
+                new ComponentApiModel { ComponentId = 20, ComponentName = "CompB", ComponentType = ComponentType.Terraform, IsEnabled = true }
+            });
+            _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(50).Returns(new[] { 10, 20 });
+            _requestsPersistentSource.GetProvisionedProjectsForComponent(50, 10).Returns(new[] { "ProjA" });
+            _requestsPersistentSource.GetProvisionedProjectsForComponent(50, 20).Returns(new[] { "ProjB" });
+
+            var submitted = new List<DeploymentRequest>();
+            var nextIds = new Queue<int>(new[] { 9001, 9005 }); // Non-adjacent interleaved IDs
+            _requestsPersistentSource.SubmitRequest(Arg.Do<DeploymentRequest>(r => submitted.Add(r)))
+                .Returns(_ => nextIds.Dequeue());
+            _requestsPersistentSource.GetRequest(9001).Returns(new DeploymentRequestApiModel
+            {
+                Id = 9001,
+                EnvironmentName = "eph-multi-corr",
+                RequestDetails = new DeploymentRequestDetailSerializer().Serialize(new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-multi-corr",
+                    Components = new List<string> { "CompB" },
+                    Properties = new List<PropertyPair>()
+                })
+            });
+
+            using var sut = CreateSut();
+            await sut.ReapExpiredEnvironmentsAsync(DateTime.UtcNow, CancellationToken.None);
+
+            Assert.HasCount(2, submitted);
+            var corr0 = new DeploymentRequestDetailSerializer().Deserialize(submitted[0].RequestDetails)
+                .Properties?.FirstOrDefault(p => p.Name == EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName)?.Value;
+            var corr1 = new DeploymentRequestDetailSerializer().Deserialize(submitted[1].RequestDetails)
+                .Properties?.FirstOrDefault(p => p.Name == EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName)?.Value;
+            Assert.IsFalse(string.IsNullOrWhiteSpace(corr0));
+            Assert.AreEqual(corr0, corr1);
+            _requestsPersistentSource.Received(1).UpdateRequestDetails(
+                9001,
+                Arg.Is<string>(xml => xml.Contains("<Value>9005</Value>", StringComparison.Ordinal)));
+        }
+
+        [TestMethod]
+        public async Task SendTeamsTeardownAlertAsync_WhenTeamsSendThrows_FallsBackToActiveNonTeamsSink()
+        {
+            var teamsClient = Substitute.For<Dorc.Monitor.Notifications.Teams.ITeamsConversationClient>();
+            var adSearcher = Substitute.For<Dorc.Core.Interfaces.IActiveDirectorySearcher>();
+            var teamsOpts = new Dorc.Monitor.Notifications.Teams.TeamsBotOptions { Enabled = true };
+            var fallbackSink = Substitute.For<Dorc.Monitor.Notifications.IDeploymentNotificationSink>();
+            fallbackSink.IsActive.Returns(true);
+            fallbackSink.UsesTeamsChannel.Returns(false);
+
+            adSearcher.GetUserData("owner@example.com").Returns(new UserElementApiModel { Pid = "S-1-5-21-99" });
+            teamsClient.CreateConversationAsync("S-1-5-21-99", Arg.Any<CancellationToken>())
+                .Returns<Task<string>>(_ => throw new InvalidOperationException("Teams outage"));
+
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 91,
+                EnvironmentName = "eph-teams-fallback",
+                Details = new EnvironmentDetailsApiModel { EnvironmentOwner = "owner@example.com" }
+            };
+
+            var delivered = await LoggingTeardownFailureAlertPublisher.SendTeamsTeardownAlertAsync(
+                teamsClient,
+                adSearcher,
+                teamsOpts,
+                env,
+                "destroy failed",
+                CancellationToken.None,
+                fallbackSink,
+                logger: Substitute.For<ILogger>());
+
+            Assert.IsTrue(delivered);
+            await fallbackSink.Received(1).NotifyRequestCompletedAsync(
+                Arg.Any<DeploymentRequestApiModel>(),
+                Arg.Any<string>(),
+                Arg.Any<DateTimeOffset>(),
+                Arg.Any<DateTimeOffset>());
         }
     }
 }

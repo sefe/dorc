@@ -545,12 +545,25 @@ namespace Dorc.Core.Tests
             templates[0].ValidationComponentIdsJson = "null";
             templates[0].Project = projects[0];
             templates[0].BaseEnvironment = environments[0];
-            var loadedWithBadJson = sut.GetTemplateById(1)!;
-            Assert.AreEqual(0, loadedWithBadJson.ProvisionComponentIds.Count);
-            Assert.AreEqual(0, loadedWithBadJson.ValidationComponentIds.Count);
+            var corruptEx = Assert.Throws<InvalidDataException>(() => sut.GetTemplateById(1));
+            StringAssert.Contains(corruptEx.Message, "1");
+            StringAssert.Contains(corruptEx.Message, "PR Smoke");
 
             templates[0].ProvisionComponentIdsJson = "";
-            Assert.AreEqual(0, sut.GetTemplateById(1)!.ProvisionComponentIds.Count);
+            var loadedWithEmptyJson = sut.GetTemplateById(1)!;
+            Assert.AreEqual(0, loadedWithEmptyJson.ProvisionComponentIds.Count);
+            Assert.AreEqual(0, loadedWithEmptyJson.ValidationComponentIds.Count);
+
+            // Missing project / base environment navigation fallback without null-forgiving crash
+            templates[0].Project = null!;
+            templates[0].BaseEnvironment = null!;
+            templates[0].ProjectId = 9999;
+            templates[0].BaseEnvironmentId = 9999;
+            var loadedWithMissingRefs = sut.GetTemplateById(1)!;
+            Assert.AreEqual(string.Empty, loadedWithMissingRefs.ProjectName);
+            Assert.IsNull(loadedWithMissingRefs.BaseEnvironmentName);
+            templates[0].ProjectId = 1;
+            templates[0].BaseEnvironmentId = 10;
 
             var updated = sut.UpdateTemplate(new EnvironmentTemplateApiModel
             {
@@ -578,7 +591,7 @@ namespace Dorc.Core.Tests
             }, "explicit-user");
             Assert.AreEqual("explicit-user", second.CreatedBy);
 
-            // DeleteTemplate
+            // DeleteTemplate (without DatabaseFacade and with DatabaseFacade transaction)
             Assert.IsFalse(sut.DeleteTemplate(999));
             var activeEph = new Environment { Id = 13, Name = "Eph Active", IsEphemeral = true, EphemeralState = EphemeralEnvironmentStates.Ready, TemplateId = 1 };
             environments.Add(activeEph);
@@ -587,6 +600,13 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(sut.DeleteTemplate(1));
             Assert.IsNull(environments.Single(e => e.Id == 12).TemplateId);
             Assert.IsNull(activeEph.TemplateId);
+
+            using var txDummyContext = CreateContextWithoutEnsureCreated();
+            var txFacade = new TestDatabaseFacade(txDummyContext);
+            context.ChangeTracker.Returns(txDummyContext.ChangeTracker);
+            context.Database.Returns(txFacade);
+            Assert.IsFalse(sut.DeleteTemplate(999));
+            Assert.IsTrue(sut.DeleteTemplate(second.Id));
         }
 
         [TestMethod]
@@ -634,7 +654,8 @@ namespace Dorc.Core.Tests
             };
             var provenances = new List<TerraformInventoryProvenance>
             {
-                new() { ComponentId = 10, EnvironmentId = 102, CloudResourceId = 50 },
+                new() { ComponentId = 10, EnvironmentId = 102, CloudResourceId = 50, DatabaseId = 1 },
+                new() { ComponentId = 10, EnvironmentId = 102, CloudResourceId = 0, DatabaseId = 0 },
                 new() { ComponentId = 10, EnvironmentId = 1, CloudResourceId = 52, DatabaseId = 5 }
             };
             var compStatuses = new List<EnvironmentComponentStatus>
@@ -647,7 +668,9 @@ namespace Dorc.Core.Tests
                 ObjectId = Guid.Parse("11111111-2222-3333-4444-555555555555"),
                 Name = "owner-user",
                 Pid = "pid-owner",
+#pragma warning disable CS0618
                 Sid = "S-1-5-21-999",
+#pragma warning restore CS0618
                 Allow = (int)AccessLevel.Owner
             };
             var accessControls = new List<AccessControl> { ownerAc };
@@ -655,16 +678,18 @@ namespace Dorc.Core.Tests
             var sharedCr = new CloudResource { Id = 51, Name = "cr-shared" };
             var provCr = new CloudResource { Id = 52, Name = "cr-prov" };
             var unrefCr = new CloudResource { Id = 50, Name = "cr1" };
+            var manualCr = new CloudResource { Id = 53, Name = "cr-manual-global" };
             var sharedDb = new Dorc.PersistentData.Model.Database { Id = 2, Name = "db-shared" };
             var projSourceDb = new Dorc.PersistentData.Model.Database { Id = 3, Name = "db-proj-source" };
             var userMappedDb = new Dorc.PersistentData.Model.Database { Id = 4, Name = "db-user-map" };
             var provDb = new Dorc.PersistentData.Model.Database { Id = 5, Name = "db-prov" };
             var unrefDb = new Dorc.PersistentData.Model.Database { Id = 1, Name = "db1" };
+            var manualDb = new Dorc.PersistentData.Model.Database { Id = 6, Name = "db-manual-global" };
             project.SourceDatabaseId = 3;
             parentEnv.CloudResources = new List<CloudResource> { sharedCr };
             parentEnv.Databases = new List<Dorc.PersistentData.Model.Database> { sharedDb };
-            var cloudResourcesList = new List<CloudResource> { unrefCr, sharedCr, provCr };
-            var databasesList = new List<Dorc.PersistentData.Model.Database> { unrefDb, sharedDb, projSourceDb, userMappedDb, provDb };
+            var cloudResourcesList = new List<CloudResource> { unrefCr, sharedCr, provCr, manualCr };
+            var databasesList = new List<Dorc.PersistentData.Model.Database> { unrefDb, sharedDb, projSourceDb, userMappedDb, provDb, manualDb };
             var environmentUsersList = new List<EnvironmentUser>
             {
                 new() { DbId = 4, UserId = 1, PermissionId = 1 }
@@ -682,8 +707,8 @@ namespace Dorc.Core.Tests
                 EphemeralState = EphemeralEnvironmentStates.Ready,
                 ChildEnvironments = new List<Environment>(),
                 AccessControls = new List<AccessControl> { ownerAc },
-                CloudResources = new List<CloudResource> { unrefCr, sharedCr, provCr },
-                Databases = new List<Dorc.PersistentData.Model.Database> { unrefDb, sharedDb, projSourceDb, userMappedDb, provDb },
+                CloudResources = new List<CloudResource> { unrefCr, sharedCr, provCr, manualCr },
+                Databases = new List<Dorc.PersistentData.Model.Database> { unrefDb, sharedDb, projSourceDb, userMappedDb, provDb, manualDb },
                 Projects = new List<Project> { project },
                 ComponentStatus = compStatuses
             });
@@ -721,6 +746,9 @@ namespace Dorc.Core.Tests
             context.AccessControls.Returns(accessControlsSet);
             context.PropertyValues.Returns(propertyValuesSet);
             context.PropertyValueFilters.Returns(propertyValueFiltersSet);
+            var earlyRequests = new List<DeploymentRequest>();
+            var earlyRequestsSet = CreateMockDbSet(earlyRequests);
+            context.DeploymentRequests.Returns(earlyRequestsSet);
 
             var factory = Substitute.For<IDeploymentContextFactory>();
             factory.GetContext().Returns(_ => context);
@@ -775,11 +803,13 @@ namespace Dorc.Core.Tests
             claimsReader.GetSidsForUser(regularUser).Returns(new List<string> { "pid-owner" });
             Assert.IsNotNull(sut.GetEnvironment(102, regularUser));
             var regularEphList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
+            Assert.AreEqual(1, regularEphList.Count);
             Assert.IsTrue(regularEphList.Single(e => e.EnvironmentId == 102).UserEditable);
 
-            // Also coverPid == userId, Pid == null, Deny != 0, and non-ClaimsPrincipal user with null SIDs
+            // Also cover Pid == userId, Pid == null, Deny != 0, ReadSecrets, and non-ClaimsPrincipal user with null SIDs
             claimsReader.GetSidsForUser(regularUser).Returns(new List<string>());
             var pidByUserIdList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
+            Assert.AreEqual(1, pidByUserIdList.Count);
             Assert.IsTrue(pidByUserIdList.Single(e => e.EnvironmentId == 102).IsOwner);
 
             ownerAc.Pid = null;
@@ -787,29 +817,38 @@ namespace Dorc.Core.Tests
             ownerAc.Deny = 1;
             claimsReader.GetSidsForUser(regularUser).Returns(new List<string> { "S-1-5-21-999" });
             var deniedList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
-            Assert.IsFalse(deniedList.Single(e => e.EnvironmentId == 102).IsOwner);
+            Assert.AreEqual(0, deniedList.Count);
+#pragma warning disable CS0618
             ownerAc.Sid = "S-1-5-21-other";
             var nullPidNoSidList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
-            Assert.IsFalse(nullPidNoSidList.Single(e => e.EnvironmentId == 102).IsOwner);
+            Assert.AreEqual(0, nullPidNoSidList.Count);
             ownerAc.Sid = "S-1-5-21-999";
             ownerAc.Deny = 0;
             var writeOnlyList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
+            Assert.AreEqual(1, writeOnlyList.Count);
             Assert.IsTrue(writeOnlyList.Single(e => e.EnvironmentId == 102).UserEditable);
+            ownerAc.Allow = (int)AccessLevel.ReadSecrets;
+            var readSecretsList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
+            Assert.AreEqual(1, readSecretsList.Count);
+            Assert.IsFalse(readSecretsList.Single(e => e.EnvironmentId == 102).UserEditable);
+            ownerAc.Allow = (int)AccessLevel.Write;
             ownerAc.Sid = "S-1-5-21-other";
             ownerAc.Pid = "S-1-5-21-999";
             var pidInSidsList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
+            Assert.AreEqual(1, pidInSidsList.Count);
             Assert.IsTrue(pidInSidsList.Single(e => e.EnvironmentId == 102).UserEditable);
             ownerAc.Sid = "S-1-5-21-other";
             ownerAc.Pid = "pid-not-matching";
             var noMatchList = sut.GetEphemeralEnvironments(projectId: 5, user: regularUser).ToList();
-            Assert.IsFalse(noMatchList.Single(e => e.EnvironmentId == 102).IsOwner);
+            Assert.AreEqual(0, noMatchList.Count);
             ownerAc.Sid = "S-1-5-21-999";
+#pragma warning restore CS0618
             ownerAc.Pid = "pid-owner";
             ownerAc.Allow = (int)AccessLevel.Owner;
 
             var genericPrincipal = Substitute.For<IPrincipal>();
             claimsReader.GetSidsForUser(genericPrincipal).Returns((List<string>)null!);
-            Assert.AreEqual(2, sut.GetEphemeralEnvironments(projectId: 5, user: genericPrincipal).Count());
+            Assert.AreEqual(0, sut.GetEphemeralEnvironments(projectId: 5, user: genericPrincipal).Count());
             Assert.IsNotNull(sut.GetEnvironment("eph-active", genericPrincipal));
 
             // CreateEnvironment populates Owner ACL PID/SID from user claims and honors template MaxTtlMinutes up to 10080
@@ -858,7 +897,9 @@ namespace Dorc.Core.Tests
             }, regularUser);
             Assert.IsNotNull(createdSidModel);
             var createdSidEntity = environments.Single(e => e.Name == "eph-created-sid");
+#pragma warning disable CS0618
             Assert.AreEqual("S-1-5-21-777", createdSidEntity.AccessControls.First().Sid);
+#pragma warning restore CS0618
             Assert.AreEqual("owner-user", createdSidEntity.AccessControls.First().Name);
 
             claimsReader.GetUserId(adminUser).Returns(string.Empty);
@@ -926,7 +967,11 @@ namespace Dorc.Core.Tests
             Assert.IsFalse(sut.TryClaimExpiredEphemeralEnvironmentForTeardown(1, nowUtc)); // non-ephemeral
             Assert.IsFalse(sut.TryClaimExpiredEphemeralEnvironmentForTeardown(102, nowUtc)); // future expiry
             Assert.IsFalse(sut.TryClaimExpiredEphemeralEnvironmentForTeardown(101, nowUtc)); // already TearingDown
+            earlyRequests.Add(new DeploymentRequest { Id = 8801, Environment = "eph-tearing-down", Status = "Running" });
+            Assert.IsFalse(sut.TryClaimExpiredEphemeralEnvironmentForTeardown(101, nowUtc, allowReclaimStrandedTearingDown: true)); // blocked by active request
+            earlyRequests[0].Status = "Complete";
             Assert.IsTrue(sut.TryClaimExpiredEphemeralEnvironmentForTeardown(101, nowUtc, allowReclaimStrandedTearingDown: true)); // reclaim stranded TearingDown
+            earlyRequests.Clear();
             Assert.IsFalse(sut.TryClaimEphemeralEnvironmentForTeardown(101, requireExpired: false, nowUtc, out _, allowReclaimStrandedTearingDown: true)); // blocked by 2-minute lease
             var eph101Sentinel = environments.Single(e => e.Id == 101);
             eph101Sentinel.ExpiresAtUtc = DateTime.UnixEpoch;
@@ -1046,11 +1091,13 @@ namespace Dorc.Core.Tests
             Assert.IsFalse(cloudResourcesList.Any(c => c.Id == 50));
             Assert.IsTrue(cloudResourcesList.Any(c => c.Id == 51));
             Assert.IsTrue(cloudResourcesList.Any(c => c.Id == 52));
+            Assert.IsTrue(cloudResourcesList.Any(c => c.Id == 53));
             Assert.IsFalse(databasesList.Any(d => d.Id == 1));
             Assert.IsTrue(databasesList.Any(d => d.Id == 2));
             Assert.IsTrue(databasesList.Any(d => d.Id == 3));
             Assert.IsTrue(databasesList.Any(d => d.Id == 4));
             Assert.IsTrue(databasesList.Any(d => d.Id == 5));
+            Assert.IsTrue(databasesList.Any(d => d.Id == 6));
 
             // Also cover relational branch of DeleteEnvironmentInternal and TryClaimEphemeralEnvironmentForTeardown(requireExpired: false)
             environments.Add(new Environment
@@ -1121,6 +1168,8 @@ namespace Dorc.Core.Tests
             Assert.Throws<InvalidOperationException>(() => sut.ExtendEphemeralTtl("eph-tearing-down", DateTime.UtcNow.AddMinutes(30), 60));
             eph101.EphemeralState = EphemeralEnvironmentStates.TearingDown;
 
+            eph100.ExpiresAtUtc = DateTime.UtcNow.AddMinutes(40);
+            Assert.Throws<ArgumentException>(() => sut.ExtendEphemeralTtl(100, DateTime.UtcNow.AddMinutes(30), 120));
             var extended = sut.ExtendEphemeralTtl(100, DateTime.UtcNow.AddMinutes(45), 120);
             Assert.IsNotNull(extended);
             Assert.IsNull(sut.ExtendEphemeralTtl("eph-active", DateTime.UtcNow.AddMinutes(50), 120, adminUser, expectedEnvironmentId: 999));
@@ -1145,7 +1194,21 @@ namespace Dorc.Core.Tests
             Assert.Throws<ArgumentException>(() =>
                 sut.ExtendEphemeralTtl("eph-active", DateTime.UtcNow.AddMinutes(30), 120, adminUser, expectedEnvironmentId: 100, additionalMinutes: 30));
 
-            // DeleteEnvironment blocks active ephemeral environments and permits non-ephemeral / TornDown / Admin+TeardownFailed environments past the guard
+            // ExtendEphemeralTtl rejects shortening explicit newExpiresAtUtc <= current.ExpiresAtUtc
+            eph100.ExpiresAtUtc = DateTime.UtcNow.AddMinutes(60);
+            Assert.Throws<ArgumentException>(() =>
+                sut.ExtendEphemeralTtl("eph-active", DateTime.UtcNow.AddMinutes(30), 120, adminUser, expectedEnvironmentId: 100));
+            Assert.Throws<ArgumentException>(() =>
+                sut.ExtendEphemeralTtl("eph-active", eph100.ExpiresAtUtc.Value, 120, adminUser, expectedEnvironmentId: 100));
+
+            // RenewEphemeralTeardownClaim heartbeat
+            Assert.IsFalse(sut.RenewEphemeralTeardownClaim(0, DateTime.UtcNow));
+            Assert.IsFalse(sut.RenewEphemeralTeardownClaim(100, DateTime.UtcNow)); // Ready, not TearingDown
+            var heartbeatUtc = DateTime.UtcNow.AddMinutes(10);
+            Assert.IsTrue(sut.RenewEphemeralTeardownClaim(101, heartbeatUtc));
+            Assert.AreEqual(heartbeatUtc, eph101.LastUpdate);
+
+            // DeleteEnvironment blocks active ephemeral AND TeardownFailed environments (even for admins); permits non-ephemeral / TornDown past the guard
             var activeDelEx = Assert.Throws<InvalidOperationException>(() =>
                 sut.DeleteEnvironment(new EnvironmentApiModel { EnvironmentName = "eph-active" }, adminUser));
             StringAssert.Contains(activeDelEx.Message, "cannot be deleted directly");
@@ -1159,7 +1222,7 @@ namespace Dorc.Core.Tests
             eph101.EphemeralState = EphemeralEnvironmentStates.TeardownFailed;
             var adminFailedDelEx = Assert.Throws<InvalidOperationException>(() =>
                 sut.DeleteEnvironment(new EnvironmentApiModel { EnvironmentName = "eph-tearing-down" }, adminUser));
-            StringAssert.Contains(adminFailedDelEx.Message, "ExecuteDelete");
+            StringAssert.Contains(adminFailedDelEx.Message, "cannot be deleted directly");
             roleChecker.IsAdmin(Arg.Any<IPrincipal>()).Returns(false);
             objectFilter.HasPrivilege(Arg.Any<Environment>(), Arg.Any<IPrincipal>(), AccessLevel.Owner).Returns(true);
             var nonAdminFailedDelEx = Assert.Throws<InvalidOperationException>(() =>
@@ -2390,7 +2453,7 @@ namespace Dorc.Core.Tests
                 Components = "ActiveCatComp|DeletedTerraformComp",
                 RequestDetails = destroyXml,
                 RequestedTime = null,
-                UserName = null
+                UserName = null!
             });
             Assert.IsTrue(submittedDestroyId > 0);
 
@@ -2433,39 +2496,8 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(1, capturedExplicitActive.Count);
             Assert.AreEqual(17, capturedExplicitActive[0].ComponentId);
 
-            var collidedTombstone = RequestsPersistentSource.EnsureComponentRowExists(context, 99, tfDefJson);
-            Assert.AreEqual("DeletedTerraformComp (deleted-99)", collidedTombstone.Name);
-
-            var longCompName = new string('X', 64);
-            var existingComponents = new List<Component>
-            {
-                activeCatCompEntity,
-                new() { Id = 97, Name = longCompName, ComponentType = ComponentType.Terraform }
-            };
-            componentsSet = CreateMockDbSet(existingComponents, expressionOverride: ((IQueryable<Component>)dummyContext.Components).Expression);
-            context.Components.Returns(_ => componentsSet);
-            var longDefJson = System.Text.Json.JsonSerializer.Serialize(new ComponentApiModel
-            {
-                ComponentId = 98,
-                ComponentName = longCompName,
-                ComponentType = ComponentType.Terraform,
-                TerraformSourceType = TerraformSourceType.Catalog,
-                TerraformTemplateName = "azure-vnet",
-                TerraformTemplateVersion = "2.0.0",
-                IsEnabled = true
-            });
-            var longCollidedTombstone = RequestsPersistentSource.EnsureComponentRowExists(context, 98, longDefJson);
-            Assert.AreEqual(64, longCollidedTombstone.Name.Length);
-            Assert.IsTrue(longCollidedTombstone.Name.EndsWith(" (deleted-98)", StringComparison.Ordinal));
-
-            var nullNameDefJson = System.Text.Json.JsonSerializer.Serialize(new ComponentApiModel
-            {
-                ComponentId = 96,
-                ComponentName = null,
-                ComponentType = ComponentType.Terraform
-            });
-            var nullNameTombstone = RequestsPersistentSource.EnsureComponentRowExists(context, 96, nullNameDefJson);
-            Assert.AreEqual(string.Empty, nullNameTombstone.Name);
+            // Historical component capture does NOT resurrect or mutate deleted rows in [deploy].[Component]
+            Assert.IsFalse(context.Components.Any(c => c.Id == 7));
 
             // 9. GetProvisionedRequestPropertiesForEnvironment & RequestPropertyRedaction component-scoped names
             var tombstoneCompEntity = new Component { Id = 19, Name = "TombComp (deleted-19)", ComponentType = ComponentType.Terraform, IsEnabled = true };

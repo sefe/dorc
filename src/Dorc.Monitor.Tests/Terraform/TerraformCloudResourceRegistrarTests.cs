@@ -596,7 +596,16 @@ namespace Dorc.Monitor.Tests.Terraform
         public void DeregisterEnvironmentResources_WhenScopedToResultWithEmptyProvenance_ReturnsWithoutTouchingEnvironmentResources()
         {
             var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.GetDeploymentResults(88).Returns(new DeploymentResultApiModel { Id = 88, ComponentId = 88 });
             requests.GetTerraformInventoryForEnvironment(2598, 88).Returns(Array.Empty<TerraformInventoryProvenanceApiModel>());
+            requests.GetTerraformInventoryForEnvironment(2598, null).Returns(new[]
+            {
+                new TerraformInventoryProvenanceApiModel
+                {
+                    ComponentId = 99,
+                    CloudResourceId = 500
+                }
+            });
             var registrar = new TerraformCloudResourceRegistrar(
                 Substitute.For<ILogger>(), _cloudResources, _audit, _environments, _databases, requests);
 

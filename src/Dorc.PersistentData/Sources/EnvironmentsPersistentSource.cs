@@ -85,7 +85,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             using (var context = contextFactory.GetContext())
             {
                 var environment = EnvironmentUnifier.GetEnvironment(context, environmentId);
-                return environment == null ? null : MapToEnvironmentApiModel(environment, false, false);
+                return environment is null ? null : MapToEnvironmentApiModel(environment, false, false);
             }
         }
 
@@ -619,38 +619,38 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     throw new ArgumentException("EnvironmentName not set");
                 }
 
-                var environment = EnvironmentUnifier.GetEnvironment(context, env.EnvironmentName);
-                if (environment != null && env.IsEphemeral)
+                ExecuteSerializable(context, () =>
                 {
-                    throw new InvalidOperationException($"Environment '{env.EnvironmentName}' already exists.");
-                }
-
-                if (environment == null)
-                {
-                    var e = new Environment()
+                    var environment = EnvironmentUnifier.GetEnvironment(context, env.EnvironmentName);
+                    if (environment is not null && env.IsEphemeral)
                     {
-                        ObjectId = Guid.NewGuid()
-                    };
-
-                    env.Details ??= new EnvironmentDetailsApiModel();
-                    string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    string fallbackOwnerId = user is not null ? _claimsPrincipalReader.GetUserId(user) : string.Empty;
-                    if (string.IsNullOrWhiteSpace(fallbackOwnerId) && user is not null)
-                    {
-                        fallbackOwnerId = user.FindFirst(ClaimTypes.Sid)?.Value ?? user.FindFirst("oid")?.Value ?? string.Empty;
-                    }
-                    if (string.IsNullOrWhiteSpace(env.Details.EnvironmentOwnerId) && !string.IsNullOrWhiteSpace(fallbackOwnerId))
-                    {
-                        env.Details.EnvironmentOwnerId = fallbackOwnerId;
-                    }
-                    string fallbackOwnerName = _claimsPrincipalReader.GetUserLogin(user);
-                    if (string.IsNullOrWhiteSpace(fallbackOwnerName))
-                    {
-                        fallbackOwnerName = username;
+                        throw new InvalidOperationException($"Environment '{env.EnvironmentName}' already exists.");
                     }
 
-                    lock (EnvironmentTemplatesPersistentSource.TemplateReferenceSyncRoot)
+                    if (environment is null)
                     {
+                        var e = new Environment()
+                        {
+                            ObjectId = Guid.NewGuid()
+                        };
+
+                        env.Details ??= new EnvironmentDetailsApiModel();
+                        string username = _claimsPrincipalReader.GetUserFullDomainName(user);
+                        string fallbackOwnerId = user is not null ? _claimsPrincipalReader.GetUserId(user) : string.Empty;
+                        if (string.IsNullOrWhiteSpace(fallbackOwnerId) && user is not null)
+                        {
+                            fallbackOwnerId = user.FindFirst(ClaimTypes.Sid)?.Value ?? user.FindFirst("oid")?.Value ?? string.Empty;
+                        }
+                        if (string.IsNullOrWhiteSpace(env.Details.EnvironmentOwnerId) && !string.IsNullOrWhiteSpace(fallbackOwnerId))
+                        {
+                            env.Details.EnvironmentOwnerId = fallbackOwnerId;
+                        }
+                        string fallbackOwnerName = user is not null ? _claimsPrincipalReader.GetUserLogin(user) : string.Empty;
+                        if (string.IsNullOrWhiteSpace(fallbackOwnerName))
+                        {
+                            fallbackOwnerName = username;
+                        }
+
                         int maxTtlMinutes = 1440;
                         int defaultTtlMinutes = 240;
                         if (env.IsEphemeral && env.TemplateId.HasValue)
@@ -677,7 +677,9 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
 
                         context.SaveChanges();
                     }
-                }
+
+                    return true;
+                });
 
                 return GetEnvironment(env.EnvironmentName, user);
             }
@@ -692,45 +694,50 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
 
             using (var context = contextFactory.GetContext())
             {
-                var environment = EnvironmentUnifier.GetFullEnvironment(context, env.EnvironmentId);
-                if (env.EnvironmentName != environment.Name)
+                ExecuteSerializable(context, () =>
                 {
-                    if (environment.IsEphemeral)
-                        throw new InvalidOperationException($"Ephemeral environment '{environment.Name}' cannot be renamed because its Terraform state key is bound to its name.");
-
-                    string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.Name,
-                        env.EnvironmentName, username, "Env Name Update", "Environment Name Updated to " + env.EnvironmentName + " from " + environment.Name, context);
-
-                    // Need to also update the env properties
-                    propertyValuesPersistentSource.ReassignPropertyValues(context, environment, env.EnvironmentName);
-                }
-                if (env.EnvironmentSecure != environment.Secure)
-                {
-                    string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.Secure.ToString(),
-                        env.EnvironmentSecure.ToString(), username, "Env Secure Update", "Environment IsSecure Updated to " + env.EnvironmentSecure + " from " + environment.Secure, context);
-                }
-                if (env.EnvironmentIsProd != environment.IsProd)
-                {
-                    if (env.EnvironmentIsProd && !environment.IsEphemeral &&
-                        context.Environments.Any(e =>
-                            e.ParentId == environment.Id &&
-                            e.IsEphemeral &&
-                            e.EphemeralState != EphemeralEnvironmentStates.TornDown))
+                    var environment = EnvironmentUnifier.GetFullEnvironment(context, env.EnvironmentId)
+                        ?? throw new InvalidOperationException($"Environment {env.EnvironmentId} not found.");
+                    if (env.EnvironmentName != environment.Name)
                     {
-                        throw new InvalidOperationException(
-                            $"Environment '{environment.Name}' cannot be marked as production while it has active ephemeral child environments.");
+                        if (environment.IsEphemeral)
+                            throw new InvalidOperationException($"Ephemeral environment '{environment.Name}' cannot be renamed because its Terraform state key is bound to its name.");
+
+                        string username = _claimsPrincipalReader.GetUserFullDomainName(user);
+                        EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.Name,
+                            env.EnvironmentName, username, "Env Name Update", "Environment Name Updated to " + env.EnvironmentName + " from " + environment.Name, context);
+
+                        // Need to also update the env properties
+                        propertyValuesPersistentSource.ReassignPropertyValues(context, environment, env.EnvironmentName);
+                    }
+                    if (env.EnvironmentSecure != environment.Secure)
+                    {
+                        string username = _claimsPrincipalReader.GetUserFullDomainName(user);
+                        EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.Secure.ToString(),
+                            env.EnvironmentSecure.ToString(), username, "Env Secure Update", "Environment IsSecure Updated to " + env.EnvironmentSecure + " from " + environment.Secure, context);
+                    }
+                    if (env.EnvironmentIsProd != environment.IsProd)
+                    {
+                        if (env.EnvironmentIsProd && !environment.IsEphemeral &&
+                            context.Environments.Any(e =>
+                                e.ParentId == environment.Id &&
+                                e.IsEphemeral &&
+                                e.EphemeralState != EphemeralEnvironmentStates.TornDown))
+                        {
+                            throw new InvalidOperationException(
+                                $"Environment '{environment.Name}' cannot be marked as production while it has active ephemeral child environments.");
+                        }
+
+                        string username = _claimsPrincipalReader.GetUserFullDomainName(user);
+                        EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.IsProd.ToString(),
+                            env.EnvironmentIsProd.ToString(), username, "Env IsProd Update", "Environment IsProd Updated to " + env.EnvironmentIsProd + " from " + environment.IsProd, context);
                     }
 
-                    string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                    EnvironmentHistoryPersistentSource.AddHistoryAction(environment, environment.IsProd.ToString(),
-                        env.EnvironmentIsProd.ToString(), username, "Env IsProd Update", "Environment IsProd Updated to " + env.EnvironmentIsProd + " from " + environment.IsProd, context);
-                }
+                    MapToEnvironment(env, environment);
 
-                MapToEnvironment(env, environment);
-
-                context.SaveChanges();
+                    context.SaveChanges();
+                    return true;
+                });
 
                 return GetEnvironment(env.EnvironmentName, user);
             }
@@ -771,8 +778,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                                 throw new UnauthorizedAccessException($"User does not have permission to delete environment '{environment.Name}'");
 
                             if (environment.IsEphemeral &&
-                                !string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase) &&
-                                !(string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase) && _rolePrivilegesChecker.IsAdmin(principal)))
+                                !string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase))
                                 throw new InvalidOperationException($"Active ephemeral environment '{environment.Name}' cannot be deleted directly without running ephemeral teardown first.");
 
                             var username = _claimsPrincipalReader.GetUserFullDomainName(principal);
@@ -997,7 +1003,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                         .Include(e => e.ApiRegistrations)
                         .SingleOrDefault(e => e.Id == environmentId);
 
-                    if (environment == null)
+                    if (environment is null)
                         return false;
 
                     if (!environment.IsEphemeral || environment.IsProd)
@@ -1057,6 +1063,14 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     var provenanceRows = context.TerraformInventoryProvenance
                         .Where(p => p.EnvironmentId == environment.Id)
                         .ToList();
+                    var provenancedCloudResourceIds = provenanceRows
+                        .Where(p => p.CloudResourceId > 0)
+                        .Select(p => p.CloudResourceId)
+                        .ToHashSet();
+                    var provenancedDatabaseIds = provenanceRows
+                        .Where(p => p.DatabaseId.HasValue && p.DatabaseId.Value > 0)
+                        .Select(p => p.DatabaseId!.Value)
+                        .ToHashSet();
                     context.TerraformInventoryProvenance.RemoveRange(provenanceRows);
 
                     var accessControls = context.AccessControls
@@ -1071,7 +1085,8 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     environment.Databases.Clear();
                     foreach (var cr in candidateCloudResources)
                     {
-                        if (!context.Environments.Any(e => e.Id != environment.Id && e.CloudResources.Any(c => c.Id == cr.Id)) &&
+                        if (provenancedCloudResourceIds.Contains(cr.Id) &&
+                            !context.Environments.Any(e => e.Id != environment.Id && e.CloudResources.Any(c => c.Id == cr.Id)) &&
                             !context.TerraformInventoryProvenance.Any(p => p.EnvironmentId != environment.Id && p.CloudResourceId == cr.Id))
                         {
                             context.CloudResources.Remove(cr);
@@ -1079,7 +1094,8 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     }
                     foreach (var db in candidateDatabases)
                     {
-                        if (!context.Environments.Any(e => e.Id != environment.Id && e.Databases.Any(d => d.Id == db.Id)) &&
+                        if (provenancedDatabaseIds.Contains(db.Id) &&
+                            !context.Environments.Any(e => e.Id != environment.Id && e.Databases.Any(d => d.Id == db.Id)) &&
                             !context.Projects.Any(p => p.SourceDatabaseId == db.Id) &&
                             !context.EnvironmentUsers.Any(eu => eu.DbId == db.Id) &&
                             !context.TerraformInventoryProvenance.Any(p => p.EnvironmentId != environment.Id && p.DatabaseId == db.Id))
@@ -1346,66 +1362,70 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
         {
             using (var context = contextFactory.GetContext())
             {
-                var childEnv = EnvironmentUnifier.GetEnvironment(context, childEnvId);
-
-                if (childEnv is null)
-                    throw new ArgumentException("Child environment not found.");
-
-                string username = _claimsPrincipalReader.GetUserFullDomainName(user);
-                if (parentEnvId.HasValue)
+                ExecuteSerializable(context, () =>
                 {
-                    var envChain = context.GetFullEnvironmentChain(parentEnvId.Value);
+                    var childEnv = EnvironmentUnifier.GetEnvironment(context, childEnvId);
 
-                    var parentEnv = envChain.FirstOrDefault(e => e.Id == parentEnvId);
-                    if (parentEnv is null)
-                        throw new ArgumentException("Parent environment not found.");
+                    if (childEnv is null)
+                        throw new ArgumentException("Child environment not found.");
 
-                    if (EnvironmentUnifier.GetEnvironment(context, parentEnvId.Value)!.IsEphemeral)
-                        throw new ArgumentException("Ephemeral environments cannot be used as a parent environment.");
-
-                    if (childEnv.IsEphemeral && parentEnv.IsProd)
-                        throw new ArgumentException("Ephemeral environments cannot use a Production environment as their parent.");
-
-                    if (childEnv.ParentId == parentEnvId)
+                    string username = _claimsPrincipalReader.GetUserFullDomainName(user);
+                    if (parentEnvId.HasValue)
                     {
-                        logger.LogDebug($"Environment {childEnv.Name} is already a child of {parentEnv.Name}");
-                        return;
+                        var envChain = context.GetFullEnvironmentChain(parentEnvId.Value);
+
+                        var parentEnv = envChain.FirstOrDefault(e => e.Id == parentEnvId);
+                        if (parentEnv is null)
+                            throw new ArgumentException("Parent environment not found.");
+
+                        if (EnvironmentUnifier.GetEnvironment(context, parentEnvId.Value)!.IsEphemeral)
+                            throw new ArgumentException("Ephemeral environments cannot be used as a parent environment.");
+
+                        if (childEnv.IsEphemeral && parentEnv.IsProd)
+                            throw new ArgumentException("Ephemeral environments cannot use a Production environment as their parent.");
+
+                        if (childEnv.ParentId == parentEnvId)
+                        {
+                            logger.LogDebug($"Environment {childEnv.Name} is already a child of {parentEnv.Name}");
+                            return false;
+                        }
+
+                        if (envChain.FirstOrDefault(e => e.Id == childEnvId) is not null)
+                        {
+                            throw new ArgumentException($"Environment {childEnv.Name} is already in the chain of the environment {parentEnv.Name}.");
+                        }
+
+                        if (parentEnv.ParentId is not null)
+                        {
+                            throw new ArgumentException($"Not allowed to have more than 1 level of environment hierarchy. Environment {parentEnv.Name} is already a child ");
+                        }
+
+                        if (childEnv.ChildEnvironments?.Any() == true || context.Environments.Any(e => e.ParentId == childEnvId))
+                        {
+                            throw new ArgumentException($"Not allowed to have more than 1 level of environment hierarchy. Environment {childEnv.Name} cannot have both parent and children.");
+                        }
+
+                        childEnv.ParentId = parentEnvId;
+                        EnvironmentHistoryPersistentSource.AddHistoryAction(childEnv, string.Empty,
+                            string.Empty, username, "Attach Child Environment", "Attached as a child to parent environment " + parentEnv.Name, context);
+
+                    }
+                    else
+                    {
+                        if (!childEnv.ParentId.HasValue)
+                        {
+                            logger.LogDebug($"Environment {childEnv.Name} is not a child");
+                            return false;
+                        }
+
+                        childEnv.ParentId = null;
+                        EnvironmentHistoryPersistentSource.AddHistoryAction(childEnv, string.Empty,
+                             string.Empty, username, "Detach Child Environment", "Child environment detached from its parent.", context);
                     }
 
-                    if (envChain.FirstOrDefault(e => e.Id == childEnvId) is not null)
-                    {
-                        throw new ArgumentException($"Environment {childEnv.Name} is already in the chain of the environment {parentEnv.Name}.");
-                    }
-
-                    if (parentEnv.ParentId is not null)
-                    {
-                        throw new ArgumentException($"Not allowed to have more than 1 level of environment hierarchy. Environment {parentEnv.Name} is already a child ");
-                    }
-
-                    if (childEnv.ChildEnvironments?.Any() == true || context.Environments.Any(e => e.ParentId == childEnvId))
-                    {
-                        throw new ArgumentException($"Not allowed to have more than 1 level of environment hierarchy. Environment {childEnv.Name} cannot have both parent and children.");
-                    }
-
-                    childEnv.ParentId = parentEnvId;
-                    EnvironmentHistoryPersistentSource.AddHistoryAction(childEnv, string.Empty,
-                        string.Empty, username, "Attach Child Environment", "Attached as a child to parent environment " + parentEnv.Name, context);
-
-                }
-                else
-                {
-                    if (!childEnv.ParentId.HasValue)
-                    {
-                        logger.LogDebug($"Environment {childEnv.Name} is not a child");
-                        return;
-                    }
-
-                    childEnv.ParentId = null;
-                    EnvironmentHistoryPersistentSource.AddHistoryAction(childEnv, string.Empty,
-                         string.Empty, username, "Detach Child Environment", "Child environment detached from its parent.", context);
-                }
-
-                context.SaveChanges();
+                    context.SaveChanges();
+                    return true;
+                });
             }
         }
 
@@ -1706,23 +1726,61 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                         .ToList();
                 }
 
-                return environments.Select(env =>
+                var results = new List<EnvironmentApiModel>(environments.Count);
+                foreach (var env in environments)
                 {
                     var model = MapToEnvironmentApiModel(env);
-                    PopulateUserPermissions(model, env, user);
-                    return model;
-                }).ToList();
+                    if (TryPopulateUserPermissions(model, env, user))
+                    {
+                        results.Add(model);
+                    }
+                }
+
+                return results;
             }
         }
 
-        private void PopulateUserPermissions(EnvironmentApiModel model, Environment env, IPrincipal user)
+        private static readonly string[] ActiveRequestStatuses =
+        {
+            DeploymentRequestStatus.Pending.ToString(),
+            DeploymentRequestStatus.Running.ToString(),
+            DeploymentRequestStatus.Requesting.ToString(),
+            DeploymentRequestStatus.WaitingConfirmation.ToString(),
+            DeploymentRequestStatus.Confirmed.ToString(),
+            DeploymentRequestStatus.Paused.ToString(),
+            DeploymentRequestStatus.Cancelling.ToString(),
+            DeploymentRequestStatus.Restarting.ToString()
+        };
+
+        private static T ExecuteSerializable<T>(IDeploymentContext context, Func<T> operation)
+        {
+            if (context.Database is null)
+            {
+                return operation();
+            }
+
+            var strategy = context.Database.CreateExecutionStrategy();
+            return strategy.Execute(() =>
+            {
+                context.ChangeTracker.Clear();
+                using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
+                var result = operation();
+                transaction.Commit();
+                return result;
+            });
+        }
+
+        private bool TryPopulateUserPermissions(EnvironmentApiModel model, Environment env, IPrincipal user)
         {
             var isAdmin = _rolePrivilegesChecker.IsAdmin(user);
             var userSids = _claimsPrincipalReader.GetSidsForUser(user) ?? new List<string>();
             var userId = user is ClaimsPrincipal cp ? _claimsPrincipalReader.GetUserId(cp) : null;
 
             var matchingControls = env.AccessControls
-                .Where(ac => userSids.Contains(ac.Sid)
+                .Where(ac =>
+#pragma warning disable CS0618 // Backward compatibility with AD SIDs stored in AccessControl.Sid
+                    (!string.IsNullOrEmpty(ac.Sid) && userSids.Contains(ac.Sid))
+#pragma warning restore CS0618
                     || (ac.Pid != null && (userSids.Contains(ac.Pid) || ac.Pid == userId)))
                 .ToList();
 
@@ -1730,9 +1788,13 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             var isOwner = !hasDeny && matchingControls.Any(ac => ac.Allow.HasAccessLevel(AccessLevel.Owner));
             var isModify = !hasDeny && (matchingControls.Any(ac => (ac.Allow & (int)(AccessLevel.Write | AccessLevel.Owner)) != 0)
                 || objectFilter.HasPrivilege(env, user, AccessLevel.Write | AccessLevel.Owner));
+            var hasReadSecrets = !hasDeny && (matchingControls.Any(ac => ac.Allow.HasAccessLevel(AccessLevel.ReadSecrets))
+                || objectFilter.HasPrivilege(env, user, AccessLevel.ReadSecrets));
 
             model.UserEditable = isAdmin || isOwner || isModify;
             model.IsOwner = isOwner;
+
+            return isAdmin || isOwner || isModify || hasReadSecrets;
         }
 
         public IEnumerable<EnvironmentApiModel> GetExpiredEphemeralEnvironments(
@@ -1802,8 +1864,18 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                                 && (e.LastUpdate == null || e.LastUpdate <= strandedLeaseCutoffUtc)))
                         && e.EphemeralState != EphemeralEnvironmentStates.TornDown);
 
-                    if (environment == null)
+                    if (environment is null)
                         return false;
+
+                    if (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase) &&
+                        context.DeploymentRequests != null &&
+                        context.DeploymentRequests.Any(r =>
+                            r.Environment == environment.Name &&
+                            r.Status != null &&
+                            ActiveRequestStatuses.Contains(r.Status)))
+                    {
+                        return false;
+                    }
 
                     if (requireExpired
                         && (environment.ExpiresAtUtc == null
@@ -1830,6 +1902,36 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             }
         }
 
+        public bool RenewEphemeralTeardownClaim(int environmentId, DateTime utcNow)
+        {
+            if (environmentId <= 0)
+                return false;
+
+            using (var context = contextFactory.GetContext())
+            {
+                var strategy = context.Database.CreateExecutionStrategy();
+                return strategy.Execute(() =>
+                {
+                    context.ChangeTracker.Clear();
+                    using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
+
+                    var environment = context.Environments.SingleOrDefault(e =>
+                        e.Id == environmentId
+                        && e.IsEphemeral
+                        && !e.IsProd
+                        && e.EphemeralState == EphemeralEnvironmentStates.TearingDown);
+
+                    if (environment is null)
+                        return false;
+
+                    environment.LastUpdate = utcNow;
+                    context.SaveChanges();
+                    transaction.Commit();
+                    return true;
+                });
+            }
+        }
+
         public bool TryTransitionEphemeralState(
             string environmentName,
             IReadOnlyCollection<string> allowedCurrentStates,
@@ -1853,7 +1955,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
 
                     var environment = EnvironmentUnifier.GetEnvironment(context, environmentName);
-                    if (environment == null || !environment.IsEphemeral || environment.IsProd ||
+                    if (environment is null || !environment.IsEphemeral || environment.IsProd ||
                         (expectedEnvironmentId.HasValue && environment.Id != expectedEnvironmentId.Value))
                     {
                         return false;
@@ -1885,7 +1987,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             using (var context = contextFactory.GetContext())
             {
                 var environment = EnvironmentUnifier.GetEnvironment(context, environmentId);
-                if (environment == null)
+                if (environment is null)
                     return null;
 
                 if (!environment.IsEphemeral)
@@ -1914,7 +2016,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             using (var context = contextFactory.GetContext())
             {
                 var environment = EnvironmentUnifier.GetEnvironment(context, environmentName);
-                if (environment == null)
+                if (environment is null)
                     return null;
 
                 if (!environment.IsEphemeral)
@@ -1940,7 +2042,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
             using (var context = contextFactory.GetContext())
             {
                 var environment = EnvironmentUnifier.GetEnvironment(context, environmentId);
-                if (environment == null)
+                if (environment is null)
                     return null;
 
                 return ExtendEphemeralTtl(environment.Name, newExpiresAtUtc, maxTtlMinutesCap, user, environmentId);
@@ -1972,7 +2074,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
 
                     var environment = EnvironmentUnifier.GetEnvironment(context, environmentName);
-                    if (environment == null || (expectedEnvironmentId.HasValue && environment.Id != expectedEnvironmentId.Value))
+                    if (environment is null || (expectedEnvironmentId.HasValue && environment.Id != expectedEnvironmentId.Value))
                         return null;
 
                     if (!environment.IsEphemeral)
@@ -2001,6 +2103,11 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                         }
                     }
 
+                    if (environment.ExpiresAtUtc is { } existingExpiry && effectiveExpiresAtUtc <= existingExpiry)
+                    {
+                        throw new ArgumentException("New expiration time must be later than the current expiration time.", nameof(newExpiresAtUtc));
+                    }
+
                     environment.ExpiresAtUtc = effectiveExpiresAtUtc;
                     environment.LastUpdate = nowUtc;
 
@@ -2009,7 +2116,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
                     var model = MapToEnvironmentApiModel(environment);
                     if (user is not null)
                     {
-                        PopulateUserPermissions(model, environment, user);
+                        TryPopulateUserPermissions(model, environment, user);
                     }
 
                     return model;

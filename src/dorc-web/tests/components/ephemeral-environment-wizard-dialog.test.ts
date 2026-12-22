@@ -226,6 +226,10 @@ describe('EphemeralEnvironmentWizardDialog', () => {
     expect(previewCards[2].textContent).to.contain(
       'Dedicated Service (Shared RG)'
     );
+    expect(previewCards[2].querySelector('.badge-shared-rg')).not.to.equal(
+      null
+    );
+    expect(previewCards[2].querySelector('.badge-dedicated')).to.equal(null);
     expect(dialog.querySelector('hegs-json-viewer')).not.to.equal(null);
   });
 

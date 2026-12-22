@@ -124,7 +124,7 @@ namespace Dorc.Monitor.Tests.Notifications
 
         private void SetupDeployResult(ComponentApiModel component, bool succeeds)
         {
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 component, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -188,12 +188,12 @@ namespace Dorc.Monitor.Tests.Notifications
 
         private void SetupCancelledDeployment(ComponentApiModel component, int switchResult)
         {
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 component, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(_ => throw new OperationCanceledException());
+                .Returns<Task<bool>>(_ => throw new OperationCanceledException());
 
             mockRequestsPersistentSource.GetRequest(100)
                 .Returns(new DeploymentRequestApiModel { Id = 100, Status = DeploymentRequestStatus.Cancelling.ToString() });

@@ -1,4 +1,4 @@
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { vi } from 'vitest';
 import { expect, fixture, html, settle } from '../_helpers';
 import type { Checkbox } from '@vaadin/checkbox';
@@ -619,5 +619,55 @@ describe('EphemeralEnvironmentBanner', () => {
     ).pollEnvironmentState();
     await settle(20);
     expect(el.environment?.EphemeralState).to.equal('Ready');
+  });
+
+  it('skips overlapping poll ticks while an HTTP poll request is still in flight', async () => {
+    const slowResponse$ = new Subject<EnvironmentApiModel[]>();
+    mocks.getEnvironments.mockReturnValueOnce(slowResponse$.asObservable());
+
+    const el = await fixture<EphemeralEnvironmentBanner>(html`
+      <ephemeral-environment-banner
+        .environment=${{
+          EnvironmentId: 77,
+          EnvironmentName: 'eph-slow-poll',
+          IsEphemeral: true,
+          EphemeralState: 'Provisioning'
+        } as EnvironmentApiModel}
+      ></ephemeral-environment-banner>
+    `);
+
+    const internal = el as unknown as { pollEnvironmentState: () => void };
+    internal.pollEnvironmentState();
+    // Overlapping tick while first request is still pending must be skipped, not cancelled
+    internal.pollEnvironmentState();
+    expect(mocks.getEnvironments.mock.calls.length).to.equal(1);
+
+    slowResponse$.next([
+      {
+        EnvironmentId: 77,
+        EnvironmentName: 'eph-slow-poll',
+        IsEphemeral: true,
+        EphemeralState: 'Ready'
+      }
+    ]);
+    slowResponse$.complete();
+    await settle(20);
+
+    expect(el.environment?.EphemeralState).to.equal('Ready');
+
+    // Once completed, a subsequent poll proceeds normally
+    mocks.getEnvironments.mockReturnValueOnce(
+      of([
+        {
+          EnvironmentId: 77,
+          EnvironmentName: 'eph-slow-poll',
+          IsEphemeral: true,
+          EphemeralState: 'Ready'
+        }
+      ])
+    );
+    internal.pollEnvironmentState();
+    await settle(20);
+    expect(mocks.getEnvironments.mock.calls.length).to.equal(2);
   });
 });

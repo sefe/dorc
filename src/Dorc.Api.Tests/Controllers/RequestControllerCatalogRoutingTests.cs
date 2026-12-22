@@ -40,7 +40,7 @@ public class RequestControllerCatalogRoutingTests
         _projects.GetProject(Project).Returns(new ProjectApiModel { ProjectName = Project });
         environments.GetEnvironment(Environment).Returns(new EnvironmentApiModel { EnvironmentName = Environment });
         _security.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), Environment).Returns(true);
-        _service.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+        _service.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
             .Returns(new RequestStatusDto { Id = 42, Status = "Pending" });
         _controller = new RequestController(
             _service, _security, NullLogger<RequestController>.Instance,
@@ -83,7 +83,7 @@ public class RequestControllerCatalogRoutingTests
     }
 
     [TestMethod]
-    public void Post_AllCatalogWithoutAnyBuildMetadata_SubmitsVerifiedCatalogRequest()
+    public async Task Post_AllCatalogWithoutAnyBuildMetadata_SubmitsVerifiedCatalogRequest()
     {
         _projects.GetComponentsForProject(Project).Returns(new[]
         {
@@ -91,34 +91,34 @@ public class RequestControllerCatalogRoutingTests
         });
         var request = Request("cosmos", "storage");
 
-        var result = _controller.Post(request);
+        var result = await _controller.Post(request);
 
         Assert.IsInstanceOfType<OkObjectResult>(result);
         Assert.AreEqual(BuildDetails.CatalogSentinel, request.BuildUrl);
         Assert.IsNull(request.BuildText);
         Assert.IsNull(request.BuildNum);
-        _service.Received(1).CreateRequest(request, Arg.Any<ClaimsPrincipal>());
+        await _service.Received(1).CreateRequestAsync(request, Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
     }
 
     [TestMethod]
-    public void Post_MixedComponentsWithoutBuildMetadata_RejectsBeforeSubmission()
+    public async Task Post_MixedComponentsWithoutBuildMetadata_RejectsBeforeSubmission()
     {
         _projects.GetComponentsForProject(Project).Returns(new[]
         {
             CatalogComponent("cosmos"), new ComponentApiModel { ComponentName = "legacy" }
         });
 
-        var result = _controller.Post(Request("cosmos", "legacy"));
+        var result = await _controller.Post(Request("cosmos", "legacy"));
 
         Assert.IsInstanceOfType<BadRequestObjectResult>(result);
         StringAssert.Contains((string)((BadRequestObjectResult)result).Value!, "build artifact");
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
     }
 
     [DataTestMethod]
     [DataRow(null, null, "Either BuildText or BuildUrl must be provided.")]
     [DataRow("build", null, "BuildNum must be provided.")]
-    public void Post_NonCatalogWithoutRequiredBuildMetadata_RetainsValidation(
+    public async Task Post_NonCatalogWithoutRequiredBuildMetadata_RetainsValidation(
         string? buildText, string? buildNum, string expectedMessage)
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { new ComponentApiModel { ComponentName = "legacy" } });
@@ -126,81 +126,81 @@ public class RequestControllerCatalogRoutingTests
         request.BuildText = buildText!;
         request.BuildNum = buildNum!;
 
-        var result = _controller.Post(request);
+        var result = await _controller.Post(request);
 
         Assert.IsInstanceOfType<BadRequestObjectResult>(result);
         Assert.AreEqual(expectedMessage, ((BadRequestObjectResult)result).Value);
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
     }
 
     [TestMethod]
-    public void Post_LegacyWithBuildMetadataAndNoUrl_PreservesArtifactFallback()
+    public async Task Post_LegacyWithBuildMetadataAndNoUrl_PreservesArtifactFallback()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { new ComponentApiModel { ComponentName = "legacy" } });
         var request = Request("legacy");
         request.BuildText = "build";
         request.BuildNum = "123";
 
-        Assert.IsInstanceOfType<OkObjectResult>(_controller.Post(request));
+        Assert.IsInstanceOfType<OkObjectResult>(await _controller.Post(request));
         Assert.IsNull(request.BuildUrl);
-        _service.Received(1).CreateRequest(request, Arg.Any<ClaimsPrincipal>());
+        await _service.Received(1).CreateRequestAsync(request, Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
     }
 
     [TestMethod]
-    public void Post_ArtifactBackedCatalogWithoutBuildNumber_RetainsValidation()
+    public async Task Post_ArtifactBackedCatalogWithoutBuildNumber_RetainsValidation()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") });
         var request = Request("cosmos");
         request.BuildUrl = "https://example.test/build";
 
-        var result = _controller.Post(request);
+        var result = await _controller.Post(request);
 
         Assert.IsInstanceOfType<BadRequestObjectResult>(result);
         Assert.AreEqual("BuildNum must be provided.", ((BadRequestObjectResult)result).Value);
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
     }
 
     [TestMethod]
-    public void Post_ClientSuppliedSentinel_CannotBypassCatalogVerification()
+    public async Task Post_ClientSuppliedSentinel_CannotBypassCatalogVerification()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { new ComponentApiModel { ComponentName = "legacy" } });
         var request = Request("legacy");
         request.BuildUrl = BuildDetails.CatalogSentinel;
 
-        Assert.IsInstanceOfType<BadRequestObjectResult>(_controller.Post(request));
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        Assert.IsInstanceOfType<BadRequestObjectResult>(await _controller.Post(request));
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
     }
 
     [TestMethod]
-    public void Post_NoEnvironmentAuthority_DoesNotResolveCatalogBindings()
+    public async Task Post_NoEnvironmentAuthority_DoesNotResolveCatalogBindings()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") });
         _security.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), Environment).Returns(false);
 
-        var result = _controller.Post(Request("cosmos"));
+        var result = await _controller.Post(Request("cosmos"));
 
         Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)result).StatusCode);
         _projects.Received(1).GetComponentsForProject(Project);
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
     }
 
     [TestMethod]
-    public void Post_ConcurrentMissingComponentAndNullCatalogBinding_HaveSameOpaqueRejection()
+    public async Task Post_ConcurrentMissingComponentAndNullCatalogBinding_HaveSameOpaqueRejection()
     {
         var incomplete = CatalogComponent("cosmos");
         incomplete.TerraformTemplateVersion = null;
         _projects.GetComponentsForProject(Project).Returns(new[] { incomplete });
-        var missingBinding = (BadRequestObjectResult)_controller.Post(Request("cosmos"));
+        var missingBinding = (BadRequestObjectResult)await _controller.Post(Request("cosmos"));
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") }, Array.Empty<ComponentApiModel>());
 
-        var missingComponent = (BadRequestObjectResult)_controller.Post(Request("cosmos"));
+        var missingComponent = (BadRequestObjectResult)await _controller.Post(Request("cosmos"));
 
         Assert.AreEqual(missingBinding.Value, missingComponent.Value);
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
     }
 
     [TestMethod]
-    public void Post_ReservedLifecycleProperty_ReturnsBadRequestBeforeSubmission()
+    public async Task Post_ReservedLifecycleProperty_ReturnsBadRequestBeforeSubmission()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") });
         foreach (var reserved in TerraformDestroyOperationConstants.ReservedLifecycleProperties)
@@ -213,18 +213,20 @@ public class RequestControllerCatalogRoutingTests
                 new() { PropertyName = reserved, PropertyValue = "injected" }
             };
 
-            var result = _controller.Post(request);
+            var result = await _controller.Post(request);
 
             Assert.IsInstanceOfType<BadRequestObjectResult>(result);
             StringAssert.Contains((string)((BadRequestObjectResult)result).Value!, reserved);
         }
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
     }
 
     [DataTestMethod]
     [DataRow(EphemeralEnvironmentStates.TearingDown)]
     [DataRow(EphemeralEnvironmentStates.TornDown)]
-    public void Post_EphemeralEnvironmentInTearingDownOrTornDown_ReturnsConflict(string ephemeralState)
+    [DataRow(EphemeralEnvironmentStates.ProvisionFailed)]
+    [DataRow(EphemeralEnvironmentStates.TeardownFailed)]
+    public async Task Post_EphemeralEnvironmentInTearingDownOrTornDown_ReturnsConflict(string ephemeralState)
     {
         var environments = Substitute.For<IEnvironmentsPersistentSource>();
         environments.GetEnvironment(Environment).Returns(new EnvironmentApiModel
@@ -245,13 +247,13 @@ public class RequestControllerCatalogRoutingTests
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
 
-        var result = controller.Post(Request("cosmos"));
+        var result = await controller.Post(Request("cosmos"));
 
         Assert.IsInstanceOfType<ConflictObjectResult>(result);
         Assert.AreEqual(
-            "Cannot submit deployments to an ephemeral environment that is tearing down or torn down.",
+            $"Cannot submit deployments to ephemeral environment '{Environment}' while it is in '{ephemeralState}' state.",
             ((ConflictObjectResult)result).Value);
-        _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+        await _service.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
 
         // Also cover RestartPost and ResumePut when ephemeral environment is TearingDown/TornDown vs Ready
         var configSettings = Substitute.For<IConfigurationSettings>();
@@ -283,17 +285,17 @@ public class RequestControllerCatalogRoutingTests
             EphemeralState = EphemeralEnvironmentStates.Ready
         });
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") });
-        _service.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+        _service.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
             .Returns(new RequestStatusDto { Id = 999, Status = "Pending" });
         var readyReqWithoutProps = Request("cosmos");
         readyReqWithoutProps.RequestProperties = null!;
-        Assert.IsInstanceOfType<OkObjectResult>(controller.Post(readyReqWithoutProps));
+        Assert.IsInstanceOfType<OkObjectResult>(await controller.Post(readyReqWithoutProps));
         Assert.IsTrue(readyReqWithoutProps.RequestProperties.Any(p =>
             p.PropertyName == TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName &&
             p.PropertyValue == "42"));
         var readyReqWithProps = Request("cosmos");
         readyReqWithProps.RequestProperties = new List<RequestProperty> { new() { PropertyName = "Custom", PropertyValue = "1" } };
-        Assert.IsInstanceOfType<OkObjectResult>(controller.Post(readyReqWithProps));
+        Assert.IsInstanceOfType<OkObjectResult>(await controller.Post(readyReqWithProps));
         Assert.IsTrue(readyReqWithProps.RequestProperties.Any(p =>
             p.PropertyName == TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName &&
             p.PropertyValue == "42"));

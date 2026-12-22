@@ -223,7 +223,7 @@ namespace Dorc.PersistentData.Sources
                 }
 
                 var attached = database.Environments.FirstOrDefault(e => e.Id == environmentId);
-                if (attached != null)
+                if (attached is not null)
                 {
                     database.Environments.Remove(attached);
                 }

@@ -366,11 +366,11 @@ namespace Dorc.Terraform.Catalog.Tests
             var legacyProdParam = Param("service_name", allowedValues: new[] { "traveler-prod", "traveler-non-prod" });
             Assert.AreEqual(
                 "traveler-prod",
-                TierSizingProfileResolver.SuggestServiceName(legacyProdParam, Ctx("APP PR 01", isProd: true) with { ModuleName = "kafka-topic" })!.Value);
+                TierSizingProfileResolver.SuggestKafkaClusterName(legacyProdParam, Ctx("APP PR 01", isProd: true) with { ModuleName = "kafka-topic" })!.Value);
             var v21ProdParam = Param("service_name", allowedValues: new[] { "traveler-production", "traveler-non-prod", "traveler-unstable-dev" });
             Assert.AreEqual(
                 "traveler-production",
-                TierSizingProfileResolver.SuggestServiceName(v21ProdParam, Ctx("APP PR 01", isProd: true) with { ModuleName = "kafka-topic" })!.Value);
+                TierSizingProfileResolver.SuggestKafkaClusterName(v21ProdParam, Ctx("APP PR 01", isProd: true) with { ModuleName = "kafka-topic" })!.Value);
 
             foreach (var midEnv in new[] { "APP IN 01", "APP NP 01" })
             {

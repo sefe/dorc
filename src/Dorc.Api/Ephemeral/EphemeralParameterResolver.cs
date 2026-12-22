@@ -1,0 +1,795 @@
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Dorc.ApiModel;
+using Dorc.PersistentData.Sources.Interfaces;
+using Dorc.Terraform.Catalog;
+
+namespace Dorc.Api.Ephemeral
+{
+    public interface IEphemeralParameterResolver
+    {
+        bool TryResolveNonProdTier(
+            string? requestedTier,
+            EnvironmentTemplateApiModel? template,
+            out string resolvedTier,
+            out string errorMessage);
+
+        int? ResolveEffectiveBaseEnvironmentId(
+            int? requestBaseEnvironmentId,
+            EnvironmentTemplateApiModel? template);
+
+        Dictionary<string, string?> GetBaseEnvironmentParameterValues(
+            int componentId,
+            int? baseEnvironmentId,
+            ClaimsPrincipal user,
+            out HashSet<string> dorcPropertyOnlyKeys);
+
+        List<ComponentApiModel> GetTargetComponents(
+            int projectId,
+            IList<int>? componentIds,
+            bool allowFallbackWhenEmpty = true);
+
+        bool AreAllTemplateComponentsValidAndEnabled(int projectId, IList<int> componentIds);
+
+        EphemeralComponentParameterPreviewApiModel BuildComponentPreview(
+            ComponentApiModel component,
+            TerraformTemplateManifest manifest,
+            string environmentName,
+            ProjectApiModel project,
+            string resolvedTier,
+            IReadOnlyDictionary<string, string?> mergedOverrides,
+            IReadOnlyDictionary<string, string?>? baseInputs = null,
+            HashSet<string>? dorcPropertyOnlyKeys = null);
+
+        string? ValidateResolvedComponentParameters(
+            ComponentApiModel component,
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string> resolvedParameters);
+    }
+
+    public sealed class EphemeralParameterResolver : IEphemeralParameterResolver
+    {
+        public const string SensitiveOverrideRejectedMessage =
+            "Sensitive parameters cannot be passed as plain-text overrides; configure them as secure DOrc properties on the base environment.";
+
+        public static readonly string[] OrderedNonProdTiers =
+        {
+            "ephemeral", "xx", "dv", "qa", "it", "in", "ut", "np", "pp", "ff"
+        };
+
+        private static readonly HashSet<string> AllowedNonProdTiers =
+            new(OrderedNonProdTiers, StringComparer.OrdinalIgnoreCase);
+
+        private static readonly string[] SensitiveParameterNameTokens =
+        {
+            "password",
+            "passwd",
+            "passphrase",
+            "secret",
+            "token",
+            "api_key",
+            "apikey",
+            "private_key",
+            "privatekey",
+            "access_key",
+            "account_key",
+            "master_key",
+            "signing_key",
+            "encryption_key",
+            "connection_string",
+            "connectionstring",
+            "credential"
+        };
+
+        private static readonly HashSet<string> EnvironmentIdentityParameterNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "dorc_environment", "environment", "env", "environment_name",
+            "environment_tier", "env_tier", "tier", "is_prod", "is_production"
+        };
+
+        private readonly IProjectsPersistentSource _projectsPersistentSource;
+        private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
+        private readonly IRequestsPersistentSource _requestsPersistentSource;
+        private readonly IParameterValidator _parameterValidator;
+        private readonly IPropertyValuesPersistentSource? _propertyValuesPersistentSource;
+
+        public EphemeralParameterResolver(
+            IProjectsPersistentSource projectsPersistentSource,
+            IEnvironmentsPersistentSource environmentsPersistentSource,
+            IRequestsPersistentSource requestsPersistentSource,
+            IParameterValidator parameterValidator,
+            IPropertyValuesPersistentSource? propertyValuesPersistentSource = null)
+        {
+            _projectsPersistentSource = projectsPersistentSource;
+            _environmentsPersistentSource = environmentsPersistentSource;
+            _requestsPersistentSource = requestsPersistentSource;
+            _parameterValidator = parameterValidator;
+            _propertyValuesPersistentSource = propertyValuesPersistentSource;
+        }
+
+        public bool TryResolveNonProdTier(
+            string? requestedTier,
+            EnvironmentTemplateApiModel? template,
+            out string resolvedTier,
+            out string errorMessage)
+        {
+            var rawTier = !string.IsNullOrWhiteSpace(requestedTier)
+                ? requestedTier.Trim()
+                : !string.IsNullOrWhiteSpace(template?.DefaultTier)
+                    ? template.DefaultTier.Trim()
+                    : "ephemeral";
+
+            if (EphemeralEnvironmentPolicy.IsBlockedProductionTier(rawTier))
+            {
+                resolvedTier = string.Empty;
+                errorMessage = $"Ephemeral environments cannot use production tier '{rawTier}'.";
+                return false;
+            }
+
+            var normalized = CatalogInputSuggestions.EnvironmentTier(
+                new CatalogInputSuggestions.Context(
+                    string.Empty,
+                    EnvironmentIsProd: false,
+                    BusinessVertical: null,
+                    ApplicationCode: null,
+                    IsEphemeral: false,
+                    ExplicitTierOverride: rawTier),
+                out var tierReason);
+
+            if (!tierReason.StartsWith("From explicit tier override", StringComparison.Ordinal) ||
+                !AllowedNonProdTiers.Contains(normalized))
+            {
+                resolvedTier = string.Empty;
+                errorMessage = $"Tier '{rawTier}' is not an allowed non-production ephemeral tier.";
+                return false;
+            }
+
+            resolvedTier = normalized;
+            errorMessage = string.Empty;
+            return true;
+        }
+
+        public int? ResolveEffectiveBaseEnvironmentId(
+            int? requestBaseEnvironmentId,
+            EnvironmentTemplateApiModel? template)
+        {
+            if (requestBaseEnvironmentId.HasValue)
+            {
+                return requestBaseEnvironmentId.Value > 0 ? requestBaseEnvironmentId.Value : null;
+            }
+
+            return template?.BaseEnvironmentId;
+        }
+
+        public Dictionary<string, string?> GetBaseEnvironmentParameterValues(
+            int componentId,
+            int? baseEnvironmentId,
+            ClaimsPrincipal user,
+            out HashSet<string> dorcPropertyOnlyKeys)
+        {
+            dorcPropertyOnlyKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            if (!baseEnvironmentId.HasValue || baseEnvironmentId.Value <= 0)
+            {
+                return result;
+            }
+
+            PopulateBaseDorcProperties(baseEnvironmentId.Value, user, result, dorcPropertyOnlyKeys);
+            OverlayCatalogBaseInputs(componentId, baseEnvironmentId.Value, result, dorcPropertyOnlyKeys);
+            return result;
+        }
+
+        public List<ComponentApiModel> GetTargetComponents(
+            int projectId,
+            IList<int>? componentIds,
+            bool allowFallbackWhenEmpty = true)
+        {
+            var allComponents = _projectsPersistentSource.GetComponentsForProject(projectId).ToList();
+            if (componentIds is not { Count: > 0 })
+            {
+                return allowFallbackWhenEmpty
+                    ? allComponents.Where(c => c.IsEnabled != false).ToList()
+                    : new List<ComponentApiModel>();
+            }
+
+            var byId = allComponents
+                .Where(c => c.ComponentId.HasValue)
+                .ToDictionary(c => c.ComponentId!.Value);
+
+            var ordered = new List<ComponentApiModel>();
+            foreach (var id in componentIds)
+            {
+                if (byId.TryGetValue(id, out var component))
+                {
+                    ordered.Add(component);
+                }
+            }
+
+            return ordered;
+        }
+
+        public bool AreAllTemplateComponentsValidAndEnabled(int projectId, IList<int> componentIds)
+        {
+            var byId = FlattenComponents(_projectsPersistentSource.GetComponentsForProject(projectId) ?? Array.Empty<ComponentApiModel>())
+                .Where(c => c.ComponentId.HasValue)
+                .DistinctBy(c => c.ComponentId!.Value)
+                .ToDictionary(c => c.ComponentId!.Value);
+
+            return componentIds.All(id => byId.TryGetValue(id, out var comp) && comp.IsEnabled != false);
+        }
+
+        public EphemeralComponentParameterPreviewApiModel BuildComponentPreview(
+            ComponentApiModel component,
+            TerraformTemplateManifest manifest,
+            string environmentName,
+            ProjectApiModel project,
+            string resolvedTier,
+            IReadOnlyDictionary<string, string?> mergedOverrides,
+            IReadOnlyDictionary<string, string?>? baseInputs = null,
+            HashSet<string>? dorcPropertyOnlyKeys = null)
+        {
+            var resolvedParams = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var forcedInvariants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var effectiveContext = new CatalogInputSuggestions.Context(
+                environmentName,
+                EnvironmentIsProd: false,
+                project.BusinessVertical,
+                project.ApplicationCode,
+                IsEphemeral: true,
+                ExplicitTierOverride: resolvedTier,
+                ModuleName: manifest.Name,
+                ComponentName: component.ComponentName);
+
+            foreach (var parameter in manifest.Parameters)
+            {
+                ResolveSingleParameter(
+                    component,
+                    parameter,
+                    effectiveContext,
+                    mergedOverrides,
+                    baseInputs,
+                    resolvedParams,
+                    forcedInvariants,
+                    dorcPropertyOnlyKeys);
+            }
+
+            return new EphemeralComponentParameterPreviewApiModel
+            {
+                ComponentId = component.ComponentId!.Value,
+                ComponentName = component.ComponentName,
+                TemplateName = manifest.Name,
+                IsSharedService = DetectSharedHostTarget(resolvedParams),
+                ResolvedParameters = resolvedParams,
+                ForcedInvariants = forcedInvariants
+            };
+        }
+
+        public string? ValidateResolvedComponentParameters(
+            ComponentApiModel component,
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string> resolvedParameters)
+        {
+            var effectiveManifest = manifest with
+            {
+                Parameters = manifest.Parameters
+                    .Select(p => IsLikelySensitiveParameterName(p.Name) ? p with { Sensitive = true } : p)
+                    .ToList()
+            };
+            var nullableParams = resolvedParameters.ToDictionary(
+                kvp => kvp.Key,
+                kvp => (string?)kvp.Value,
+                StringComparer.Ordinal);
+            var validation = _parameterValidator.Validate(effectiveManifest, nullableParams, isEphemeral: true, isProd: false);
+            var error = validation.Errors.FirstOrDefault(e => e.Kind != ParameterValidationErrorKind.Missing);
+            return error is null
+                ? null
+                : $"Invalid parameter value for component '{component.ComponentName}': {error.Message}";
+        }
+
+        public static IEnumerable<ComponentApiModel> FlattenComponents(IEnumerable<ComponentApiModel> components)
+        {
+            foreach (var comp in components)
+            {
+                yield return comp;
+                if (comp.Children is { Count: > 0 })
+                {
+                    foreach (var child in FlattenComponents(comp.Children))
+                    {
+                        yield return child;
+                    }
+                }
+            }
+        }
+
+        public static bool IsLeafTerraformComponent(ComponentApiModel component) =>
+            component.ComponentType == ComponentType.Terraform
+            && (component.Children is null || !component.Children.Any());
+
+        public static bool IsCatalogTerraformComponent(ComponentApiModel component) =>
+            component.ComponentType == ComponentType.Terraform
+            && component.TerraformSourceType == TerraformSourceType.Catalog
+            && component.ComponentId.HasValue
+            && !string.IsNullOrWhiteSpace(component.TerraformTemplateName);
+
+        public static bool IsLikelySensitiveParameterName(string? parameterName)
+        {
+            if (string.IsNullOrWhiteSpace(parameterName))
+            {
+                return false;
+            }
+
+            var colonIndex = parameterName.LastIndexOf(':');
+            var unqualified = colonIndex >= 0 ? parameterName[(colonIndex + 1)..] : parameterName;
+            return SensitiveParameterNameTokens.Any(token =>
+                unqualified.Contains(token, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static bool DoesOverrideKeyTargetParameter(
+            string overrideKey,
+            string? componentName,
+            string parameterName)
+        {
+            var colonIndex = overrideKey.LastIndexOf(':');
+            return colonIndex >= 0
+                ? string.Equals(overrideKey[..colonIndex], componentName, StringComparison.OrdinalIgnoreCase) &&
+                  string.Equals(overrideKey[(colonIndex + 1)..], parameterName, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(overrideKey, parameterName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsTierOrEnvironmentSpecificSuggestion(
+            TerraformTemplateParameter parameter,
+            CatalogInputSuggestions.Context effectiveContext) =>
+            EnvironmentIdentityParameterNames.Contains(parameter.Name) ||
+            string.Equals(parameter.Suggest, CatalogInputSuggestions.Hints.DorcEnvironment, StringComparison.OrdinalIgnoreCase) ||
+            TierSizingProfileResolver.TrySuggestForParameter(parameter, effectiveContext) is not null;
+
+        public static string? FindUnmatchedOverrideKey(
+            IDictionary<string, string>? requestOverrides,
+            IReadOnlyDictionary<string, string?> mergedOverrides,
+            IReadOnlyList<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents)
+        {
+            var keysToCheck = (requestOverrides?.Keys ?? Enumerable.Empty<string>())
+                .Concat(mergedOverrides.Keys.Where(k => k.Contains(':')))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var key in keysToCheck)
+            {
+                var matched = resolvedCatalogComponents.Any(entry =>
+                    entry.Manifest.Parameters.Any(p => DoesOverrideKeyTargetParameter(key, entry.Component.ComponentName, p.Name)));
+                if (!matched)
+                {
+                    return key;
+                }
+            }
+
+            return null;
+        }
+
+        public static Dictionary<string, string?> MergeParameterOverrides(
+            string? templateOverridesJson,
+            IDictionary<string, string>? requestOverrides,
+            string resolvedTier = "ephemeral")
+        {
+            var merged = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            MergeTemplateJsonOverrides(templateOverridesJson, resolvedTier, merged);
+            MergeRequestOverrides(requestOverrides, merged);
+            return merged;
+        }
+
+        public static HashSet<string> ExtractOverrideKeys(string? templateOverridesJson)
+        {
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(templateOverridesJson))
+            {
+                return keys;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(templateOverridesJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return keys;
+                }
+
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var nested in prop.Value.EnumerateObject())
+                        {
+                            keys.Add(nested.Name);
+                        }
+                    }
+                    else
+                    {
+                        keys.Add(prop.Name);
+                    }
+                }
+
+                return keys;
+            }
+            catch (JsonException ex)
+            {
+                throw new ArgumentException("Invalid TierParameterOverridesJson format.", ex);
+            }
+        }
+
+        public static HashSet<string> ExtractOverrideTierNames(string? templateOverridesJson)
+        {
+            var tiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(templateOverridesJson))
+            {
+                return tiers;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(templateOverridesJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return tiers;
+                }
+
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        tiers.Add(prop.Name);
+                    }
+                }
+
+                return tiers;
+            }
+            catch (JsonException ex)
+            {
+                throw new ArgumentException("Invalid TierParameterOverridesJson format.", ex);
+            }
+        }
+
+        public static string? ReadPrimitiveJsonValue(JsonElement element) => element.ValueKind switch
+        {
+            JsonValueKind.String => element.GetString(),
+            JsonValueKind.Number => element.GetRawText(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            JsonValueKind.Null => null,
+            _ => throw new ArgumentException("Invalid TierParameterOverridesJson format.")
+        };
+
+        public static Dictionary<string, string> StripSensitiveParameters(
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string> parameters,
+            IReadOnlySet<string> excludedKeys)
+        {
+            var sensitiveNames = manifest.Parameters
+                .Where(p => p.Sensitive)
+                .Select(p => p.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var copy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kvp in parameters)
+            {
+                if (!sensitiveNames.Contains(kvp.Key) &&
+                    !IsLikelySensitiveParameterName(kvp.Key) &&
+                    !excludedKeys.Contains(kvp.Key))
+                {
+                    copy[kvp.Key] = kvp.Value;
+                }
+            }
+
+            return copy;
+        }
+
+        public static Dictionary<string, string> RedactSensitiveParameters(
+            TerraformTemplateManifest manifest,
+            IReadOnlyDictionary<string, string> parameters)
+        {
+            var sensitiveNames = manifest.Parameters
+                .Where(p => p.Sensitive)
+                .Select(p => p.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var copy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kvp in parameters)
+            {
+                copy[kvp.Key] = (sensitiveNames.Contains(kvp.Key) || IsLikelySensitiveParameterName(kvp.Key))
+                    ? "***REDACTED***"
+                    : kvp.Value;
+            }
+
+            foreach (var sensitiveName in sensitiveNames)
+            {
+                copy[sensitiveName] = "***REDACTED***";
+            }
+
+            return copy;
+        }
+
+        private static void ResolveSingleParameter(
+            ComponentApiModel component,
+            TerraformTemplateParameter parameter,
+            CatalogInputSuggestions.Context effectiveContext,
+            IReadOnlyDictionary<string, string?> mergedOverrides,
+            IReadOnlyDictionary<string, string?>? baseInputs,
+            Dictionary<string, string> resolvedParams,
+            Dictionary<string, string> forcedInvariants,
+            HashSet<string>? dorcPropertyOnlyKeys)
+        {
+            if (TierSizingProfileResolver.IsTerminationProtectionParameter(parameter.Name))
+            {
+                resolvedParams[parameter.Name] = "false";
+                forcedInvariants[parameter.Name] = "false";
+                dorcPropertyOnlyKeys?.Remove(parameter.Name);
+                return;
+            }
+
+            if (parameter.Default is not null)
+            {
+                resolvedParams[parameter.Name] = parameter.Default;
+            }
+
+            var generalSuggestion = CatalogInputSuggestions.For(parameter, effectiveContext);
+            if (generalSuggestion is not null)
+            {
+                resolvedParams[parameter.Name] = generalSuggestion.Value;
+            }
+
+            if (baseInputs is not null
+                && baseInputs.TryGetValue(parameter.Name, out var baseValue)
+                && baseValue is not null
+                && !IsTierOrEnvironmentSpecificSuggestion(parameter, effectiveContext))
+            {
+                resolvedParams[parameter.Name] = baseValue;
+            }
+            else
+            {
+                dorcPropertyOnlyKeys?.Remove(parameter.Name);
+            }
+
+            if ((mergedOverrides.TryGetValue($"{component.ComponentName}:{parameter.Name}", out var overrideValue)
+                || mergedOverrides.TryGetValue(parameter.Name, out overrideValue))
+                && overrideValue is not null)
+            {
+                resolvedParams[parameter.Name] = overrideValue;
+                dorcPropertyOnlyKeys?.Remove(parameter.Name);
+            }
+        }
+
+        private static bool DetectSharedHostTarget(IReadOnlyDictionary<string, string> resolvedParams)
+        {
+            var hasExplicitDedicatedService =
+                resolvedParams.TryGetValue("create_service", out var createService)
+                && string.Equals(createService, "true", StringComparison.OrdinalIgnoreCase);
+            return !hasExplicitDedicatedService
+                && (string.Equals(createService, "false", StringComparison.OrdinalIgnoreCase)
+                    || (resolvedParams.TryGetValue("service_name", out var serviceName)
+                        && EphemeralEnvironmentPolicy.IsMultiTenantHostName(serviceName)));
+        }
+
+        private void PopulateBaseDorcProperties(
+            int baseEnvironmentId,
+            ClaimsPrincipal user,
+            Dictionary<string, string?> result,
+            HashSet<string> dorcPropertyOnlyKeys)
+        {
+            if (_propertyValuesPersistentSource is null)
+            {
+                return;
+            }
+
+            var dorcProps = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            AddNonSensitivePropertyValues(_propertyValuesPersistentSource.GetGlobalProperties(null), dorcProps);
+
+            var ancestorChain = CollectAncestorChain(baseEnvironmentId, user);
+            for (var i = ancestorChain.Count - 1; i >= 0; i--)
+            {
+                var envName = ancestorChain[i].EnvironmentName;
+                if (!string.IsNullOrWhiteSpace(envName))
+                {
+                    AddNonSensitivePropertyValues(
+                        _propertyValuesPersistentSource.GetEnvironmentProperties(envName, null),
+                        dorcProps);
+                }
+            }
+
+            foreach (var kvp in dorcProps)
+            {
+                var expanded = ExpandDorcPropertyValue(kvp.Value, dorcProps);
+                if (expanded is not null && !expanded.Contains("$$", StringComparison.Ordinal))
+                {
+                    result[kvp.Key] = expanded;
+                    dorcPropertyOnlyKeys.Add(kvp.Key);
+                }
+            }
+        }
+
+        private List<EnvironmentApiModel> CollectAncestorChain(int baseEnvironmentId, ClaimsPrincipal user)
+        {
+            var ancestorChain = new List<EnvironmentApiModel>();
+            var visitedIds = new HashSet<int>();
+            int? currentId = baseEnvironmentId;
+            while (currentId.HasValue && currentId.Value > 0 && visitedIds.Add(currentId.Value))
+            {
+                var env = _environmentsPersistentSource.GetEnvironment(currentId.Value, user)
+                    ?? _environmentsPersistentSource.GetEnvironment(currentId.Value);
+                if (env is null)
+                {
+                    break;
+                }
+
+                ancestorChain.Add(env);
+                currentId = env.ParentId;
+            }
+
+            return ancestorChain;
+        }
+
+        private static void AddNonSensitivePropertyValues(
+            IEnumerable<PropertyValueDto> source,
+            Dictionary<string, string?> target)
+        {
+            foreach (var prop in source)
+            {
+                if (prop.Property is { Secure: false } &&
+                    !string.IsNullOrWhiteSpace(prop.Property.Name) &&
+                    !IsLikelySensitiveParameterName(prop.Property.Name))
+                {
+                    target[prop.Property.Name] = prop.Value;
+                }
+            }
+        }
+
+        private void OverlayCatalogBaseInputs(
+            int componentId,
+            int baseEnvironmentId,
+            Dictionary<string, string?> result,
+            HashSet<string> dorcPropertyOnlyKeys)
+        {
+            var catalogInputs = _requestsPersistentSource.GetCatalogEnvironmentInputs(componentId, baseEnvironmentId);
+            if (catalogInputs is null || string.IsNullOrWhiteSpace(catalogInputs.InputsJson))
+            {
+                return;
+            }
+
+            var deserialized = JsonSerializer.Deserialize<Dictionary<string, string?>>(catalogInputs.InputsJson);
+            if (deserialized is null)
+            {
+                return;
+            }
+
+            foreach (var kvp in deserialized)
+            {
+                if (!IsLikelySensitiveParameterName(kvp.Key))
+                {
+                    result[kvp.Key] = kvp.Value;
+                    dorcPropertyOnlyKeys.Remove(kvp.Key);
+                }
+            }
+        }
+
+        private static string? ExpandDorcPropertyValue(string? value, IReadOnlyDictionary<string, string?> properties)
+        {
+            if (string.IsNullOrEmpty(value) || !value.Contains("$$", StringComparison.Ordinal))
+            {
+                return value;
+            }
+
+            return Regex.Replace(value, @"\$\$([^$]+)\$\$", match =>
+            {
+                var token = match.Groups[1].Value;
+                return properties.TryGetValue(token, out var replacement) &&
+                       !string.IsNullOrEmpty(replacement) &&
+                       !replacement.Contains("$$", StringComparison.Ordinal)
+                    ? replacement
+                    : match.Value;
+            });
+        }
+
+        private static void MergeTemplateJsonOverrides(
+            string? templateOverridesJson,
+            string resolvedTier,
+            Dictionary<string, string?> merged)
+        {
+            if (string.IsNullOrWhiteSpace(templateOverridesJson))
+            {
+                return;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(templateOverridesJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Null)
+                {
+                    return;
+                }
+
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new ArgumentException("Invalid TierParameterOverridesJson format.");
+                }
+
+                ApplyTemplateJsonRoot(doc.RootElement, resolvedTier, merged);
+            }
+            catch (JsonException ex)
+            {
+                throw new ArgumentException("Invalid TierParameterOverridesJson format.", ex);
+            }
+        }
+
+        private static void ApplyTemplateJsonRoot(
+            JsonElement root,
+            string resolvedTier,
+            Dictionary<string, string?> merged)
+        {
+            JsonElement? matchedTierObject = null;
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Object)
+                {
+                    if (string.Equals(prop.Name, resolvedTier, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedTierObject = prop.Value;
+                    }
+                }
+                else
+                {
+                    merged[prop.Name] = ReadPrimitiveJsonValue(prop.Value);
+                }
+            }
+
+            if (matchedTierObject is not { } tierObj)
+            {
+                return;
+            }
+
+            foreach (var nested in tierObj.EnumerateObject())
+            {
+                RemoveShadowedQualifiedKeys(merged, nested.Name);
+            }
+
+            foreach (var nested in tierObj.EnumerateObject())
+            {
+                merged[nested.Name] = ReadPrimitiveJsonValue(nested.Value);
+            }
+        }
+
+        private static void MergeRequestOverrides(
+            IDictionary<string, string>? requestOverrides,
+            Dictionary<string, string?> merged)
+        {
+            if (requestOverrides is null)
+            {
+                return;
+            }
+
+            foreach (var kvp in requestOverrides)
+            {
+                RemoveShadowedQualifiedKeys(merged, kvp.Key);
+            }
+
+            foreach (var kvp in requestOverrides)
+            {
+                merged[kvp.Key] = kvp.Value;
+            }
+        }
+
+        private static void RemoveShadowedQualifiedKeys(Dictionary<string, string?> target, string overrideKey)
+        {
+            if (overrideKey.Contains(':'))
+            {
+                return;
+            }
+
+            var suffix = ":" + overrideKey;
+            var toRemove = target.Keys
+                .Where(k => k.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            foreach (var key in toRemove)
+            {
+                target.Remove(key);
+            }
+        }
+    }
+}

@@ -1,4 +1,4 @@
-﻿using System.Security.Principal;
+using System.Security.Principal;
 using Dorc.Api.Interfaces;
 using Dorc.Api.Services;
 using Dorc.Api.Tests.Mocks;
@@ -25,7 +25,7 @@ namespace Dorc.Api.Tests
         [DataRow("dorc-catalog://", false)]
         [DataRow("file:\\\\build", false)]
         [DataRow("file:\\\\build", true)]
-        public void CreateRequest_DerivesSensitivityBeforeAnyBuildPath(string buildUrl, bool callerFlag)
+        public async Task CreateRequest_DerivesSensitivityBeforeAnyBuildPath(string buildUrl, bool callerFlag)
         {
             var projects = Substitute.For<IProjectsPersistentSource>();
             projects.GetComponentsForProject("project").Returns(new[]
@@ -74,7 +74,7 @@ namespace Dorc.Api.Tests
             factory.CreateInstance(request).Returns(build);
             var service = new RequestService(Substitute.For<ILogger<RequestService>>(), factory, projects, catalog, properties);
 
-            Assert.AreEqual(1, service.CreateRequest(request, new ClaimsPrincipal()).Id);
+            Assert.AreEqual(1, (await service.CreateRequestAsync(request, new ClaimsPrincipal())).Id);
 
             Assert.IsNotNull(storedXml);
             StringAssert.Contains(storedXml, "manifest-secret");
@@ -88,7 +88,7 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
-        public void CreateRequest_UnavailableCatalog_DoesNotSubmitUnclassifiedProperties()
+        public async Task CreateRequest_UnavailableCatalog_DoesNotSubmitUnclassifiedProperties()
         {
             var projects = Substitute.For<IProjectsPersistentSource>();
             projects.GetComponentsForProject("project").Returns(new[]
@@ -103,7 +103,7 @@ namespace Dorc.Api.Tests
                 Components = new List<string> { "component" },
                 RequestProperties = new List<RequestProperty> { new() { PropertyName = "password", PropertyValue = "secret" } } };
 
-            Assert.Throws<InvalidOperationException>(() => service.CreateRequest(request, new ClaimsPrincipal()));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(request, new ClaimsPrincipal()));
             factory.DidNotReceive().CreateInstance(Arg.Any<RequestDto>());
         }
 
@@ -145,7 +145,7 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
-        public void CreateRequestTest1()
+        public async Task CreateRequestTest1()
         {
             var mockEnvPs = Substitute.For<IEnvironmentsPersistentSource>();
             var mockedFactory = Substitute.For<IDeployableBuildFactory>();
@@ -168,12 +168,12 @@ namespace Dorc.Api.Tests
             var test1Service = new RequestService(mockedLog, mockedFactory, mockedProjectsPds,
                 Substitute.For<ITemplateCatalog>(), Substitute.For<IPropertiesPersistentSource>());
 
-            var result1 = test1Service.CreateRequest(request, new GenericPrincipal(new GenericIdentity("test-user"), null));
+            var result1 = await test1Service.CreateRequestAsync(request, new GenericPrincipal(new GenericIdentity("test-user"), null));
             Assert.AreEqual(1, result1.Id);
         }
 
         [TestMethod]
-        public void CreateRequestTest2()
+        public async Task CreateRequestTest2()
         {
             var mockEnvPs = Substitute.For<IEnvironmentsPersistentSource>();
             // build valid, request was not created
@@ -195,12 +195,12 @@ namespace Dorc.Api.Tests
                 .Returns(new FileShareBuildStub(null, true));
             var test2Service = new RequestService(mockedLog, mockedFactory, mockedProjectsPds,
                 Substitute.For<ITemplateCatalog>(), Substitute.For<IPropertiesPersistentSource>());
-            var result2 = test2Service.CreateRequest(request, new GenericPrincipal(new GenericIdentity("test-user"), null));
+            var result2 = await test2Service.CreateRequestAsync(request, new GenericPrincipal(new GenericIdentity("test-user"), null));
             Assert.IsNull(result2);
         }
 
         [TestMethod]
-        public void CreateRequestTest3()
+        public async Task CreateRequestTest3()
         {
             var mockEnvPs = Substitute.For<IEnvironmentsPersistentSource>();
             //build not valid
@@ -225,7 +225,7 @@ namespace Dorc.Api.Tests
             Exception expectedException = null;
             try
             {
-                test3service.CreateRequest(request, new GenericPrincipal(new GenericIdentity("test-user"), null));
+                await test3service.CreateRequestAsync(request, new GenericPrincipal(new GenericIdentity("test-user"), null));
             }
             catch (Exception e)
             {
@@ -236,7 +236,7 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
-        public void CreateRequestTest4()
+        public async Task CreateRequestTest4()
         {
             var mockRequestsPersistentSource = Substitute.For<IRequestsPersistentSource>();
             var mockEnvPs = Substitute.For<IEnvironmentsPersistentSource>();
@@ -264,7 +264,7 @@ namespace Dorc.Api.Tests
             Exception expectedException1 = null;
             try
             {
-                test4Service.CreateRequest(request1, new GenericPrincipal(new GenericIdentity("test-user"), null));
+                await test4Service.CreateRequestAsync(request1, new GenericPrincipal(new GenericIdentity("test-user"), null));
 
             }
             catch (Exception e)
@@ -297,7 +297,7 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
-        public void CreateRequest_CoversDestroyPinnedDefinitionsAndAllBranches()
+        public async Task CreateRequest_CoversDestroyPinnedDefinitionsAndAllBranches()
         {
             var projects = Substitute.For<IProjectsPersistentSource>();
             projects.GetProject("proj").Returns(new ProjectApiModel { ProjectId = 1, ProjectName = "proj", ArtefactsUrl = "http://art;http://b" });
@@ -312,7 +312,7 @@ namespace Dorc.Api.Tests
                     new TerraformTemplateSource("git", "https://example.invalid/module", "v1"),
                     new[] { new TerraformTemplateParameter("db_pass", TerraformParameterType.String, true, null, null, null, null, null, null, true) },
                     Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
-                    new Dictionary<string, string>(), null, null, false, null));
+                    new Dictionary<string, string>(), ">= 1.5.0", null, false, null));
 
             var properties = Substitute.For<IPropertiesPersistentSource>();
             properties.GetAllProperties().Returns(new[]
@@ -364,7 +364,7 @@ namespace Dorc.Api.Tests
                     new() { PropertyName = "RemovedCat:secProp", PropertyValue = "scoped-sec" }
                 }
             };
-            var status = service.CreateRequest(destroyReq, new ClaimsPrincipal());
+            var status = await service.CreateRequestAsync(destroyReq, new ClaimsPrincipal());
             Assert.AreEqual(42, status.Id);
             Assert.AreEqual("1.0", destroyReq.BuildNum);
             Assert.IsTrue(destroyReq.RequestProperties.Single(p => p.PropertyName == "db_pass").IsSensitive);
@@ -380,7 +380,7 @@ namespace Dorc.Api.Tests
                 Components = new List<string> { "RemovedCat" },
                 RequestProperties = new List<RequestProperty> { new() { PropertyName = "k", PropertyValue = "v" } }
             };
-            Assert.Throws<InvalidOperationException>(() => service.CreateRequest(nonDestroyMissing, new ClaimsPrincipal()));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(nonDestroyMissing, new ClaimsPrincipal()));
 
             // Destroy request when environment is not found or optional dependencies are null throws
             var destroyMissingEnv = new RequestDto
@@ -394,7 +394,7 @@ namespace Dorc.Api.Tests
                     new() { PropertyName = TerraformDestroyOperationConstants.PropertyName, PropertyValue = TerraformDestroyOperationConstants.DestroyValue }
                 }
             };
-            Assert.Throws<InvalidOperationException>(() => service.CreateRequest(destroyMissingEnv, new ClaimsPrincipal()));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(destroyMissingEnv, new ClaimsPrincipal()));
 
             var serviceNoEnvSource = new RequestService(
                 Substitute.For<ILogger<RequestService>>(),
@@ -404,7 +404,7 @@ namespace Dorc.Api.Tests
                 properties,
                 requests,
                 null);
-            Assert.Throws<InvalidOperationException>(() => serviceNoEnvSource.CreateRequest(destroyReq, new ClaimsPrincipal()));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => serviceNoEnvSource.CreateRequestAsync(destroyReq, new ClaimsPrincipal()));
 
             var serviceNoReqSource = new RequestService(
                 Substitute.For<ILogger<RequestService>>(),
@@ -414,7 +414,7 @@ namespace Dorc.Api.Tests
                 properties,
                 null,
                 environments);
-            Assert.Throws<InvalidOperationException>(() => serviceNoReqSource.CreateRequest(destroyReq, new ClaimsPrincipal()));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => serviceNoReqSource.CreateRequestAsync(destroyReq, new ClaimsPrincipal()));
 
             // Null RequestProperties and null Components
             var nullPropsReq = new RequestDto
@@ -426,7 +426,7 @@ namespace Dorc.Api.Tests
                 Components = null,
                 RequestProperties = null
             };
-            Assert.AreEqual(42, service.CreateRequest(nullPropsReq, new ClaimsPrincipal()).Id);
+            Assert.AreEqual(42, (await service.CreateRequestAsync(nullPropsReq, new ClaimsPrincipal())).Id);
 
             var nullCompsWithPropsReq = new RequestDto
             {
@@ -440,24 +440,24 @@ namespace Dorc.Api.Tests
                     new() { PropertyName = TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName, PropertyValue = "55" }
                 }
             };
-            Assert.AreEqual(42, service.CreateRequest(nullCompsWithPropsReq, new ClaimsPrincipal()).Id);
+            Assert.AreEqual(42, (await service.CreateRequestAsync(nullCompsWithPropsReq, new ClaimsPrincipal())).Id);
 
             environments.GetEnvironment("std-1").Returns(new EnvironmentApiModel { EnvironmentId = 56, EnvironmentName = "std-1", IsEphemeral = false });
             environments.GetEnvironment("eph-zero").Returns(new EnvironmentApiModel { EnvironmentId = 0, EnvironmentName = "eph-zero", IsEphemeral = true });
-            Assert.AreEqual(42, service.CreateRequest(new RequestDto
+            Assert.AreEqual(42, (await service.CreateRequestAsync(new RequestDto
             {
                 Project = "proj",
                 Environment = "std-1",
                 BuildUrl = "dorc-catalog://",
                 RequestProperties = new List<RequestProperty>()
-            }, new ClaimsPrincipal()).Id);
-            Assert.AreEqual(42, service.CreateRequest(new RequestDto
+            }, new ClaimsPrincipal())).Id);
+            Assert.AreEqual(42, (await service.CreateRequestAsync(new RequestDto
             {
                 Project = "proj",
                 Environment = "eph-zero",
                 BuildUrl = "dorc-catalog://",
                 RequestProperties = new List<RequestProperty>()
-            }, new ClaimsPrincipal()).Id);
+            }, new ClaimsPrincipal())).Id);
 
             // Catalog component missing TerraformTemplateName or TerraformTemplateVersion throws
             projects.GetComponentsForProject("proj").Returns(new[]
@@ -465,14 +465,14 @@ namespace Dorc.Api.Tests
                 new ComponentApiModel { ComponentId = 20, ComponentName = "NoTplName", TerraformSourceType = TerraformSourceType.Catalog, TerraformTemplateName = "", TerraformTemplateVersion = "1.0.0" },
                 new ComponentApiModel { ComponentId = 21, ComponentName = "NoTplVer", TerraformSourceType = TerraformSourceType.Catalog, TerraformTemplateName = "module", TerraformTemplateVersion = "" }
             });
-            Assert.Throws<InvalidOperationException>(() => service.CreateRequest(new RequestDto
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(new RequestDto
             {
                 Project = "proj",
                 BuildUrl = "dorc-catalog://",
                 Components = new List<string> { "NoTplName" },
                 RequestProperties = new List<RequestProperty> { new() { PropertyName = "k", PropertyValue = "v" } }
             }, new ClaimsPrincipal()));
-            Assert.Throws<InvalidOperationException>(() => service.CreateRequest(new RequestDto
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateRequestAsync(new RequestDto
             {
                 Project = "proj",
                 BuildUrl = "dorc-catalog://",

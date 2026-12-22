@@ -156,7 +156,7 @@ namespace Dorc.Monitor.Tests
             SetupOrderedComponents(components);
 
             // comp1 returns false (failure)
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -164,7 +164,7 @@ namespace Dorc.Monitor.Tests
                 .Returns(false);
 
             // comp2 should never be called
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -175,7 +175,7 @@ namespace Dorc.Monitor.Tests
             sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert - comp2 was never deployed because comp1 had StopOnFailure=true
-            mockComponentProcessor.DidNotReceive().DeployComponent(
+            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -201,14 +201,14 @@ namespace Dorc.Monitor.Tests
             SetupOrderedComponents(components);
 
             // comp1 returns false (failure), comp2 returns true (success)
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(false);
 
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -219,7 +219,7 @@ namespace Dorc.Monitor.Tests
             sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert - comp2 WAS deployed because StopOnFailure=false
-            mockComponentProcessor.Received().DeployComponent(
+            mockComponentProcessor.Received().DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -250,7 +250,7 @@ namespace Dorc.Monitor.Tests
                 .GetDeploymentResultsForRequest(100)
                 .Returns(new List<DeploymentResultApiModel> { pendingResult });
 
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -278,18 +278,18 @@ namespace Dorc.Monitor.Tests
             SetupOrderedComponents(components);
 
             // comp1 throws an exception
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(x => throw new InvalidOperationException("Script failed"));
+                .Returns<Task<bool>>(x => throw new InvalidOperationException("Script failed"));
 
             // Act
             sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
 
             // Assert - comp2 was never deployed
-            mockComponentProcessor.DidNotReceive().DeployComponent(
+            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 comp2, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -314,7 +314,7 @@ namespace Dorc.Monitor.Tests
                 new DeploymentResultApiModel { Id = 2, ComponentId = 2, RequestId = 100, Status = DeploymentResultStatus.WaitingConfirmation.ToString() },
                 new DeploymentResultApiModel { Id = 3, ComponentId = 3, RequestId = 100, Status = DeploymentResultStatus.Complete.ToString() }
             });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 components[0], Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -322,13 +322,13 @@ namespace Dorc.Monitor.Tests
 
             sut.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
-            mockComponentProcessor.Received(1).DeployComponent(
+            mockComponentProcessor.Received(1).DeployComponentAsync(
                 components[0], Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
             Assert.AreEqual(1, mockComponentProcessor.ReceivedCalls()
-                .Count(call => call.GetMethodInfo().Name == nameof(IComponentProcessor.DeployComponent)));
+                .Count(call => call.GetMethodInfo().Name == nameof(IComponentProcessor.DeployComponentAsync)));
             mockRequestsPersistentSource.Received().SetRequestCompletionStatus(
                 100, DeploymentRequestStatus.WaitingConfirmation, Arg.Any<DateTimeOffset>(), Arg.Any<string?>());
         }
@@ -365,7 +365,7 @@ namespace Dorc.Monitor.Tests
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
             var components = new List<ComponentApiModel> { comp1 };
             SetupOrderedComponents(components);
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -412,12 +412,12 @@ namespace Dorc.Monitor.Tests
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
             var components = new List<ComponentApiModel> { comp1 };
             SetupOrderedComponents(components);
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(x => throw new InvalidOperationException("deployment blew up"));
+                .Returns<Task<bool>>(x => throw new InvalidOperationException("deployment blew up"));
 
             var dto = new RequestToProcessDto(
                 new DeploymentRequestApiModel
@@ -448,7 +448,7 @@ namespace Dorc.Monitor.Tests
             var comp1 = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
             var components = new List<ComponentApiModel> { comp1 };
             SetupOrderedComponents(components);
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -486,7 +486,7 @@ namespace Dorc.Monitor.Tests
 
             var executedOrder = new List<string>();
             IDictionary<string, VariableValue>? capturedProps = null;
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 Arg.Do<ComponentApiModel>(c => executedOrder.Add(c.ComponentName!)),
                 Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
@@ -552,7 +552,7 @@ namespace Dorc.Monitor.Tests
             var dtoMissingNonDestroy = CreateRequest(new List<ComponentApiModel> { postgres });
             sut.Execute(dtoMissingNonDestroy, CancellationToken.None, mockLoggerFactory);
 
-            mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponent(
+            mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
                 default!, default!, default, default, default, default, default!, default!, default!, default);
             mockRequestsPersistentSource.Received(3).SetRequestCompletionStatus(
                 100,
@@ -600,7 +600,7 @@ namespace Dorc.Monitor.Tests
             {
                 new() { Id = 10, ComponentId = 1, RequestId = 100, Status = DeploymentResultStatus.Disabled.ToString() }
             });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 disabledTf, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -614,7 +614,7 @@ namespace Dorc.Monitor.Tests
                 new("EphemeralEnvironmentId", "0")
             };
             sut.Execute(destroyDto, CancellationToken.None, mockLoggerFactory);
-            mockComponentProcessor.Received(1).DeployComponent(
+            mockComponentProcessor.Received(1).DeployComponentAsync(
                 disabledTf, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -652,7 +652,7 @@ namespace Dorc.Monitor.Tests
 
             var provComp = new ComponentApiModel { ComponentId = 10, ComponentName = "Infra", IsEnabled = true };
             SetupOrderedComponents(new List<ComponentApiModel> { provComp });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 provComp, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -682,7 +682,7 @@ namespace Dorc.Monitor.Tests
                 EphemeralEnvironmentStates.Testing,
                 70);
 
-            // Destroy request when environment is already in TeardownFailed cancels immediately and returns
+            // Destroy request when environment is already in TeardownFailed STILL executes to clean up remaining resources (Fix #4), without deleting metadata
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>())
                 .Returns(_ => new EnvironmentApiModel
                 {
@@ -692,10 +692,13 @@ namespace Dorc.Monitor.Tests
                     EnvironmentIsProd = false,
                     EphemeralState = EphemeralEnvironmentStates.TeardownFailed
                 });
+            SetupOrderedComponents(new List<ComponentApiModel> { disabledTf });
+            mockEnvironmentsPersistentSource.ClearReceivedCalls();
             var siblingDestroyAfterFail = CreateRequest(new List<ComponentApiModel> { disabledTf });
             siblingDestroyAfterFail.Details.Properties = new List<PropertyPair> { new("TerraformOperation", "Destroy") };
             sut.Execute(siblingDestroyAfterFail, CancellationToken.None, mockLoggerFactory);
-            Assert.AreEqual(DeploymentRequestStatus.Cancelled.ToString(), siblingDestroyAfterFail.Request.Status);
+            Assert.AreEqual(DeploymentRequestStatus.Completed.ToString(), siblingDestroyAfterFail.Request.Status);
+            mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(70);
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>())
                 .Returns(_ => new EnvironmentApiModel
                 {
@@ -921,17 +924,19 @@ namespace Dorc.Monitor.Tests
                 sourceRequest: new DeploymentRequestApiModel { Id = 500 });
             mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(70);
 
-            // When a sibling destroy request fails, CancelRemainingActiveDestroyRequests cancels all remaining active sibling destroy batches
+            // When a sibling destroy request fails, remaining queued/active sibling destroy batches are NOT cancelled (Fix #4)
+            mockRequestsPersistentSource.ClearReceivedCalls();
             sut.UpdateEphemeralEnvironmentLifecycleState(
                 ephEnv,
                 destroyDetail,
                 isDestroyRequest: true,
                 DeploymentRequestStatus.Failed,
                 sourceRequest: new DeploymentRequestApiModel { Id = 500 });
-            mockRequestsPersistentSource.Received().UpdateRequestStatus(503, DeploymentRequestStatus.Cancelling, "system:ephemeral-teardown", Arg.Any<DateTimeOffset>());
-            mockRequestsPersistentSource.Received().UpdateRequestStatus(504, DeploymentRequestStatus.Cancelling, "system:ephemeral-teardown", Arg.Any<DateTimeOffset>());
-            mockRequestsPersistentSource.Received().UpdateRequestStatus(505, DeploymentRequestStatus.Cancelled, "system:ephemeral-teardown", Arg.Any<DateTimeOffset>());
-            mockRequestsPersistentSource.Received().UpdateRequestStatus(506, DeploymentRequestStatus.Cancelled, "system:ephemeral-teardown", Arg.Any<DateTimeOffset>());
+            mockRequestsPersistentSource.DidNotReceive().UpdateRequestStatus(
+                Arg.Any<int>(),
+                Arg.Any<DeploymentRequestStatus>(),
+                Arg.Any<string>(),
+                Arg.Any<DateTimeOffset>());
 
             // If environment is already TeardownFailed (or became TeardownFailed in DB) when a sibling destroy batch completes, it does not delete or overwrite TeardownFailed
             var teardownFailedEnv = new EnvironmentApiModel
@@ -968,18 +973,19 @@ namespace Dorc.Monitor.Tests
                 sourceRequest: new DeploymentRequestApiModel { Id = 500 });
             mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(72);
 
-            // Cover multi-project DestroyBatchCount and SiblingDestroyRequestIds coordination:
+            // Cover multi-project DestroyBatchCount, DOrcDestroyBatchCorrelationId, and SiblingDestroyRequestIds coordination (Fix #5 - no adjacent-ID heuristic):
             // a) Batch 1 finishes before Batch 2 exists in DB -> waits (does not delete)
             ephEnv.EphemeralState = EphemeralEnvironmentStates.TearingDown;
+            var correlationId = "corr-batch-600";
             var multiBatchFirstDetail = new DeploymentRequestDetail
             {
                 Properties = new List<PropertyPair>
                 {
                     new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue),
-                    new(TerraformDestroyOperationConstants.DestroyBatchCountPropertyName, "2")
+                    new(TerraformDestroyOperationConstants.DestroyBatchCountPropertyName, "2"),
+                    new(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, correlationId)
                 }
             };
-            mockRequestsPersistentSource.GetRequest(601).Returns((DeploymentRequestApiModel)null!);
             sut.UpdateEphemeralEnvironmentLifecycleState(
                 ephEnv,
                 multiBatchFirstDetail,
@@ -988,23 +994,26 @@ namespace Dorc.Monitor.Tests
                 sourceRequest: new DeploymentRequestApiModel { Id = 600 });
             mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(70);
 
-            // b) Batch 1 finishes when Batch 2 (601) exists via GetRequest probe, first while Running (waits), then when Completed (finalizes)
-            mockRequestsPersistentSource.GetRequest(601).Returns(new DeploymentRequestApiModel
+            // b) Batch 1 finishes when non-adjacent interleaved sibling Batch 2 (id 605, NOT 601) shares DOrcDestroyBatchCorrelationId while Running -> waits
+            var correlatedSiblingXml = new DeploymentRequestDetailSerializer().Serialize(new DeploymentRequestDetail
             {
-                Id = 601,
-                EnvironmentName = "eph-pr-70",
-                RequestDetails = destroyXml
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue),
+                    new(TerraformDestroyOperationConstants.DestroyBatchCountPropertyName, "2"),
+                    new(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, correlationId)
+                }
             });
-            mockRequestsPersistentSource.GetRequestStatus(601).Returns(
-                new RequestStatusDto { Id = 601, Status = DeploymentRequestStatus.Running.ToString() },
-                (RequestStatusDto)null!,
-                new RequestStatusDto { Id = 601, Status = DeploymentRequestStatus.Completed.ToString() });
-            sut.UpdateEphemeralEnvironmentLifecycleState(
-                ephEnv,
-                multiBatchFirstDetail,
-                isDestroyRequest: true,
-                DeploymentRequestStatus.Completed,
-                sourceRequest: new DeploymentRequestApiModel { Id = 600 });
+            mockRequestsPersistentSource.GetRequestsWithStatus(
+                DeploymentRequestStatus.Pending,
+                DeploymentRequestStatus.Running,
+                DeploymentRequestStatus.Requesting,
+                DeploymentRequestStatus.WaitingConfirmation,
+                false)
+                .Returns(new[]
+                {
+                    new DeploymentRequestApiModel { Id = 605, EnvironmentName = "eph-pr-70", Status = DeploymentRequestStatus.Running.ToString(), RequestDetails = correlatedSiblingXml }
+                });
             sut.UpdateEphemeralEnvironmentLifecycleState(
                 ephEnv,
                 multiBatchFirstDetail,
@@ -1012,15 +1021,23 @@ namespace Dorc.Monitor.Tests
                 DeploymentRequestStatus.Completed,
                 sourceRequest: new DeploymentRequestApiModel { Id = 600 });
             mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(70);
+            mockRequestsPersistentSource.GetRequestsWithStatus(
+                DeploymentRequestStatus.Pending,
+                DeploymentRequestStatus.Running,
+                DeploymentRequestStatus.Requesting,
+                DeploymentRequestStatus.WaitingConfirmation,
+                false)
+                .Returns(Array.Empty<DeploymentRequestApiModel>());
 
-            // c) Batch 2 with explicit SiblingDestroyRequestIds ("600,invalid,602,0") when all siblings are Completed -> finalizes
+            // c) Batch 2 (non-adjacent id 605) with explicit SiblingDestroyRequestIds ("600,invalid,605,0") when all siblings are Completed -> finalizes
             var multiBatchSecondDetail = new DeploymentRequestDetail
             {
                 Properties = new List<PropertyPair>
                 {
                     new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue),
                     new(TerraformDestroyOperationConstants.DestroyBatchCountPropertyName, "2"),
-                    new(TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName, "600,invalid,602,0")
+                    new(TerraformDestroyOperationConstants.SiblingDestroyRequestIdsPropertyName, "600,invalid,605,0"),
+                    new(EphemeralEnvironmentReaper.DestroyBatchCorrelationPropertyName, correlationId)
                 }
             };
             mockRequestsPersistentSource.GetRequestStatus(600).Returns(new RequestStatusDto { Id = 600, Status = DeploymentRequestStatus.Completed.ToString() });
@@ -1036,7 +1053,7 @@ namespace Dorc.Monitor.Tests
                 multiBatchSecondDetail,
                 isDestroyRequest: true,
                 DeploymentRequestStatus.Completed,
-                sourceRequest: new DeploymentRequestApiModel { Id = 602 });
+                sourceRequest: new DeploymentRequestApiModel { Id = 605 });
             mockEnvironmentsPersistentSource.Received(1).DeleteEnvironmentInternal(70);
             mockEnvironmentsPersistentSource.ClearReceivedCalls();
 
@@ -1236,7 +1253,7 @@ namespace Dorc.Monitor.Tests
 
             var comp = new ComponentApiModel { ComponentId = 1, ComponentName = "Infra-Postgres", IsEnabled = true };
             SetupOrderedComponents(new List<ComponentApiModel> { comp });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -1275,7 +1292,7 @@ namespace Dorc.Monitor.Tests
             SetupOrderedComponents(new List<ComponentApiModel> { postgres, kafka, psComp });
 
             // Infra-Kafka fails during destroy
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 kafka, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -1292,12 +1309,12 @@ namespace Dorc.Monitor.Tests
             sut.Execute(dto, CancellationToken.None, mockLoggerFactory);
 
             // Infra-Postgres and Ps-Hook were never deployed because Kafka failed first during destroy (and Ps-Hook is non-Terraform)
-            mockComponentProcessor.DidNotReceive().DeployComponent(
+            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 postgres, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>());
-            mockComponentProcessor.DidNotReceive().DeployComponent(
+            mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 psComp, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -1328,7 +1345,7 @@ namespace Dorc.Monitor.Tests
 
             var comp = new ComponentApiModel { ComponentId = 1, ComponentName = "Infra-Postgres", IsEnabled = true, ComponentType = ComponentType.Terraform };
             SetupOrderedComponents(new List<ComponentApiModel> { comp });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -1497,7 +1514,7 @@ namespace Dorc.Monitor.Tests
             env.EphemeralState = EphemeralEnvironmentStates.TearingDown;
             var delFailComp = new ComponentApiModel { ComponentId = 1, ComponentName = "Infra-Postgres", IsEnabled = true, ComponentType = ComponentType.Terraform };
             SetupOrderedComponents(new List<ComponentApiModel> { delFailComp });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 delFailComp, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -1699,7 +1716,7 @@ namespace Dorc.Monitor.Tests
             {
                 new() { Id = 502, ComponentId = 502, RequestId = 100, Status = DeploymentResultStatus.Pending.ToString() }
             });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 cancelResultComp,
                 Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
@@ -1735,13 +1752,13 @@ namespace Dorc.Monitor.Tests
                 new() { Id = 504, ComponentId = 504, RequestId = 100, Status = DeploymentResultStatus.Pending.ToString() },
                 new() { Id = 503, ComponentId = 503, RequestId = 100, Status = DeploymentResultStatus.Pending.ToString() }
             });
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 Arg.Is<ComponentApiModel>(c => c.ComponentId == 504 || c.ComponentId == 503),
                 Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(_ => throw new InvalidOperationException("Component exploded"));
+                .Returns<Task<bool>>(_ => throw new InvalidOperationException("Component exploded"));
             sut.Execute(CreateRequest(new List<ComponentApiModel> { preFailContComp, preFailStopComp }), CancellationToken.None, mockLoggerFactory);
 
             var destroyThrowDto = CreateRequest(new List<ComponentApiModel> { preFailContComp });
@@ -1845,7 +1862,7 @@ namespace Dorc.Monitor.Tests
             sut.Execute(CreateRequest(components), CancellationToken.None, mockLoggerFactory);
 
             // Downstream component 4972 must NOT be dispatched
-            mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponent(
+            mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
                 default!, default!, default, default, default, default, default!, default!, default!, default);
 
             // Interrupted Cancelled component is transitioned to Failed with formatted explanation log
@@ -1889,12 +1906,12 @@ namespace Dorc.Monitor.Tests
             var dto = CreateRequest(components);
             SetupOrderedComponents(components);
 
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(_ => throw new OperationCanceledException());
+                .Returns<Task<bool>>(_ => throw new OperationCanceledException());
 
             // Request in DB is still Running (monitor shutdown / lock loss, not user cancellation)
             mockRequestsPersistentSource.GetRequest(100)
@@ -1928,12 +1945,12 @@ namespace Dorc.Monitor.Tests
             mockRequestsPersistentSource.GetDeploymentResultsForRequest(100)
                 .Returns(new List<DeploymentResultApiModel> { comp1Result, pendingResult });
 
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(_ =>
+                .Returns<Task<bool>>(_ =>
                 {
                     // ComponentProcessor marks result Running on start and preserves Running when interrupted while request is still Running
                     comp1Result.Status = DeploymentResultStatus.Running.ToString();
@@ -2065,12 +2082,12 @@ namespace Dorc.Monitor.Tests
                 });
 
             // Case 1: GetRequest throws transient DB error when called inside catch (OperationCanceledException)
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(_ =>
+                .Returns<Task<bool>>(_ =>
                 {
                     throwOnGetRequest = true;
                     throw new OperationCanceledException();
@@ -2083,12 +2100,12 @@ namespace Dorc.Monitor.Tests
 
             // Case 2: GetRequest returns Running, ResumeInterruptedRunningRequest throws transient DB error
             throwOnGetRequest = false;
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp1, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(_ => throw new OperationCanceledException());
+                .Returns<Task<bool>>(_ => throw new OperationCanceledException());
             mockRequestsPersistentSource.ResumeInterruptedRunningRequest(100, Arg.Any<DateTimeOffset>())
                 .Returns(_ => throw new InvalidOperationException("DB timeout"));
 
@@ -2166,7 +2183,7 @@ namespace Dorc.Monitor.Tests
                 .Returns(ci => new VariableValue { Value = ci.ArgAt<string>(1), Type = typeof(string) });
 
             IDictionary<string, VariableValue>? capturedProps = null;
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 comp, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),

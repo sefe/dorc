@@ -684,7 +684,7 @@ namespace Dorc.Monitor
                             requestToExecute.Request.Id,
                             requestCancellationTokenSource,
                             (requestId, existingCancellationTokenSource) => requestCancellationTokenSource);
-                        this.ExecuteRequest(requestToExecute, requestCancellationTokenSource.Token);
+                        await this.ExecuteRequestAsync(requestToExecute, requestCancellationTokenSource.Token);
 
                         // Check lock health after execution completes
                         if (envLock != null && !envLock.IsValid)
@@ -797,7 +797,7 @@ namespace Dorc.Monitor
             }
         }
 
-        private void ExecuteRequest(RequestToProcessDto requestToExecute, CancellationToken requestCancellationToken)
+        private async Task ExecuteRequestAsync(RequestToProcessDto requestToExecute, CancellationToken requestCancellationToken)
         {
             this.logger.LogDebug($"---------------begin execution of request {requestToExecute.Request.Id}---------------");
 
@@ -823,7 +823,14 @@ namespace Dorc.Monitor
                 var pendingRequestProcessor = this.serviceProvider.GetService(typeof(IPendingRequestProcessor)) as IPendingRequestProcessor;
                 if (pendingRequestProcessor == null)
                     throw new ArgumentNullException(nameof(pendingRequestProcessor));
-                pendingRequestProcessor.Execute(requestToExecute, requestCancellationToken, loggerFactory);
+                if (pendingRequestProcessor is IAsyncPendingRequestProcessor asyncPendingRequestProcessor)
+                {
+                    await asyncPendingRequestProcessor.ExecuteAsync(requestToExecute, requestCancellationToken, loggerFactory);
+                }
+                else
+                {
+                    pendingRequestProcessor.Execute(requestToExecute, requestCancellationToken, loggerFactory);
+                }
             }
             catch (Exception exception)
             {

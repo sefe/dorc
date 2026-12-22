@@ -46,37 +46,24 @@ public partial class RequestsPersistentSource
         });
         context.SaveChanges();
     }
+    private const int MaxHistoricalDefinitionRows = 250;
+
     internal static List<DeploymentRequestDefinition> CaptureDefinitions(IDeploymentContext context, DeploymentRequest request)
     {
         EnsureEphemeralEnvironmentAcceptsSubmission(context, request);
         var isDestroy = IsDestroyRequestXml(request.RequestDetails);
         var xml = XElement.Parse(request.RequestDetails ?? "<root/>");
-        var explicitDestroyIds = isDestroy
-            ? xml.Descendants("PropertyPair")
-                .Where(p => string.Equals((string?)p.Element("Name"), TerraformDestroyOperationConstants.DestroyComponentIdsPropertyName, StringComparison.OrdinalIgnoreCase))
-                .SelectMany(p => p.Element("Value")!.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                .Select(s => int.Parse(s, System.Globalization.CultureInfo.InvariantCulture))
-                .ToHashSet()
-            : new HashSet<int>();
+        var explicitDestroyIds = ParseExplicitDestroyComponentIds(xml, isDestroy);
+        var selected = (request.Components ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var priorByComponentId = isDestroy
-            ? (from d in context.DeploymentRequestDefinitions.AsNoTracking()
-               join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
-               where r.Environment == request.Environment && r.Project == request.Project && !d.IsSkipped
-               orderby d.DeploymentRequestId descending
-               select new { r.RequestDetails, Definition = d })
-              .AsEnumerable()
-              .Where(x => !IsDestroyRequestXml(x.RequestDetails) &&
-                          JsonSerializer.Deserialize<ComponentApiModel>(x.Definition.DefinitionJson)!.ComponentType == ComponentType.Terraform)
-              .GroupBy(x => x.Definition.ComponentId)
-              .ToDictionary(g => g.Key, g => g.First().Definition)
+            ? LoadPriorTerraformDefinitions(context, request, selected, explicitDestroyIds)
             : new Dictionary<int, DeploymentRequestDefinition>();
 
         var project = context.Projects.FromSqlRaw("SELECT * FROM [deploy].[Project] WITH (UPDLOCK,HOLDLOCK)")
             .SingleOrDefault(p => p.Name == request.Project)
             ?? throw new InvalidOperationException("The request project no longer exists.");
         var current = DeploymentDefinitions.Read(context, project.Id);
-        var selected = (request.Components ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var graph = DeploymentDefinitions.Flatten(current.Components)
             .Where(c => !isDestroy || c.ComponentType == ComponentType.Terraform)
             .ToList();
@@ -84,62 +71,21 @@ public partial class RequestsPersistentSource
                 !graph.Any(c => c.ComponentName.Equals(name, StringComparison.OrdinalIgnoreCase)) &&
                 !priorByComponentId.Values.Any(d => d.ComponentName.Equals(name, StringComparison.OrdinalIgnoreCase))))
             throw new InvalidOperationException("Every selected component must belong to the request project.");
+
         DeploymentDefinitions.ValidateNonSecret(current.Project.TerraformGitRepoUrl);
         DeploymentDefinitions.ValidateNonSecret(current.Project.ArtefactsUrl);
         var skipped = xml.Descendants("ComponentsToSkip").Descendants()
             .Select(x => x.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var result = new List<DeploymentRequestDefinition>();
         foreach (var component in graph.Where(c =>
             selected.Contains(c.ComponentName) &&
             (explicitDestroyIds.Count == 0 || explicitDestroyIds.Contains(c.ComponentId!.Value))))
         {
-            DeploymentDefinitions.ValidateNonSecret(component.ScriptPath);
-            DeploymentDefinitions.ValidateKnownSensitiveArguments(context, component.ScriptPath);
-            component.Children = new List<ComponentApiModel>();
-            var revision = DeploymentDefinitions.Observe(context, current.Project, component);
-            var script = context.Components.Where(c => c.Id == component.ComponentId).Select(c => c.Script).SingleOrDefault();
-            var submittedProject = JsonSerializer.Deserialize<ProjectApiModel>(JsonSerializer.Serialize(current.Project))!;
-            if (component.ComponentType == ComponentType.Terraform &&
-                component.TerraformSourceType == TerraformSourceType.Catalog)
-            {
-                if (skipped.Contains(component.ComponentName))
-                {
-                    submittedProject.TerraformStateBackends = [];
-                }
-                else
-                {
-                    var environmentId = context.Environments.Where(e => e.Name == request.Environment &&
-                        (isDestroy || e.Projects.Any(p => p.Id == project.Id))).Select(e => (int?)e.Id).SingleOrDefault()
-                        ?? throw new InvalidOperationException("The Catalog request environment must be mapped to its project.");
-                    var backend = TerraformStateBackends.Require(current.Project.TerraformStateBackends, environmentId);
-                    // Only the effective backend travels with this request. It must not be
-                    // reselected from live mappings or overridden by request properties.
-                    submittedProject.TerraformStateBackends =
-                    [
-                        new TerraformStateBackendApiModel
-                        {
-                            EnvironmentId = environmentId,
-                            StorageAccount = backend.StorageAccount, ContainerName = backend.ContainerName,
-                            SubscriptionId = backend.SubscriptionId, ResourceGroup = backend.ResourceGroup
-                        }
-                    ];
-                }
-            }
-            result.Add(new DeploymentRequestDefinition
-            {
-                Ordinal = result.Count, ProjectId = project.Id, ComponentId = component.ComponentId!.Value,
-                ComponentName = component.ComponentName, DefinitionRevisionId = revision.Id,
-                DefinitionRevision = revision.Revision, DefinitionJson = JsonSerializer.Serialize(component),
-                ProjectJson = JsonSerializer.Serialize(submittedProject), IsSkipped = skipped.Contains(component.ComponentName),
-                ScriptJson = script == null ? null : JsonSerializer.Serialize(new ScriptApiModel
-                {
-                    Id = script.Id, Name = script.Name, Path = script.Path, IsPathJSON = script.IsPathJSON,
-                    NonProdOnly = script.NonProdOnly, PowerShellVersionNumber = script.PowerShellVersionNumber,
-                    IsEnabled = component.IsEnabled, Revision = revision.Revision
-                }),
-                SubmittedAt = request.RequestedTime ?? DateTimeOffset.UtcNow, SubmittedBy = request.UserName ?? ""
-            });
+            result.Add(BuildCurrentComponentDefinition(
+                context, request, project.Id, current.Project, component, skipped, isDestroy, result.Count));
         }
+
         var historicalDefinitions = priorByComponentId.Values
             .Where(d => (explicitDestroyIds.Count > 0
                 ? explicitDestroyIds.Contains(d.ComponentId)
@@ -147,72 +93,167 @@ public partial class RequestsPersistentSource
                 result.All(r => r.ComponentId != d.ComponentId));
         foreach (var priorDef in historicalDefinitions)
         {
-            EnsureComponentRowExists(context, priorDef.ComponentId, priorDef.DefinitionJson);
-            result.Add(new DeploymentRequestDefinition
-            {
-                Ordinal = result.Count,
-                ProjectId = priorDef.ProjectId,
-                ComponentId = priorDef.ComponentId,
-                ComponentName = priorDef.ComponentName,
-                DefinitionRevisionId = priorDef.DefinitionRevisionId,
-                DefinitionRevision = priorDef.DefinitionRevision,
-                DefinitionJson = priorDef.DefinitionJson,
-                ProjectJson = priorDef.ProjectJson,
-                IsSkipped = skipped.Contains(priorDef.ComponentName),
-                ScriptJson = priorDef.ScriptJson,
-                SubmittedAt = request.RequestedTime ?? DateTimeOffset.UtcNow,
-                SubmittedBy = request.UserName ?? ""
-            });
+            result.Add(BuildHistoricalComponentDefinition(priorDef, request, skipped, result.Count));
         }
+
         return result;
     }
 
-    internal static Component EnsureComponentRowExists(
-        IDeploymentContext context,
-        int componentId,
-        string definitionJson)
+    private static HashSet<int> ParseExplicitDestroyComponentIds(XElement xml, bool isDestroy)
     {
-        var existing = context.Components.FirstOrDefault(c => c.Id == componentId);
-        if (existing is not null)
-            return existing;
+        if (!isDestroy)
+            return new HashSet<int>();
 
-        var pinned = JsonSerializer.Deserialize<ComponentApiModel>(definitionJson)!;
-        const int maxComponentNameLength = 64;
-        var baseName = pinned.ComponentName ?? string.Empty;
-        var suffix = $" (deleted-{componentId})";
-        var maxPrefixLength = Math.Max(0, maxComponentNameLength - suffix.Length);
-        var truncatedPrefix = baseName.Length > maxPrefixLength
-            ? baseName.Substring(0, maxPrefixLength)
-            : baseName;
-        var tombstoneName = context.Components.Any(c => c.Name == baseName)
-            ? $"{truncatedPrefix}{suffix}"
-            : baseName;
-        var tombstone = new Component
+        return xml.Descendants("PropertyPair")
+            .Where(p => string.Equals(
+                (string?)p.Element("Name"),
+                TerraformDestroyOperationConstants.DestroyComponentIdsPropertyName,
+                StringComparison.OrdinalIgnoreCase))
+            .SelectMany(p => p.Element("Value")!.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Select(s => int.Parse(s, System.Globalization.CultureInfo.InvariantCulture))
+            .ToHashSet();
+    }
+
+    private static Dictionary<int, DeploymentRequestDefinition> LoadPriorTerraformDefinitions(
+        IDeploymentContext context,
+        DeploymentRequest request,
+        HashSet<string> selected,
+        HashSet<int> explicitDestroyIds)
+    {
+        var selectedNames = selected.ToList();
+        var query = from d in context.DeploymentRequestDefinitions.AsNoTracking()
+                    join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
+                    where r.Environment == request.Environment
+                          && r.Project == request.Project
+                          && !d.IsSkipped
+                          && (r.Status == null || r.Status != "Cancelled")
+                    select new { r.RequestDetails, Definition = d };
+
+        if (explicitDestroyIds.Count > 0 || selectedNames.Count > 0)
         {
-            Id = componentId,
-            Name = tombstoneName,
-            ObjectId = Guid.NewGuid(),
-            Description = "Restored tombstone for destroy",
-            IsEnabled = pinned.IsEnabled,
-            StopOnFailure = pinned.StopOnFailure,
-            ComponentType = pinned.ComponentType,
-            TerraformSourceType = pinned.TerraformSourceType,
-            TerraformGitBranch = pinned.TerraformGitBranch,
-            TerraformSubPath = pinned.TerraformSubPath,
-            TerraformTemplateName = pinned.TerraformTemplateName,
-            TerraformTemplateVersion = pinned.TerraformTemplateVersion
+            query = query.Where(x =>
+                explicitDestroyIds.Contains(x.Definition.ComponentId) ||
+                selectedNames.Contains(x.Definition.ComponentName));
+        }
+
+        return query
+            .OrderByDescending(x => x.Definition.DeploymentRequestId)
+            .Take(MaxHistoricalDefinitionRows)
+            .AsEnumerable()
+            .Where(x => !IsDestroyRequestXml(x.RequestDetails) &&
+                        JsonSerializer.Deserialize<ComponentApiModel>(x.Definition.DefinitionJson)!.ComponentType == ComponentType.Terraform)
+            .GroupBy(x => x.Definition.ComponentId)
+            .ToDictionary(g => g.Key, g => g.First().Definition);
+    }
+
+    private static DeploymentRequestDefinition BuildCurrentComponentDefinition(
+        IDeploymentContext context,
+        DeploymentRequest request,
+        int projectId,
+        ProjectApiModel currentProject,
+        ComponentApiModel component,
+        HashSet<string> skipped,
+        bool isDestroy,
+        int ordinal)
+    {
+        DeploymentDefinitions.ValidateNonSecret(component.ScriptPath);
+        DeploymentDefinitions.ValidateKnownSensitiveArguments(context, component.ScriptPath);
+        component.Children = new List<ComponentApiModel>();
+        var revision = DeploymentDefinitions.Observe(context, currentProject, component);
+        var script = context.Components.Where(c => c.Id == component.ComponentId).Select(c => c.Script).SingleOrDefault();
+        var isSkipped = skipped.Contains(component.ComponentName);
+        var submittedProject = BuildSubmittedProject(context, request, projectId, currentProject, component, isSkipped, isDestroy);
+
+        return new DeploymentRequestDefinition
+        {
+            Ordinal = ordinal,
+            ProjectId = projectId,
+            ComponentId = component.ComponentId!.Value,
+            ComponentName = component.ComponentName,
+            DefinitionRevisionId = revision.Id,
+            DefinitionRevision = revision.Revision,
+            DefinitionJson = JsonSerializer.Serialize(component),
+            ProjectJson = JsonSerializer.Serialize(submittedProject),
+            IsSkipped = isSkipped,
+            ScriptJson = script == null ? null : JsonSerializer.Serialize(new ScriptApiModel
+            {
+                Id = script.Id,
+                Name = script.Name,
+                Path = script.Path,
+                IsPathJSON = script.IsPathJSON,
+                NonProdOnly = script.NonProdOnly,
+                PowerShellVersionNumber = script.PowerShellVersionNumber,
+                IsEnabled = component.IsEnabled,
+                Revision = revision.Revision
+            }),
+            SubmittedAt = request.RequestedTime ?? DateTimeOffset.UtcNow,
+            SubmittedBy = request.UserName ?? ""
         };
-        context.Components.Add(tombstone);
-        context.Database.ExecuteSqlRaw("SET IDENTITY_INSERT [deploy].[Component] ON");
-        try
+    }
+
+    private static ProjectApiModel BuildSubmittedProject(
+        IDeploymentContext context,
+        DeploymentRequest request,
+        int projectId,
+        ProjectApiModel currentProject,
+        ComponentApiModel component,
+        bool isSkipped,
+        bool isDestroy)
+    {
+        var submittedProject = JsonSerializer.Deserialize<ProjectApiModel>(JsonSerializer.Serialize(currentProject))!;
+        if (component.ComponentType != ComponentType.Terraform ||
+            component.TerraformSourceType != TerraformSourceType.Catalog)
         {
-            context.SaveChanges();
+            return submittedProject;
         }
-        finally
+
+        if (isSkipped)
         {
-            context.Database.ExecuteSqlRaw("SET IDENTITY_INSERT [deploy].[Component] OFF");
+            submittedProject.TerraformStateBackends = [];
+            return submittedProject;
         }
-        return tombstone;
+
+        var environmentId = context.Environments.Where(e => e.Name == request.Environment &&
+            (isDestroy || e.Projects.Any(p => p.Id == projectId))).Select(e => (int?)e.Id).SingleOrDefault()
+            ?? throw new InvalidOperationException("The Catalog request environment must be mapped to its project.");
+        var backend = TerraformStateBackends.Require(currentProject.TerraformStateBackends, environmentId);
+        // Only the effective backend travels with this request. It must not be
+        // reselected from live mappings or overridden by request properties.
+        submittedProject.TerraformStateBackends =
+        [
+            new TerraformStateBackendApiModel
+            {
+                EnvironmentId = environmentId,
+                StorageAccount = backend.StorageAccount,
+                ContainerName = backend.ContainerName,
+                SubscriptionId = backend.SubscriptionId,
+                ResourceGroup = backend.ResourceGroup
+            }
+        ];
+        return submittedProject;
+    }
+
+    private static DeploymentRequestDefinition BuildHistoricalComponentDefinition(
+        DeploymentRequestDefinition priorDef,
+        DeploymentRequest request,
+        HashSet<string> skipped,
+        int ordinal)
+    {
+        return new DeploymentRequestDefinition
+        {
+            Ordinal = ordinal,
+            ProjectId = priorDef.ProjectId,
+            ComponentId = priorDef.ComponentId,
+            ComponentName = priorDef.ComponentName,
+            DefinitionRevisionId = priorDef.DefinitionRevisionId,
+            DefinitionRevision = priorDef.DefinitionRevision,
+            DefinitionJson = priorDef.DefinitionJson,
+            ProjectJson = priorDef.ProjectJson,
+            IsSkipped = skipped.Contains(priorDef.ComponentName),
+            ScriptJson = priorDef.ScriptJson,
+            SubmittedAt = request.RequestedTime ?? DateTimeOffset.UtcNow,
+            SubmittedBy = request.UserName ?? ""
+        };
     }
 
     internal static List<CatalogRequestInputs> CaptureDestroyCatalogInputs(
@@ -223,6 +264,27 @@ public partial class RequestsPersistentSource
         var environmentId = context.Environments.Where(environment => environment.Name == request.Environment)
             .Select(environment => (int?)environment.Id).SingleOrDefault();
         var targetComponentIds = definitions.Select(d => d.ComponentId).ToHashSet();
+        var pinnedReceiptsByComponent = SelectPinnedReceiptsByComponent(context, request, environmentId, targetComponentIds);
+
+        var snapshots = new List<CatalogRequestInputs>();
+        foreach (var definition in definitions)
+        {
+            pinnedReceiptsByComponent.TryGetValue(definition.ComponentId, out var pinnedReceipt);
+            var snapshot = BuildDestroyCatalogSnapshot(context, definition, environmentId, pinnedReceipt);
+            if (snapshot is not null)
+            {
+                snapshots.Add(snapshot);
+            }
+        }
+        return snapshots;
+    }
+
+    private static Dictionary<int, TerraformDeploymentReceipt> SelectPinnedReceiptsByComponent(
+        IDeploymentContext context,
+        DeploymentRequest request,
+        int? environmentId,
+        HashSet<int> targetComponentIds)
+    {
         var candidateReceipts = context.TerraformDeploymentReceipts
             .Where(r => r.EnvironmentName == request.Environment &&
                         targetComponentIds.Contains(r.ComponentId) &&
@@ -248,79 +310,93 @@ public partial class RequestsPersistentSource
                 pinnedReceiptsByComponent[group.Key] = selected;
             }
         }
+        return pinnedReceiptsByComponent;
+    }
 
-        var snapshots = new List<CatalogRequestInputs>();
-        foreach (var definition in definitions)
+    private static CatalogRequestInputs? BuildDestroyCatalogSnapshot(
+        IDeploymentContext context,
+        DeploymentRequestDefinition definition,
+        int? environmentId,
+        TerraformDeploymentReceipt? pinnedReceipt)
+    {
+        var component = JsonSerializer.Deserialize<ComponentApiModel>(definition.DefinitionJson)!;
+        var priorSnapshot = pinnedReceipt is not null
+            ? context.CatalogRequestInputs.SingleOrDefault(row =>
+                row.DeploymentRequestId == pinnedReceipt.DeploymentRequestId &&
+                row.ComponentId == definition.ComponentId)
+            : null;
+        var configuration = environmentId.HasValue
+            ? context.CatalogEnvironmentInputs.SingleOrDefault(row =>
+                row.ComponentId == definition.ComponentId && row.EnvironmentId == environmentId)
+            : null;
+        if (component.TerraformSourceType != TerraformSourceType.Catalog &&
+            priorSnapshot is null &&
+            configuration is null)
+            return null;
+
+        var inputsJson = priorSnapshot?.InputsJson ?? configuration?.InputsJson ?? "{}";
+        var values = JsonSerializer.Deserialize<Dictionary<string, object?>>(inputsJson)
+            ?? new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(pinnedReceipt?.EffectiveInputsJson))
         {
-            var component = JsonSerializer.Deserialize<ComponentApiModel>(definition.DefinitionJson)!;
-            pinnedReceiptsByComponent.TryGetValue(definition.ComponentId, out var pinnedReceipt);
-            var priorSnapshot = pinnedReceipt is not null
-                ? context.CatalogRequestInputs.SingleOrDefault(row =>
-                    row.DeploymentRequestId == pinnedReceipt.DeploymentRequestId &&
-                    row.ComponentId == definition.ComponentId)
-                : null;
-            var configuration = environmentId.HasValue
-                ? context.CatalogEnvironmentInputs.SingleOrDefault(row =>
-                    row.ComponentId == definition.ComponentId && row.EnvironmentId == environmentId)
-                : null;
-            if (component.TerraformSourceType != TerraformSourceType.Catalog &&
-                priorSnapshot is null &&
-                configuration is null)
+            MergeEffectiveReceiptInputs(context, values, pinnedReceipt.EffectiveInputsJson);
+        }
+        RejectSecureCatalogInputs(context, values.Keys);
+
+        return new CatalogRequestInputs
+        {
+            ComponentId = definition.ComponentId,
+            TemplateName = priorSnapshot?.TemplateName ?? component.TerraformTemplateName ?? component.ComponentName,
+            TemplateVersion = priorSnapshot?.TemplateVersion
+                ?? (!string.IsNullOrWhiteSpace(configuration?.TemplateVersion)
+                    ? configuration.TemplateVersion
+                    : component.TerraformTemplateVersion!),
+            ConfigurationRevision = priorSnapshot?.ConfigurationRevision ?? configuration?.Revision ?? 0,
+            InputsJson = JsonSerializer.Serialize(values)
+        };
+    }
+
+    private static void MergeEffectiveReceiptInputs(
+        IDeploymentContext context,
+        Dictionary<string, object?> values,
+        string effectiveInputsJson)
+    {
+        var secureNames = context.Properties.Where(property => property.Secure).Select(property => property.Name)
+            .Concat(context.ConfigValues.Where(value => value.Secure).Select(value => value.Key))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var effectiveInputs = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(effectiveInputsJson);
+        if (effectiveInputs is null)
+            return;
+
+        foreach (var kvp in effectiveInputs)
+        {
+            if (IsSensitiveOrReservedInputKey(kvp.Key, secureNames))
                 continue;
 
-            var inputsJson = priorSnapshot?.InputsJson ?? configuration?.InputsJson ?? "{}";
-            var values = JsonSerializer.Deserialize<Dictionary<string, object?>>(inputsJson)
-                ?? new Dictionary<string, object?>();
-            if (!string.IsNullOrWhiteSpace(pinnedReceipt?.EffectiveInputsJson))
+            if (kvp.Value.ValueKind == JsonValueKind.String)
             {
-                var secureNames = context.Properties.Where(property => property.Secure).Select(property => property.Name)
-                    .Concat(context.ConfigValues.Where(value => value.Secure).Select(value => value.Key))
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var effectiveInputs = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(pinnedReceipt.EffectiveInputsJson);
-                if (effectiveInputs is not null)
-                {
-                    foreach (var kvp in effectiveInputs)
-                    {
-                        if (string.IsNullOrWhiteSpace(kvp.Key) ||
-                            TerraformDestroyOperationConstants.IsReservedLifecycleProperty(kvp.Key) ||
-                            secureNames.Contains(kvp.Key) ||
-                            kvp.Key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
-                            kvp.Key.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-                            kvp.Key.Contains("token", StringComparison.OrdinalIgnoreCase) ||
-                            kvp.Key.EndsWith("_key", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        if (kvp.Value.ValueKind == JsonValueKind.String)
-                        {
-                            values[kvp.Key] = kvp.Value.GetString() ?? string.Empty;
-                        }
-                        else if (kvp.Value.ValueKind == JsonValueKind.Array)
-                        {
-                            values[kvp.Key] = kvp.Value.EnumerateArray()
-                                .Select(e => e.ValueKind == JsonValueKind.String
-                                    ? e.GetString() ?? string.Empty
-                                    : e.GetRawText())
-                                .ToArray();
-                        }
-                    }
-                }
+                values[kvp.Key] = kvp.Value.GetString() ?? string.Empty;
             }
-            RejectSecureCatalogInputs(context, values.Keys);
-            snapshots.Add(new CatalogRequestInputs
+            else if (kvp.Value.ValueKind == JsonValueKind.Array)
             {
-                ComponentId = definition.ComponentId,
-                TemplateName = priorSnapshot?.TemplateName ?? component.TerraformTemplateName ?? component.ComponentName,
-                TemplateVersion = priorSnapshot?.TemplateVersion
-                    ?? (!string.IsNullOrWhiteSpace(configuration?.TemplateVersion)
-                        ? configuration.TemplateVersion
-                        : component.TerraformTemplateVersion!),
-                ConfigurationRevision = priorSnapshot?.ConfigurationRevision ?? configuration?.Revision ?? 0,
-                InputsJson = JsonSerializer.Serialize(values)
-            });
+                values[kvp.Key] = kvp.Value.EnumerateArray()
+                    .Select(e => e.ValueKind == JsonValueKind.String
+                        ? e.GetString() ?? string.Empty
+                        : e.GetRawText())
+                    .ToArray();
+            }
         }
-        return snapshots;
+    }
+
+    private static bool IsSensitiveOrReservedInputKey(string key, HashSet<string> secureNames)
+    {
+        return string.IsNullOrWhiteSpace(key) ||
+               TerraformDestroyOperationConstants.IsReservedLifecycleProperty(key) ||
+               secureNames.Contains(key) ||
+               key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+               key.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+               key.Contains("token", StringComparison.OrdinalIgnoreCase) ||
+               key.EndsWith("_key", StringComparison.OrdinalIgnoreCase);
     }
 
     public IList<DeploymentRequestDefinition> GetRequestDefinitions(int requestId)

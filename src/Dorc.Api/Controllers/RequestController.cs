@@ -622,7 +622,7 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(RequestStatusDto))]
         [SwaggerResponse(StatusCodes.Status403Forbidden, Type = typeof(string))]
         [HttpPost]
-        public IActionResult Post([FromBody] RequestDto requestDto)
+        public async Task<IActionResult> Post([FromBody] RequestDto requestDto, CancellationToken cancellationToken = default)
         {
             try
             {
@@ -660,7 +660,7 @@ namespace Dorc.Api.Controllers
 
                 if (IsEphemeralEnvironmentBlockedForDeployments(environment))
                 {
-                    return Conflict("Cannot submit deployments to an ephemeral environment that is tearing down or torn down.");
+                    return Conflict($"Cannot submit deployments to ephemeral environment '{environment.EnvironmentName}' while it is in '{environment.EphemeralState}' state.");
                 }
 
                 if (environment.IsEphemeral)
@@ -744,7 +744,7 @@ namespace Dorc.Api.Controllers
 
                 try
                 {
-                    var result = _service.CreateRequest(requestDto, User);
+                    var result = await _service.CreateRequestAsync(requestDto, User, cancellationToken);
                     if (result == null)
                         return BadRequest("Failed to create request");
 
@@ -897,9 +897,11 @@ namespace Dorc.Api.Controllers
         {
             return environment is { IsEphemeral: true } &&
                 (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Provisioning, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ProvisionFailed, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Testing, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase));
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase));
         }
 
         private void TryRestoreEphemeralLifecycleStateOnRetry(EnvironmentApiModel? environment, string? requestDetailsXml)
