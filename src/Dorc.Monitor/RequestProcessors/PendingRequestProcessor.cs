@@ -889,6 +889,25 @@ namespace Dorc.Monitor.RequestProcessors
             return commonProperties;
         }
 
+        private static readonly HashSet<string> ProtectedMonitorProperties = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "IsProd",
+            "EnvironmentIsProd",
+            "EnvironmentName",
+            "BuildNumber",
+            "DropLocation",
+            "ConfigLocation",
+            "DeploymentRequestId",
+            "ExecutionUserName",
+            "ProjectName"
+        };
+
+        private static bool IsProtectedMonitorProperty(string key)
+        {
+            return key.StartsWith("DOrc", StringComparison.OrdinalIgnoreCase) ||
+                ProtectedMonitorProperties.Contains(key);
+        }
+
         internal IDictionary<string, VariableValue> ResolveComponentProperties(
             ComponentApiModel component,
             IDictionary<string, VariableValue> baseCommonProperties,
@@ -923,7 +942,8 @@ namespace Dorc.Monitor.RequestProcessors
 
                 var bareKey = propertyPair.Name.Substring(colonIndex + 1);
                 if (string.IsNullOrWhiteSpace(bareKey) ||
-                    TerraformDestroyOperationConstants.IsReservedLifecycleProperty(bareKey))
+                    TerraformDestroyOperationConstants.IsReservedLifecycleProperty(bareKey) ||
+                    IsProtectedMonitorProperty(bareKey))
                 {
                     continue;
                 }

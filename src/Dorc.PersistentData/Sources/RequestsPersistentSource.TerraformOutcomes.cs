@@ -749,9 +749,9 @@ public partial class RequestsPersistentSource
                             explicitScopedKeysInReq.Add(scopedName);
                         }
                     }
-                    else if (preserveUnscopedForPowerShell)
+                    else if (preserveUnscopedForPowerShell && !isSens)
                     {
-                        merged[name] = new RequestProperty { PropertyName = name, PropertyValue = val, IsSensitive = isSens };
+                        merged[name] = new RequestProperty { PropertyName = name, PropertyValue = val, IsSensitive = false };
                     }
                 }
                 else
@@ -768,7 +768,10 @@ public partial class RequestsPersistentSource
                         }
                     }
 
-                    merged[name] = new RequestProperty { PropertyName = name, PropertyValue = val, IsSensitive = isSens };
+                    if (!isSens)
+                    {
+                        merged[name] = new RequestProperty { PropertyName = name, PropertyValue = val, IsSensitive = false };
+                    }
                 }
             }
         }
