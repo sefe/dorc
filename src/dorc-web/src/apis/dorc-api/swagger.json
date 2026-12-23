@@ -1804,6 +1804,127 @@
         }
       }
     },
+    "/DeploymentPlans/project/{projectId}/profiles": {
+      "get": {
+        "tags": [
+          "DeploymentPlans"
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDeploymentCatalogApiModel"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDeploymentCatalogApiModel"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/DeploymentPlans/preview": {
+      "post": {
+        "tags": [
+          "DeploymentPlans"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentPlanRequestApiModel"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentPlanRequestApiModel"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentPlanRequestApiModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentPlanPreviewApiModel"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentPlanPreviewApiModel"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/DeploymentPlans": {
+      "post": {
+        "tags": [
+          "DeploymentPlans"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentPlanRequestApiModel"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentPlanRequestApiModel"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentPlanRequestApiModel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentPlanResultApiModel"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentPlanResultApiModel"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/DeploymentV2": {
       "get": {
         "tags": [
@@ -14292,9 +14413,35 @@
           },
           "IsEnabled": {
             "type": "boolean"
+          },
+          "ComponentType": {
+            "$ref": "#/components/schemas/ComponentType"
+          },
+          "TerraformSourceType": {
+            "$ref": "#/components/schemas/TerraformSourceType"
+          },
+          "ArtifactMode": {
+            "$ref": "#/components/schemas/DeploymentArtifactMode"
+          },
+          "TerraformTemplateName": {
+            "type": "string",
+            "nullable": true
+          },
+          "TerraformTemplateVersion": {
+            "type": "string",
+            "nullable": true
           }
         },
         "additionalProperties": false
+      },
+      "DeploymentArtifactMode": {
+        "enum": [
+          "None",
+          "Build",
+          "ModuleVersion",
+          "OptionalBuild"
+        ],
+        "type": "string"
       },
       "DeploymentDefinitionApiModel": {
         "type": "object",
@@ -14394,6 +14541,194 @@
             "type": "boolean"
           },
           "SourceSummary": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeploymentPlanPreviewApiModel": {
+        "type": "object",
+        "properties": {
+          "Project": {
+            "type": "string",
+            "nullable": true
+          },
+          "TargetMode": {
+            "$ref": "#/components/schemas/DeploymentTargetMode"
+          },
+          "TargetSummary": {
+            "type": "string",
+            "nullable": true
+          },
+          "RequiresBuildArtifact": {
+            "type": "boolean"
+          },
+          "EffectiveArtifactMode": {
+            "$ref": "#/components/schemas/DeploymentArtifactMode"
+          },
+          "Steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentPlanStepApiModel"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeploymentPlanRequestApiModel": {
+        "type": "object",
+        "properties": {
+          "Project": {
+            "type": "string",
+            "nullable": true
+          },
+          "TargetMode": {
+            "$ref": "#/components/schemas/DeploymentTargetMode"
+          },
+          "Environment": {
+            "type": "string",
+            "nullable": true
+          },
+          "Components": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "BuildUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "BuildText": {
+            "type": "string",
+            "nullable": true
+          },
+          "BuildNum": {
+            "type": "string",
+            "nullable": true
+          },
+          "VstsUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "Pinned": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "RequestProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequestProperty"
+            },
+            "nullable": true
+          },
+          "BlueprintId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "BlueprintName": {
+            "type": "string",
+            "nullable": true
+          },
+          "BaseEnvironmentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "EnvironmentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "TierName": {
+            "type": "string",
+            "nullable": true
+          },
+          "TtlHours": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "Purpose": {
+            "type": "string",
+            "nullable": true
+          },
+          "Parameters": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "nullable": true
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeploymentPlanResultApiModel": {
+        "type": "object",
+        "properties": {
+          "TargetMode": {
+            "$ref": "#/components/schemas/DeploymentTargetMode"
+          },
+          "RequestId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "RequestIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "nullable": true
+          },
+          "EnvironmentId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "EnvironmentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "Status": {
+            "type": "string",
+            "nullable": true
+          },
+          "EffectiveArtifactMode": {
+            "$ref": "#/components/schemas/DeploymentArtifactMode"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeploymentPlanStepApiModel": {
+        "type": "object",
+        "properties": {
+          "ComponentId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ComponentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "ComponentType": {
+            "$ref": "#/components/schemas/ComponentType"
+          },
+          "TerraformSourceType": {
+            "$ref": "#/components/schemas/TerraformSourceType"
+          },
+          "ArtifactMode": {
+            "$ref": "#/components/schemas/DeploymentArtifactMode"
+          },
+          "CatalogTemplateName": {
+            "type": "string",
+            "nullable": true
+          },
+          "CatalogTemplateVersion": {
             "type": "string",
             "nullable": true
           }
@@ -14659,6 +14994,13 @@
           }
         },
         "additionalProperties": false
+      },
+      "DeploymentTargetMode": {
+        "enum": [
+          "ExistingEnvironment",
+          "NewEphemeralEnvironment"
+        ],
+        "type": "string"
       },
       "DiscoverDaemonsResult": {
         "type": "object",
@@ -16317,6 +16659,84 @@
           },
           "SourceControlType": {
             "$ref": "#/components/schemas/SourceControlType"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProjectDeploymentCatalogApiModel": {
+        "type": "object",
+        "properties": {
+          "ProjectId": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ProjectName": {
+            "type": "string",
+            "nullable": true
+          },
+          "Steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentPlanStepApiModel"
+            },
+            "nullable": true
+          },
+          "Profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectStackProfileApiModel"
+            },
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProjectStackProfileApiModel": {
+        "type": "object",
+        "properties": {
+          "Id": {
+            "type": "string",
+            "nullable": true
+          },
+          "Name": {
+            "type": "string",
+            "nullable": true
+          },
+          "Kind": {
+            "type": "string",
+            "nullable": true
+          },
+          "Description": {
+            "type": "string",
+            "nullable": true
+          },
+          "ComponentNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "RequiresBuildArtifact": {
+            "type": "boolean"
+          },
+          "EphemeralBlueprintId": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "BaseEnvironmentName": {
+            "type": "string",
+            "nullable": true
+          },
+          "DefaultTierName": {
+            "type": "string",
+            "nullable": true
+          },
+          "DefaultTtlHours": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
           }
         },
         "additionalProperties": false
