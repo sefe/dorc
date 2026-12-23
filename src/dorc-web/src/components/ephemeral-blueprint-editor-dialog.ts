@@ -356,7 +356,10 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
         <div class="components-box">
           ${repeat(
             displayedComponents,
-            comp => comp.ComponentId ?? 0,
+            (comp, index) =>
+              comp.ComponentId != null
+                ? String(comp.ComponentId)
+                : (comp.ComponentName ?? String(index)),
             comp => {
               const id = comp.ComponentId ?? 0;
               const orderIndex = selectedIds.indexOf(id);

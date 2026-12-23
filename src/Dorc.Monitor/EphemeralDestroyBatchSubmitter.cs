@@ -37,6 +37,7 @@ namespace Dorc.Monitor
         private readonly IEphemeralTeardownPlanner _teardownPlanner;
         private readonly IServersPersistentSource? _serversPersistentSource;
         private readonly IDatabasesPersistentSource? _databasesPersistentSource;
+        private readonly IPropertiesPersistentSource? _propertiesPersistentSource;
 
         public EphemeralDestroyBatchSubmitter(
             ILogger<EphemeralDestroyBatchSubmitter> logger,
@@ -45,7 +46,8 @@ namespace Dorc.Monitor
             IDeploymentRequestDetailSerializer requestDetailSerializer,
             IEphemeralTeardownPlanner teardownPlanner,
             IServersPersistentSource? serversPersistentSource = null,
-            IDatabasesPersistentSource? databasesPersistentSource = null)
+            IDatabasesPersistentSource? databasesPersistentSource = null,
+            IPropertiesPersistentSource? propertiesPersistentSource = null)
         {
             ArgumentNullException.ThrowIfNull(logger);
             ArgumentNullException.ThrowIfNull(requestsPersistentSource);
@@ -60,6 +62,7 @@ namespace Dorc.Monitor
             _teardownPlanner = teardownPlanner;
             _serversPersistentSource = serversPersistentSource;
             _databasesPersistentSource = databasesPersistentSource;
+            _propertiesPersistentSource = propertiesPersistentSource;
         }
 
         public EphemeralTeardownPlan ResolveTeardownPlan(EnvironmentApiModel environment)
@@ -310,7 +313,7 @@ namespace Dorc.Monitor
             }
         }
 
-        private static void AppendMissingUnscopedPowerShellOverrides(
+        private void AppendMissingUnscopedPowerShellOverrides(
             List<PropertyPair> destroyProperties,
             DeploymentRequestDetail? priorRequestDetail)
         {
@@ -326,14 +329,16 @@ namespace Dorc.Monitor
             foreach (var prop in priorRequestDetail.Properties)
             {
                 if (string.IsNullOrWhiteSpace(prop.Name) ||
+                    prop.IsSensitive ||
                     prop.Name.Contains(':', StringComparison.Ordinal) ||
                     TerraformDestroyOperationConstants.IsReservedLifecycleProperty(prop.Name) ||
+                    (_propertiesPersistentSource?.IsPropertySecure(prop.Name) == true) ||
                     !existingNames.Add(prop.Name))
                 {
                     continue;
                 }
 
-                destroyProperties.Add(new PropertyPair(prop.Name, prop.Value) { IsSensitive = prop.IsSensitive });
+                destroyProperties.Add(new PropertyPair(prop.Name, prop.Value));
             }
         }
 

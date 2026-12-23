@@ -173,9 +173,53 @@ function Assert-SafeNonProdDestinationNamespace {
         throw "Refusing to target protected/production DestinationNamespace '$Namespace'."
     }
 
-    if (-not $Namespace.StartsWith('ephemeral-', [System.StringComparison]::Ordinal) -and
-        -not $Namespace.Contains($Slug)) {
-        throw "Refusing DestinationNamespace '$Namespace': must start with 'ephemeral-' or contain slug '$Slug'."
+    $expectedExact = "ephemeral-$Slug"
+    $expectedPrefix = "ephemeral-$Slug-"
+    if ($Namespace -cne $expectedExact -and
+        -not $Namespace.StartsWith($expectedPrefix, [System.StringComparison]::Ordinal)) {
+        throw "Refusing DestinationNamespace '$Namespace': must be exact '$expectedExact' or start with '$expectedPrefix'."
+    }
+}
+
+function Assert-SafeArgoCdProject {
+    param([Parameter(Mandatory)][string]$Project)
+
+    Assert-SafeYamlValue -Value $Project -FieldName 'ArgoCdProject'
+    if ([string]::IsNullOrWhiteSpace($Project) -or
+        $Project -cnotmatch '^[a-z0-9][a-z0-9-]{1,62}$') {
+        throw "Invalid ArgoCdProject '$Project': expected ^[a-z0-9][a-z0-9-]{1,62}$."
+    }
+
+    $blockedProjects = @('default', 'prod', 'production', 'kube-system', 'argocd')
+    if (($blockedProjects -contains $Project.ToLowerInvariant()) -or
+        ($Project -match '(?i)(^|[-_])(prod|production)($|[-_])')) {
+        throw "Refusing protected/production ArgoCdProject '$Project'."
+    }
+}
+
+function Assert-SafeDestinationServer {
+    param([Parameter(Mandatory)][string]$ServerUrl)
+
+    Assert-SafeYamlValue -Value $ServerUrl -FieldName 'DestinationServer'
+    if ([string]::IsNullOrWhiteSpace($ServerUrl) -or
+        $ServerUrl -match '[\s\x00-\x1F\x7F]') {
+        throw "Invalid DestinationServer '$ServerUrl': must not be empty or contain whitespace or control characters."
+    }
+
+    if ($ServerUrl -ceq 'https://kubernetes.default.svc') {
+        return
+    }
+
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($ServerUrl, [System.UriKind]::Absolute, [ref]$parsedUri) -or
+        $parsedUri.Scheme -ine 'https' -or
+        [string]::IsNullOrWhiteSpace($parsedUri.Host) -or
+        -not [string]::IsNullOrEmpty($parsedUri.UserInfo)) {
+        throw "Invalid DestinationServer '$ServerUrl': only 'https://kubernetes.default.svc' or valid https:// cluster URLs without embedded credentials are permitted."
+    }
+
+    if ($parsedUri.Host -match '(?i)(^|[.-])(prod|production)($|[.-])') {
+        throw "Refusing production DestinationServer '$ServerUrl'."
     }
 }
 
@@ -190,8 +234,34 @@ function Assert-NotReparsePoint {
     }
 }
 
+function Assert-NoReparsePointInPath {
+    param(
+        [Parameter(Mandatory)][string]$BasePath,
+        [Parameter(Mandatory)][string]$TargetPath
+    )
+
+    $normBase = [System.IO.Path]::GetFullPath($BasePath).TrimEnd('\', '/')
+    $normTarget = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\', '/')
+
+    Assert-NotReparsePoint -PathToCheck $normBase
+
+    if ($normTarget.Length -gt $normBase.Length) {
+        $current = $normBase
+        $rel = $normTarget.Substring($normBase.Length).Trim('\', '/')
+        if (-not [string]::IsNullOrEmpty($rel)) {
+            foreach ($segment in ($rel -split '[\\/]')) {
+                if ([string]::IsNullOrEmpty($segment)) { continue }
+                $current = Join-Path $current $segment
+                Assert-NotReparsePoint -PathToCheck $current
+            }
+        }
+    }
+}
+
 Assert-SafeGitRepoUrl -Url $GitRepoUrl -ParamName 'GitRepoUrl'
 Assert-SafeGitBranch -Branch $GitBranch
+Assert-SafeArgoCdProject -Project $ArgoCdProject
+Assert-SafeDestinationServer -ServerUrl $DestinationServer
 
 $effectiveDestinationNamespace = if (-not [string]::IsNullOrWhiteSpace($DestinationNamespace)) {
     $DestinationNamespace.Trim()
@@ -278,15 +348,26 @@ function Assert-ContainmentUnderEphemeralRoot {
 # ---------------------------------------------------------------------------
 # 2. Clone or Update GitOps Repository
 # ---------------------------------------------------------------------------
+$tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\', '/')
+$allowedCloneRoot = [System.IO.Path]::GetFullPath((Join-Path $tempRoot 'dorc-ephemeral-gitops')).TrimEnd('\', '/')
+$allowedCloneRootWithSep = $allowedCloneRoot + [System.IO.Path]::DirectorySeparatorChar
+
 $clonePath = if (-not [string]::IsNullOrWhiteSpace($WorkingClonePath)) {
-    [System.IO.Path]::GetFullPath($WorkingClonePath)
+    [System.IO.Path]::GetFullPath($WorkingClonePath).TrimEnd('\', '/')
 }
 else {
-    [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path ".dorc-argocd-gitops-$DOrcEphemeralEnvironmentSlug"))
+    [System.IO.Path]::GetFullPath((Join-Path $allowedCloneRoot $DOrcEphemeralEnvironmentSlug)).TrimEnd('\', '/')
 }
 
+if (-not $clonePath.StartsWith($allowedCloneRootWithSep, [System.StringComparison]::OrdinalIgnoreCase) -or
+    $clonePath -ieq $allowedCloneRoot) {
+    throw "Invalid WorkingClonePath '$clonePath': must be strictly inside '$allowedCloneRootWithSep'."
+}
+
+Assert-NoReparsePointInPath -BasePath $tempRoot -TargetPath $clonePath
+
 if (Test-Path -LiteralPath (Join-Path $clonePath '.git') -PathType Container) {
-    Assert-NotReparsePoint -PathToCheck $clonePath
+    Assert-NoReparsePointInPath -BasePath $tempRoot -TargetPath $clonePath
     $actualOriginUrl = ((Invoke-Git -WorkingDirectory $clonePath -Arguments @('remote', 'get-url', '--', 'origin')) -join '').Trim()
     if ($actualOriginUrl -ne $GitRepoUrl.Trim()) {
         throw "Existing clone at '$clonePath' has origin URL '$(Format-RedactedGitText $actualOriginUrl)' which does not match expected GitRepoUrl '$(Format-RedactedGitText $GitRepoUrl)'."
@@ -300,7 +381,13 @@ else {
     if (Test-Path -LiteralPath $clonePath) {
         throw "WorkingClonePath '$clonePath' exists but is not a Git repository."
     }
+    $cloneParent = [System.IO.Path]::GetDirectoryName($clonePath)
+    if (-not [string]::IsNullOrWhiteSpace($cloneParent) -and -not (Test-Path -LiteralPath $cloneParent -PathType Container)) {
+        [void](New-Item -Path $cloneParent -ItemType Directory -Force)
+    }
+    Assert-NoReparsePointInPath -BasePath $tempRoot -TargetPath $clonePath
     [void](Invoke-Git -Arguments @('clone', '--branch', $GitBranch, '--single-branch', '--', $GitRepoUrl, $clonePath))
+    Assert-NoReparsePointInPath -BasePath $tempRoot -TargetPath $clonePath
 }
 
 [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('config', 'user.name', $GitAuthorName))

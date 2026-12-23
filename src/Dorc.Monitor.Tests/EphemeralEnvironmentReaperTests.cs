@@ -1552,5 +1552,85 @@ namespace Dorc.Monitor.Tests
                 "catalog-shared.corp,shared-sql-01.corp,shared-vm-01.corp",
                 propByName[TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName]);
         }
+
+        [TestMethod]
+        public async Task SubmitDestroyBatchesAsync_PowerShellBatch_SkipsSensitiveAndSecurePropertiesFromPriorProvisionRequest()
+        {
+            var serializer = new DeploymentRequestDetailSerializer();
+            var propertiesSource = Substitute.For<IPropertiesPersistentSource>();
+            propertiesSource.IsPropertySecure("DbAdminSecret").Returns(true);
+            propertiesSource.IsPropertySecure("VmPrefix").Returns(false);
+
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 9802,
+                EnvironmentName = "eph-ps-sensitive-skip",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            };
+            var project = new ProjectApiModel { ProjectId = 78, ProjectName = "PsProject" };
+            var psComponent = new ComponentApiModel
+            {
+                ComponentId = 7801,
+                ComponentName = "PS-Teardown",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            var batch = new EphemeralTeardownBatch(project, new[] { psComponent });
+
+            var priorProvisionXml = serializer.Serialize(new DeploymentRequestDetail
+            {
+                EnvironmentName = env.EnvironmentName,
+                Components = new List<string> { psComponent.ComponentName },
+                Properties = new List<PropertyPair>
+                {
+                    new("VmPrefix", "eph-9802"),
+                    new("InlineToken", "s3cr3t-token") { IsSensitive = true },
+                    new("DbAdminSecret", "s3cr3t-db-pw")
+                }
+            });
+
+            _requestsPersistentSource.GetProvisionedRequestPropertiesForEnvironment(9802, "PsProject")
+                .Returns(Array.Empty<RequestProperty>());
+            _requestsPersistentSource.GetLatestAppliedRequestForEnvironment("eph-ps-sensitive-skip", "PsProject", 7801)
+                .Returns((DeploymentRequestApiModel?)null);
+            _requestsPersistentSource.FindLatestNonDestroyPowerShellProvisionRequest("eph-ps-sensitive-skip", "PsProject", 9802)
+                .Returns(new DeploymentRequestApiModel
+                {
+                    Id = 4402,
+                    Project = "PsProject",
+                    EnvironmentName = "eph-ps-sensitive-skip",
+                    BuildNumber = "2026.12.23.2",
+                    BuildUri = "vstfs:///Build/Build/4402",
+                    DropLocation = "C:\\Drops\\4402",
+                    RequestDetails = priorProvisionXml
+                });
+
+            DeploymentRequest? submittedRequest = null;
+            _requestsPersistentSource.SubmitRequest(Arg.Do<DeploymentRequest>(r => submittedRequest = r))
+                .Returns(98200);
+
+            var submitter = new EphemeralDestroyBatchSubmitter(
+                Substitute.For<ILogger<EphemeralDestroyBatchSubmitter>>(),
+                _requestsPersistentSource,
+                _environmentTemplatesPersistentSource,
+                serializer,
+                _teardownPlanner,
+                propertiesPersistentSource: propertiesSource);
+
+            var result = await submitter.SubmitDestroyBatchesAsync(
+                env,
+                new[] { batch },
+                retainMetadataAfterTeardown: false,
+                actor: "system:reaper");
+
+            Assert.IsNull(result.Failure);
+            Assert.IsNotNull(submittedRequest);
+            var detail = serializer.Deserialize(submittedRequest.RequestDetails);
+            Assert.IsTrue(detail.Properties.Any(p => p.Name == "VmPrefix" && p.Value == "eph-9802"));
+            Assert.IsFalse(detail.Properties.Any(p => p.Name == "InlineToken"));
+            Assert.IsFalse(detail.Properties.Any(p => p.Name == "DbAdminSecret"));
+        }
     }
 }

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Provisions or tears down an isolated IIS App Pool, IIS Website, application
-    directory (C:\Ephemeral\<slug>), and optional Windows Service on a dedicated
+    directory (C:\EphemeralApps\<slug>), and optional Windows Service on a dedicated
     ephemeral Windows host. Refuses to target any host listed in
     DOrcInheritedSharedHostNames.
 #>
@@ -39,7 +39,7 @@ param(
     [string]$TargetHostName,
 
     [Parameter()]
-    [string]$RootDirectory = 'C:\Ephemeral',
+    [string]$RootDirectory = 'C:\EphemeralApps',
 
     [Parameter()]
     [string]$AppPackagePath = '',
@@ -113,8 +113,52 @@ function Get-CanonicalVmHostIdentifiers {
         }
     }
 
-    return $identifiers
+    return ,$identifiers
 }
+
+function Assert-SafeRootDirectory {
+    param([Parameter(Mandatory)][string]$CandidateRoot)
+
+    if ([string]::IsNullOrWhiteSpace($CandidateRoot)) {
+        throw 'RootDirectory must not be empty.'
+    }
+    if ($CandidateRoot -match '^\s*(\\\\|//)') {
+        throw "Invalid RootDirectory '$CandidateRoot': UNC paths are forbidden."
+    }
+    if ($CandidateRoot.Trim() -notmatch '^[A-Za-z]:\\') {
+        throw "Invalid RootDirectory '$CandidateRoot': must be an absolute local drive path (for example 'C:\EphemeralApps')."
+    }
+
+    $normalized = [System.IO.Path]::GetFullPath($CandidateRoot.Trim()).TrimEnd('\', '/')
+    $driveRoot = [System.IO.Path]::GetPathRoot($normalized).TrimEnd('\', '/')
+    if ([string]::IsNullOrWhiteSpace($driveRoot) -or $normalized -ieq $driveRoot) {
+        throw "Invalid RootDirectory '$CandidateRoot': drive roots are forbidden."
+    }
+
+    $blockedPrefixes = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        $blockedPrefixes.Add([System.IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\', '/'))
+    }
+    foreach ($sysFolder in @('Windows', 'Program Files', 'Program Files (x86)', 'Users', 'ProgramData')) {
+        $blockedPrefixes.Add("$driveRoot\$sysFolder")
+    }
+
+    foreach ($blocked in $blockedPrefixes) {
+        if ($normalized -ieq $blocked -or
+            $normalized.StartsWith("$blocked\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Invalid RootDirectory '$CandidateRoot': system directory '$blocked' is forbidden."
+        }
+    }
+
+    $relativeToDrive = $normalized.Substring($driveRoot.Length).TrimStart('\', '/')
+    $topLevelDir = ($relativeToDrive -split '[\\/]')[0]
+    $allowedTopLevelDirs = @('EphemeralApps', 'Ephemeral')
+    if ($allowedTopLevelDirs -notcontains $topLevelDir) {
+        throw "Invalid RootDirectory '$CandidateRoot': top-level directory '$topLevelDir' must be under an allowlisted ephemeral base ($($allowedTopLevelDirs -join ', '))."
+    }
+}
+
+Assert-SafeRootDirectory -CandidateRoot $RootDirectory
 
 $targetHostIds = Get-CanonicalVmHostIdentifiers -RawHost $normalizedTarget -IncludeLocalHost ([bool]$UseLocalExecution)
 $sharedHosts = @()
@@ -162,6 +206,48 @@ $workloadScript = {
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
 
+    function Assert-SafeRootDirectory {
+        param([Parameter(Mandatory)][string]$CandidateRoot)
+
+        if ([string]::IsNullOrWhiteSpace($CandidateRoot)) {
+            throw 'RootDirectory must not be empty.'
+        }
+        if ($CandidateRoot -match '^\s*(\\\\|//)') {
+            throw "Invalid RootDirectory '$CandidateRoot': UNC paths are forbidden."
+        }
+        if ($CandidateRoot.Trim() -notmatch '^[A-Za-z]:\\') {
+            throw "Invalid RootDirectory '$CandidateRoot': must be an absolute local drive path (for example 'C:\EphemeralApps')."
+        }
+
+        $normalized = [System.IO.Path]::GetFullPath($CandidateRoot.Trim()).TrimEnd('\', '/')
+        $driveRoot = [System.IO.Path]::GetPathRoot($normalized).TrimEnd('\', '/')
+        if ([string]::IsNullOrWhiteSpace($driveRoot) -or $normalized -ieq $driveRoot) {
+            throw "Invalid RootDirectory '$CandidateRoot': drive roots are forbidden."
+        }
+
+        $blockedPrefixes = New-Object System.Collections.Generic.List[string]
+        if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+            $blockedPrefixes.Add([System.IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\', '/'))
+        }
+        foreach ($sysFolder in @('Windows', 'Program Files', 'Program Files (x86)', 'Users', 'ProgramData')) {
+            $blockedPrefixes.Add("$driveRoot\$sysFolder")
+        }
+
+        foreach ($blocked in $blockedPrefixes) {
+            if ($normalized -ieq $blocked -or
+                $normalized.StartsWith("$blocked\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Invalid RootDirectory '$CandidateRoot': system directory '$blocked' is forbidden."
+            }
+        }
+
+        $relativeToDrive = $normalized.Substring($driveRoot.Length).TrimStart('\', '/')
+        $topLevelDir = ($relativeToDrive -split '[\\/]')[0]
+        $allowedTopLevelDirs = @('EphemeralApps', 'Ephemeral')
+        if ($allowedTopLevelDirs -notcontains $topLevelDir) {
+            throw "Invalid RootDirectory '$CandidateRoot': top-level directory '$topLevelDir' must be under an allowlisted ephemeral base ($($allowedTopLevelDirs -join ', '))."
+        }
+    }
+
     function Assert-NotReparsePoint {
         param([Parameter(Mandatory)][string]$PathToCheck)
 
@@ -173,6 +259,40 @@ $workloadScript = {
         }
     }
 
+    function Assert-NoReparsePointInPath {
+        param(
+            [Parameter(Mandatory)][string]$BasePath,
+            [Parameter(Mandatory)][string]$TargetPath
+        )
+
+        $normBase = [System.IO.Path]::GetFullPath($BasePath).TrimEnd('\', '/')
+        $normTarget = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\', '/')
+        $driveRoot = [System.IO.Path]::GetPathRoot($normBase)
+
+        $current = $driveRoot.TrimEnd('\', '/')
+        $baseRelative = $normBase.Substring($driveRoot.Length).Trim('\', '/')
+        if (-not [string]::IsNullOrEmpty($baseRelative)) {
+            foreach ($segment in ($baseRelative -split '[\\/]')) {
+                if ([string]::IsNullOrEmpty($segment)) { continue }
+                $current = "$current\$segment"
+                Assert-NotReparsePoint -PathToCheck $current
+            }
+        }
+
+        if ($normTarget.Length -gt $normBase.Length) {
+            $rel = $normTarget.Substring($normBase.Length).Trim('\', '/')
+            if (-not [string]::IsNullOrEmpty($rel)) {
+                foreach ($segment in ($rel -split '[\\/]')) {
+                    if ([string]::IsNullOrEmpty($segment)) { continue }
+                    $current = "$current\$segment"
+                    Assert-NotReparsePoint -PathToCheck $current
+                }
+            }
+        }
+    }
+
+    Assert-SafeRootDirectory -CandidateRoot $RootDir
+
     $fullRoot = [System.IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/')
     $fullRootWithSep = $fullRoot + [System.IO.Path]::DirectorySeparatorChar
     $appRoot = [System.IO.Path]::GetFullPath((Join-Path $fullRoot $Slug))
@@ -183,8 +303,7 @@ $workloadScript = {
         throw "Path traversal guard triggered: '$appRoot' is not strictly inside '$fullRoot'."
     }
 
-    Assert-NotReparsePoint -PathToCheck $fullRoot
-    Assert-NotReparsePoint -PathToCheck $appRoot
+    Assert-NoReparsePointInPath -BasePath $fullRoot -TargetPath $appRoot
 
     Import-Module WebAdministration -ErrorAction Stop
 
@@ -192,7 +311,7 @@ $workloadScript = {
         if (-not (Test-Path -LiteralPath $appRoot -PathType Container)) {
             [void](New-Item -Path $appRoot -ItemType Directory -Force)
         }
-        Assert-NotReparsePoint -PathToCheck $appRoot
+        Assert-NoReparsePointInPath -BasePath $fullRoot -TargetPath $appRoot
 
         if (-not [string]::IsNullOrWhiteSpace($PackagePath)) {
             if (-not (Test-Path -LiteralPath $PackagePath -PathType Container)) {
@@ -243,8 +362,7 @@ $workloadScript = {
             if (-not (Test-Path -LiteralPath $resolvedBin -PathType Leaf)) {
                 throw "Resolved ServiceBinaryPath '$resolvedBin' does not exist."
             }
-            Assert-NotReparsePoint -PathToCheck $appRoot
-            Assert-NotReparsePoint -PathToCheck $resolvedBin
+            Assert-NoReparsePointInPath -BasePath $fullRoot -TargetPath $resolvedBin
 
             $quotedBinPath = "`"$resolvedBin`""
             $existingSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
@@ -301,8 +419,7 @@ $workloadScript = {
         }
 
         if (Test-Path -LiteralPath $appRoot -PathType Container) {
-            Assert-NotReparsePoint -PathToCheck $fullRoot
-            Assert-NotReparsePoint -PathToCheck $appRoot
+            Assert-NoReparsePointInPath -BasePath $fullRoot -TargetPath $appRoot
             Remove-Item -LiteralPath $appRoot -Recurse -Force
             Write-Output "[DOrc Ephemeral VM] Removed directory '$appRoot'."
         }

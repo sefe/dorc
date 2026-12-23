@@ -266,7 +266,7 @@ namespace Dorc.Api.Ephemeral
                         plan.Request.BuildNum,
                         plan.Request.BuildUrl,
                         plan.Request.BuildText,
-                        HasNonCatalogValidationComponents:
+                        HasNonCatalogLifecycleComponents:
                             plan.ValidationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ||
                             (plan.TeardownComponents?.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ?? false)),
                     user,

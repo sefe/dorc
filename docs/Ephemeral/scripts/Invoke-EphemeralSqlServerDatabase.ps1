@@ -131,7 +131,7 @@ function Get-CanonicalSqlHostIdentifiers {
         }
     }
 
-    return $identifiers
+    return ,$identifiers
 }
 
 function Assert-ValidSqlPackagePath {
@@ -139,6 +139,9 @@ function Assert-ValidSqlPackagePath {
 
     if ([string]::IsNullOrWhiteSpace($CandidatePath)) {
         throw 'SqlPackagePath must not be empty.'
+    }
+    if ($CandidatePath -match '^\s*(\\\\|//)') {
+        throw "Invalid SqlPackagePath '$CandidatePath': UNC paths are forbidden."
     }
     if ($CandidatePath -match '[;&|`$<>''"\r\n\t\x00-\x1F\x7F]') {
         throw "Invalid SqlPackagePath '$CandidatePath': contains forbidden characters."
@@ -186,6 +189,31 @@ function New-MasterSqlConnection {
     return New-Object System.Data.SqlClient.SqlConnection($builder.ConnectionString)
 }
 
+function Invoke-ParameterizedSqlCommand {
+    param(
+        [Parameter(Mandatory)][System.Data.SqlClient.SqlConnection]$Connection,
+        [Parameter(Mandatory)][string]$Query,
+        [Parameter(Mandatory)][hashtable]$Parameters,
+        [Parameter(Mandatory)][int]$TimeoutSeconds
+    )
+
+    $command = $Connection.CreateCommand()
+    try {
+        $command.CommandText = $Query
+        $command.CommandTimeout = $TimeoutSeconds
+
+        foreach ($entry in $Parameters.GetEnumerator()) {
+            $sqlParam = $command.Parameters.Add("@$($entry.Key)", [System.Data.SqlDbType]::NVarChar, 4000)
+            $sqlParam.Value = [string]$entry.Value
+        }
+
+        [void]$command.ExecuteNonQuery()
+    }
+    finally {
+        $command.Dispose()
+    }
+}
+
 function Invoke-ParameterizedMasterQuery {
     param(
         [Parameter(Mandatory)][string]$ServerInstance,
@@ -198,16 +226,11 @@ function Invoke-ParameterizedMasterQuery {
     $connection = New-MasterSqlConnection -ServerInstance $ServerInstance -AllowUntrustedCertificate $AllowUntrustedCertificate
     try {
         $connection.Open()
-        $command = $connection.CreateCommand()
-        $command.CommandText = $Query
-        $command.CommandTimeout = $TimeoutSeconds
-
-        foreach ($entry in $Parameters.GetEnumerator()) {
-            $sqlParam = $command.Parameters.Add("@$($entry.Key)", [System.Data.SqlDbType]::NVarChar, 4000)
-            $sqlParam.Value = [string]$entry.Value
-        }
-
-        [void]$command.ExecuteNonQuery()
+        Invoke-ParameterizedSqlCommand `
+            -Connection $connection `
+            -Query $Query `
+            -Parameters $Parameters `
+            -TimeoutSeconds $TimeoutSeconds
     }
     finally {
         if ($connection.State -ne [System.Data.ConnectionState]::Closed) {
@@ -289,10 +312,8 @@ END
         Write-Output "[DOrc Ephemeral SQL] Ensured database '$databaseName' exists on '$SqlServerInstance'."
 
         if (-not [string]::IsNullOrWhiteSpace($BackupFilePath)) {
-            if (-not (Test-Path -LiteralPath $BackupFilePath -PathType Leaf)) {
-                throw "Specified BackupFilePath '$BackupFilePath' does not exist."
-            }
-
+            # Note: $BackupFilePath is resolved on the SQL Server host, not the DOrc runner;
+            # let SQL Server validate the path via RESTORE FILELISTONLY.
             Write-Output "[DOrc Ephemeral SQL] Inspecting logical files in backup '$BackupFilePath'..."
             $defaultPathsRows = Invoke-ParameterizedMasterReader `
                 -ServerInstance $SqlServerInstance `
@@ -348,20 +369,24 @@ SELECT
                 $logicalName = [string]$row['LogicalName']
                 $fileType = ([string]$row['Type']).ToUpperInvariant()
 
-                if ($fileType -eq 'L') {
+                if ($fileType -eq 'S') {
+                    throw "Unsupported backup '$BackupFilePath': FILESTREAM logical file '$logicalName' (Type='S') is not supported for automated ephemeral restore."
+                }
+                elseif ($fileType -eq 'L') {
                     $fileName = if ($logFileIndex -eq 0) { "${databaseName}_log.ldf" } else { "${databaseName}_log_${logFileIndex}.ldf" }
-                    $physicalPath = Join-Path $defaultLogPath $fileName
+                    $physicalPath = $defaultLogPath.TrimEnd('\', '/') + '\' + $fileName
                     $logFileIndex++
                 }
                 elseif ($fileType -eq 'D') {
                     $fileName = if ($dataFileIndex -eq 0) { "${databaseName}.mdf" } else { "${databaseName}_${dataFileIndex}.ndf" }
-                    $physicalPath = Join-Path $defaultDataPath $fileName
+                    $physicalPath = $defaultDataPath.TrimEnd('\', '/') + '\' + $fileName
                     $dataFileIndex++
                 }
                 else {
                     $origExt = [System.IO.Path]::GetExtension([string]$row['PhysicalName'])
                     if ([string]::IsNullOrWhiteSpace($origExt)) { $origExt = '.dat' }
-                    $physicalPath = Join-Path $defaultDataPath "${databaseName}_file_${i}${origExt}"
+                    $fileName = "${databaseName}_file_${i}${origExt}"
+                    $physicalPath = $defaultDataPath.TrimEnd('\', '/') + '\' + $fileName
                 }
 
                 $logicalParam = "LogicalName_$i"
@@ -400,32 +425,55 @@ BEGIN
     EXEC sys.sp_executesql @sql;
 END
 '@
+            $restoreConnection = New-MasterSqlConnection -ServerInstance $SqlServerInstance -AllowUntrustedCertificate $allowUntrustedCert
             try {
-                Invoke-ParameterizedMasterQuery `
-                    -ServerInstance $SqlServerInstance `
+                $restoreConnection.Open()
+
+                Invoke-ParameterizedSqlCommand `
+                    -Connection $restoreConnection `
                     -Query $singleUserSql `
                     -Parameters @{ dbName = $databaseName } `
-                    -TimeoutSeconds $CommandTimeoutSeconds `
-                    -AllowUntrustedCertificate $allowUntrustedCert
+                    -TimeoutSeconds $CommandTimeoutSeconds
 
-                Invoke-ParameterizedMasterQuery `
-                    -ServerInstance $SqlServerInstance `
+                Invoke-ParameterizedSqlCommand `
+                    -Connection $restoreConnection `
                     -Query $restoreSql `
                     -Parameters $restoreParams `
-                    -TimeoutSeconds $CommandTimeoutSeconds `
-                    -AllowUntrustedCertificate $allowUntrustedCert
+                    -TimeoutSeconds $CommandTimeoutSeconds
             }
             finally {
-                try {
-                    Invoke-ParameterizedMasterQuery `
-                        -ServerInstance $SqlServerInstance `
-                        -Query $multiUserSql `
-                        -Parameters @{ dbName = $databaseName } `
-                        -TimeoutSeconds $CommandTimeoutSeconds `
-                        -AllowUntrustedCertificate $allowUntrustedCert
+                $multiUserRestored = $false
+                if ($restoreConnection.State -eq [System.Data.ConnectionState]::Open) {
+                    try {
+                        Invoke-ParameterizedSqlCommand `
+                            -Connection $restoreConnection `
+                            -Query $multiUserSql `
+                            -Parameters @{ dbName = $databaseName } `
+                            -TimeoutSeconds $CommandTimeoutSeconds
+                        $multiUserRestored = $true
+                    }
+                    catch {
+                        Write-Warning "[DOrc Ephemeral SQL] Primary connection MULTI_USER restore failed on '$databaseName'; retrying on fallback connection: $($_.Exception.Message)"
+                    }
                 }
-                catch {
-                    Write-Warning "[DOrc Ephemeral SQL] Failed to restore MULTI_USER mode on '$databaseName': $($_.Exception.Message)"
+
+                if ($restoreConnection.State -ne [System.Data.ConnectionState]::Closed) {
+                    $restoreConnection.Close()
+                }
+                $restoreConnection.Dispose()
+
+                if (-not $multiUserRestored) {
+                    try {
+                        Invoke-ParameterizedMasterQuery `
+                            -ServerInstance $SqlServerInstance `
+                            -Query $multiUserSql `
+                            -Parameters @{ dbName = $databaseName } `
+                            -TimeoutSeconds $CommandTimeoutSeconds `
+                            -AllowUntrustedCertificate $allowUntrustedCert
+                    }
+                    catch {
+                        Write-Warning "[DOrc Ephemeral SQL] Failed to restore MULTI_USER mode on '$databaseName': $($_.Exception.Message)"
+                    }
                 }
             }
         }

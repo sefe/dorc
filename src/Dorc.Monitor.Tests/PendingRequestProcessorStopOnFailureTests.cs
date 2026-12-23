@@ -2964,22 +2964,22 @@ namespace Dorc.Monitor.Tests
                 ComponentId = 910,
                 ComponentName = "PS-Teardown",
                 ComponentType = ComponentType.PowerShell,
-                IsEnabled = false
+                IsEnabled = true
             };
-            var disabledResult = new DeploymentResultApiModel
+            var pendingResult = new DeploymentResultApiModel
             {
                 Id = 9100,
                 ComponentId = 910,
                 RequestId = 100,
-                Status = DeploymentResultStatus.Disabled.ToString()
+                Status = DeploymentResultStatus.Pending.ToString()
             };
             mockRequestsPersistentSource.GetSubmittedComponents(100).Returns(new List<ComponentApiModel> { psComponent });
-            mockRequestsPersistentSource.GetDeploymentResultsForRequest(100).Returns(new List<DeploymentResultApiModel> { disabledResult });
+            mockRequestsPersistentSource.GetDeploymentResultsForRequest(100).Returns(new List<DeploymentResultApiModel> { pendingResult });
 
             IDictionary<string, VariableValue>? capturedProps = null;
             mockComponentProcessor.DeployComponentAsync(
                 psComponent,
-                disabledResult,
+                pendingResult,
                 100,
                 false,
                 901,
@@ -3014,12 +3014,9 @@ namespace Dorc.Monitor.Tests
 
             await processorWithHosts.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
-            mockRequestsPersistentSource.Received(1).UpdateResultStatus(
-                disabledResult,
-                Arg.Is<DeploymentResultStatus>(s => s.Value == DeploymentResultStatus.Pending.Value));
             await mockComponentProcessor.Received(1).DeployComponentAsync(
                 psComponent,
-                disabledResult,
+                pendingResult,
                 100,
                 false,
                 901,
@@ -3137,6 +3134,143 @@ namespace Dorc.Monitor.Tests
             Assert.AreEqual(DeploymentRequestStatus.Failed.ToString(), dto.Request.Status);
             await mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
                 default!, default!, default, default, default, default, default!, default!, default!, default);
+        }
+
+        [TestMethod]
+        public async Task Execute_EphemeralDestroyRequest_DisabledPowerShellComponent_FailsClosedWithoutDispatchingOrDeletingMetadata()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 904,
+                EnvironmentName = "eph-ps-disabled-destroy",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EnvironmentTier = "qa",
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("eph-ps-disabled-destroy").Returns(ephEnv);
+
+            var disabledPs = new ComponentApiModel
+            {
+                ComponentId = 940,
+                ComponentName = "PS-Teardown-Disabled",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = false
+            };
+            SetupOrderedComponents(new List<ComponentApiModel> { disabledPs });
+
+            var dto = new RequestToProcessDto(
+                new DeploymentRequestApiModel
+                {
+                    Id = 100,
+                    EnvironmentName = "eph-ps-disabled-destroy",
+                    IsProd = false,
+                    BuildNumber = "2.0.0",
+                    RequestDetails = "<details>"
+                },
+                new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-ps-disabled-destroy",
+                    Components = new List<string> { "PS-Teardown-Disabled" },
+                    BuildDetail = new BuildDetail { DropLocation = "C:\\Drop" },
+                    Properties = new List<PropertyPair>
+                    {
+                        new(TerraformDestroyOperationConstants.EphemeralOperationPropertyName, TerraformDestroyOperationConstants.EphemeralOperationDestroyValue),
+                        new(TerraformDestroyOperationConstants.DeleteEnvironmentOnSuccessPropertyName, "true")
+                    }
+                });
+
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
+
+            Assert.AreEqual(DeploymentRequestStatus.Failed.ToString(), dto.Request.Status);
+            mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(904);
+            mockEnvironmentsPersistentSource.Received().UpdateEphemeralState(904, EphemeralEnvironmentStates.TeardownFailed);
+            await mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
+                default!, default!, default, default, default, default, default!, default!, default!, default);
+        }
+
+        [TestMethod]
+        public async Task Execute_PowerShellComponents_ProjectsScopedOverridesOntoBareKeyPerComponentWithoutBleedOrExpressionEval()
+        {
+            mockPropertyEvaluator.Evaluate(Arg.Any<Func<string, VariableValue?>>(), Arg.Any<string>())
+                .Returns(ci => new VariableValue { Value = ci.ArgAt<string>(1), Type = typeof(string) });
+
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 905,
+                EnvironmentName = "eph-ps-scoped",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EnvironmentTier = "qa",
+                EphemeralState = EphemeralEnvironmentStates.Provisioning
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("eph-ps-scoped").Returns(ephEnv);
+
+            var psCompA = new ComponentApiModel
+            {
+                ComponentId = 951,
+                ComponentName = "PS-CompA",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            var psCompB = new ComponentApiModel
+            {
+                ComponentId = 952,
+                ComponentName = "PS-CompB",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            SetupOrderedComponents(new List<ComponentApiModel> { psCompA, psCompB });
+
+            var capturedByComponent = new Dictionary<string, IDictionary<string, VariableValue>>(StringComparer.OrdinalIgnoreCase);
+            mockComponentProcessor.DeployComponentAsync(
+                Arg.Any<ComponentApiModel>(),
+                Arg.Any<DeploymentResultApiModel>(),
+                100,
+                false,
+                905,
+                false,
+                "eph-ps-scoped",
+                "C:\\Scripts",
+                Arg.Any<IDictionary<string, VariableValue>>(),
+                Arg.Any<CancellationToken>())
+                .Returns(ci =>
+                {
+                    var comp = ci.Arg<ComponentApiModel>();
+                    var props = ci.Arg<IDictionary<string, VariableValue>>();
+                    capturedByComponent[comp.ComponentName] = new Dictionary<string, VariableValue>(props, StringComparer.OrdinalIgnoreCase);
+                    return true;
+                });
+
+            var dto = new RequestToProcessDto(
+                new DeploymentRequestApiModel
+                {
+                    Id = 100,
+                    EnvironmentName = "eph-ps-scoped",
+                    IsProd = false,
+                    BuildNumber = "2.0.0",
+                    RequestDetails = "<details>"
+                },
+                new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-ps-scoped",
+                    Components = new List<string> { "PS-CompA", "PS-CompB" },
+                    BuildDetail = new BuildDetail { DropLocation = "C:\\Drop" },
+                    Properties = new List<PropertyPair>
+                    {
+                        new("DatabaseName", "shared-default-db"),
+                        new("PS-CompA:DatabaseName", "comp-a-db"),
+                        new("PS-CompA:RawExpr", "$(1+1)")
+                    }
+                });
+
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
+
+            Assert.AreEqual(DeploymentRequestStatus.Completed.ToString(), dto.Request.Status);
+            Assert.AreEqual("comp-a-db", capturedByComponent["PS-CompA"]["DatabaseName"].Value);
+            Assert.AreEqual("$(1+1)", capturedByComponent["PS-CompA"]["RawExpr"].Value);
+            Assert.AreEqual("shared-default-db", capturedByComponent["PS-CompB"]["DatabaseName"].Value);
+            Assert.IsFalse(capturedByComponent["PS-CompB"].ContainsKey("RawExpr"));
         }
     }
 }

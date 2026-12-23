@@ -2025,5 +2025,130 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsNotNull(cleanupProp);
             Assert.AreEqual("pr-990", cleanupProp.PropertyValue);
         }
+
+        [TestMethod]
+        [DataRow("App QA 01", "App-QA-01")]
+        [DataRow("Eph PR", "Eph_PR")]
+        public async Task Provision_CanonicalSlugCollision_ReturnsConflict(string existingEnvName, string requestedEnvName)
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "Traveler" };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "AlphaDb",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-sql-db",
+                TerraformTemplateVersion = "1.0.0",
+                IsEnabled = true
+            };
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(new[] { component });
+            _security.CanModifyProject(_user, "Traveler").Returns(true);
+            _environments.GetEphemeralEnvironments(user: null).Returns(new[]
+            {
+                new EnvironmentApiModel
+                {
+                    EnvironmentId = 501,
+                    EnvironmentName = existingEnvName,
+                    IsEphemeral = true,
+                    EphemeralState = EphemeralEnvironmentStates.Ready
+                }
+            });
+
+            var controller = CreateController(_roles);
+            var conflict = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    EnvironmentName = requestedEnvName
+                },
+                CancellationToken.None) as ConflictObjectResult;
+
+            Assert.IsNotNull(conflict);
+            _environments.DidNotReceiveWithAnyArgs().CreateEnvironment(default!, default!);
+        }
+
+        [TestMethod]
+        public async Task RequestSubmitter_ManualDestroyPowerShellBatch_CarriesForwardMissingUnscopedNonSensitiveOverrides()
+        {
+            var serializer = new DeploymentRequestDetailSerializer();
+            var propertiesSource = Substitute.For<IPropertiesPersistentSource>();
+            propertiesSource.IsPropertySecure("VaultSecret").Returns(true);
+            propertiesSource.IsPropertySecure("TeardownCleanupTag").Returns(false);
+
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "MixedApp" };
+            var teardownComp = new ComponentApiModel
+            {
+                ComponentId = 301,
+                ComponentName = "Drop-SqlDb",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            _projects.GetComponentsForProject(10).Returns(new[] { teardownComp });
+
+            var priorProvisionXml = serializer.Serialize(new DeploymentRequestDetail
+            {
+                EnvironmentName = "eph-mixed-manual-td",
+                Components = new List<string> { "AlphaDb" },
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.EphemeralOperationPropertyName, TerraformDestroyOperationConstants.EphemeralOperationProvisionValue),
+                    new("TeardownCleanupTag", "pr-990"),
+                    new("AlphaDb:sku_name", "Standard"),
+                    new("InlineSecret", "s3cr3t") { IsSensitive = true },
+                    new("VaultSecret", "vault-s3cr3t")
+                }
+            });
+
+            _requests.GetLatestAppliedRequestForEnvironment("eph-mixed-manual-td", "MixedApp", 301)
+                .Returns(new DeploymentRequestApiModel
+                {
+                    Id = 18900,
+                    BuildUri = "vstfs:///Build/Build/99555",
+                    DropLocation = "\\\\drops\\MixedApp\\20261223.9",
+                    BuildNumber = "20261223.9",
+                    RequestDetails = priorProvisionXml
+                });
+
+            RequestDto? captured = null;
+            _requestService.CreateRequestAsync(
+                    Arg.Do<RequestDto>(dto => captured = dto),
+                    _user,
+                    Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 18901, Status = "Pending" });
+
+            var submitter = new EphemeralRequestSubmitter(
+                _requestService,
+                _requests,
+                _projects,
+                _claimsReader,
+                serializer,
+                propertiesSource);
+
+            var requestId = await submitter.SubmitAsync(
+                new EphemeralComponentSubmission(
+                    project,
+                    "eph-mixed-manual-td",
+                    new[] { teardownComp },
+                    new List<RequestProperty>(),
+                    EnvironmentId: 189,
+                    IsDestroy: true),
+                _user,
+                CancellationToken.None);
+
+            Assert.AreEqual(18901, requestId);
+            Assert.IsNotNull(captured);
+            Assert.IsTrue(captured.RequestProperties.Any(p => p.PropertyName == "TeardownCleanupTag" && p.PropertyValue == "pr-990"));
+            Assert.IsFalse(captured.RequestProperties.Any(p => p.PropertyName == "AlphaDb:sku_name"));
+            Assert.IsFalse(captured.RequestProperties.Any(p => p.PropertyName == "InlineSecret"));
+            Assert.IsFalse(captured.RequestProperties.Any(p => p.PropertyName == "VaultSecret"));
+            _requests.Received(1).BackfillRequestBuildMetadata(
+                18901,
+                "vstfs:///Build/Build/99555",
+                "\\\\drops\\MixedApp\\20261223.9",
+                "20261223.9");
+        }
     }
 }

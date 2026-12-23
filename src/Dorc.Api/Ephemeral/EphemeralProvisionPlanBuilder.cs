@@ -349,14 +349,20 @@ namespace Dorc.Api.Ephemeral
 
         private string? CheckEnvironmentNameConflict(string envName)
         {
-            var envSlug = CatalogInputSuggestions.NormaliseEnvironmentName(envName);
+            var normalisedName = CatalogInputSuggestions.NormaliseEnvironmentName(envName);
+            var canonicalSlug = EphemeralEnvironmentPolicy.FormatSlug(envName);
             var conflictingExisting = _environmentsPersistentSource.GetEphemeralEnvironments(user: null)
-                .FirstOrDefault(existing => string.Equals(
-                    CatalogInputSuggestions.NormaliseEnvironmentName(existing.EnvironmentName),
-                    envSlug,
-                    StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(existing =>
+                    string.Equals(
+                        CatalogInputSuggestions.NormaliseEnvironmentName(existing.EnvironmentName),
+                        normalisedName,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(
+                        EphemeralEnvironmentPolicy.FormatSlug(existing.EnvironmentName),
+                        canonicalSlug,
+                        StringComparison.OrdinalIgnoreCase));
             return (_environmentsPersistentSource.EnvironmentExists(envName) || conflictingExisting is not null)
-                ? $"Environment '{envName}' already exists or conflicts with normalized slug '{envSlug}'."
+                ? $"Environment '{envName}' already exists or conflicts with normalized slug '{canonicalSlug}'."
                 : null;
         }
 

@@ -2585,7 +2585,7 @@ namespace Dorc.Core.Tests
             Assert.IsFalse(provPropsForProject.Any(p => p.PropertyName.StartsWith("TombComp (deleted-19):", StringComparison.Ordinal)));
             Assert.IsTrue(provPropsForProject.Any(p => p.PropertyName == "Redis:unq_key" && p.PropertyValue == "old-unq"));
             Assert.IsFalse(provPropsForProject.Any(p => p.PropertyName == "Postgres:unq_key"));
-            Assert.IsFalse(provPropsForProject.Any(p => p.PropertyName == "unq_key"));
+            Assert.IsTrue(provPropsForProject.Any(p => p.PropertyName == "unq_key" && p.PropertyValue == "old-unq"));
             Assert.IsFalse(provPropsForProject.Any(p => p.PropertyName == "EphemeralTargetState"));
             Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("Postgres:DOrcIsEphemeral"));
             Assert.IsFalse(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("   "));
@@ -3730,11 +3730,97 @@ namespace Dorc.Core.Tests
             Assert.IsTrue(props.Any(p => p.PropertyName == "ArgoApp" && p.PropertyValue == "eph-app-710"));
             Assert.IsFalse(props.Any(p => p.PropertyName == "Ps-Init:DbName"));
 
-            // FindLatestNonDestroyPowerShellProvisionRequest picks Req 2003 (skips Pending/Cancelling/Cancelled and catalog://)
+            // FindLatestNonDestroyPowerShellProvisionRequest prefers Completed Req 2001 over Failed Req 2003 (and skips Pending/Cancelling/Cancelled and catalog://)
             var latestPs = sut.FindLatestNonDestroyPowerShellProvisionRequest("eph-mixed-710", "HybridProj", 710);
             Assert.IsNotNull(latestPs);
-            Assert.AreEqual(2003, latestPs.Id);
-            Assert.AreEqual("2026.2", latestPs.BuildNumber);
+            Assert.AreEqual(2001, latestPs.Id);
+            Assert.AreEqual("2026.1", latestPs.BuildNumber);
+        }
+
+        [TestMethod]
+        public void FindLatestNonDestroyPowerShellProvisionRequest_RequiresExactIncarnationPowerShellDefAndPrefersCompleted_AndRetainsReceiptBackedCancelledTerraformDefs()
+        {
+            var env = new Environment { Id = 720, Name = "eph-b4-720", IsEphemeral = true, EphemeralState = EphemeralEnvironmentStates.Ready };
+            var projJson = System.Text.Json.JsonSerializer.Serialize(new ProjectApiModel { ProjectId = 1, ProjectName = "HybridProj" });
+            static string MakeDef(int id, string name, ComponentType type) => System.Text.Json.JsonSerializer.Serialize(new ComponentApiModel
+            {
+                ComponentId = id,
+                ComponentName = name,
+                ComponentType = type,
+                IsEnabled = true
+            });
+
+            string MakeXml(int? envId, string buildUri, string dropLocation)
+            {
+                var envProp = envId.HasValue
+                    ? $"<PropertyPair><Name>{TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName}</Name><Value>{envId.Value}</Value></PropertyPair>"
+                    : string.Empty;
+                return $"<DeploymentRequestDetail><BuildDetail><Uri>{buildUri}</Uri><DropLocation>{dropLocation}</DropLocation></BuildDetail><Properties>{envProp}</Properties></DeploymentRequestDetail>";
+            }
+
+            var requests = new List<DeploymentRequest>
+            {
+                // Un-stamped Completed PS request - must NOT match when ephemeralEnvironmentId=720 is requested
+                new() { Id = 3001, Environment = "eph-b4-720", Project = "HybridProj", Status = DeploymentRequestStatus.Completed.ToString(), BuildNumber = "2026.0", RequestDetails = MakeXml(null, "vstfs:///Build/Build/1", "\\\\drop\\1") },
+                // Stamped Completed TF-only request - must NOT match because it has no PowerShell definition
+                new() { Id = 3002, Environment = "eph-b4-720", Project = "HybridProj", Status = DeploymentRequestStatus.Completed.ToString(), BuildNumber = "2026.1", RequestDetails = MakeXml(720, "vstfs:///Build/Build/2", "\\\\drop\\2") },
+                // Stamped Completed PS request - MUST be preferred over newer Failed PS request
+                new() { Id = 3003, Environment = "eph-b4-720", Project = "HybridProj", Status = DeploymentRequestStatus.Completed.ToString(), BuildNumber = "2026.2", RequestDetails = MakeXml(720, "vstfs:///Build/Build/3", "\\\\drop\\3") },
+                // Stamped newer Failed PS request
+                new() { Id = 3004, Environment = "eph-b4-720", Project = "HybridProj", Status = DeploymentRequestStatus.Failed.ToString(), BuildNumber = "2026.3", RequestDetails = MakeXml(720, "vstfs:///Build/Build/4", "\\\\drop\\4") },
+                // Later-cancelled request where TF component 305 already produced a durable receipt, while PS component 306 did not
+                new() { Id = 3005, Environment = "eph-b4-720", Project = "HybridProj", Status = DeploymentRequestStatus.Cancelled.ToString(), BuildNumber = "2026.4", RequestDetails = MakeXml(720, "vstfs:///Build/Build/5", "\\\\drop\\5") }
+            };
+            var definitions = new List<DeploymentRequestDefinition>
+            {
+                new() { DeploymentRequestId = 3001, Ordinal = 0, ProjectId = 1, ComponentId = 301, ComponentName = "Unstamped-Ps", ProjectJson = projJson, DefinitionJson = MakeDef(301, "Unstamped-Ps", ComponentType.PowerShell) },
+                new() { DeploymentRequestId = 3002, Ordinal = 0, ProjectId = 1, ComponentId = 302, ComponentName = "Tf-Only", ProjectJson = projJson, DefinitionJson = MakeDef(302, "Tf-Only", ComponentType.Terraform) },
+                new() { DeploymentRequestId = 3003, Ordinal = 0, ProjectId = 1, ComponentId = 303, ComponentName = "Completed-Ps", ProjectJson = projJson, DefinitionJson = MakeDef(303, "Completed-Ps", ComponentType.PowerShell) },
+                new() { DeploymentRequestId = 3004, Ordinal = 0, ProjectId = 1, ComponentId = 304, ComponentName = "Failed-Ps", ProjectJson = projJson, DefinitionJson = MakeDef(304, "Failed-Ps", ComponentType.PowerShell) },
+                new() { DeploymentRequestId = 3005, Ordinal = 0, ProjectId = 1, ComponentId = 305, ComponentName = "Receipted-Cancelled-Tf", ProjectJson = projJson, DefinitionJson = MakeDef(305, "Receipted-Cancelled-Tf", ComponentType.Terraform) },
+                new() { DeploymentRequestId = 3005, Ordinal = 1, ProjectId = 1, ComponentId = 306, ComponentName = "Cancelled-Ps", ProjectJson = projJson, DefinitionJson = MakeDef(306, "Cancelled-Ps", ComponentType.PowerShell) }
+            };
+            var receipts = new List<TerraformDeploymentReceipt>
+            {
+                new() { DeploymentResultId = 605, DeploymentRequestId = 3005, EnvironmentId = 720, EnvironmentName = "eph-b4-720", ProjectName = "HybridProj", ComponentId = 305, ComponentName = "Receipted-Cancelled-Tf", Operation = "Apply" }
+            };
+
+            var envsSet = CreateMockDbSet(new List<Environment> { env });
+            var requestsSet = CreateMockDbSet(requests);
+            var definitionsSet = CreateMockDbSet(definitions);
+            var receiptsSet = CreateMockDbSet(receipts);
+            var outcomesSet = CreateMockDbSet(new List<TerraformDeploymentOutcome>());
+            var provenanceSet = CreateMockDbSet(new List<TerraformInventoryProvenance>());
+            var resultsSet = CreateMockDbSet(new List<DeploymentResult>());
+            var componentsSet = CreateMockDbSet(new List<Component>());
+
+            var context = Substitute.For<IDeploymentContext>();
+            context.Environments.Returns(envsSet);
+            context.DeploymentRequests.Returns(requestsSet);
+            context.DeploymentRequestDefinitions.Returns(definitionsSet);
+            context.TerraformDeploymentReceipts.Returns(receiptsSet);
+            context.TerraformDeploymentOutcomes.Returns(outcomesSet);
+            context.TerraformInventoryProvenance.Returns(provenanceSet);
+            context.DeploymentResults.Returns(resultsSet);
+            context.Components.Returns(componentsSet);
+
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
+
+            // 1. Prefers Completed PS request 3003 over Failed PS request 3004, ignores TF-only 3002 and un-stamped 3001
+            var selected = sut.FindLatestNonDestroyPowerShellProvisionRequest("eph-b4-720", "HybridProj", 720);
+            Assert.IsNotNull(selected);
+            Assert.AreEqual(3003, selected.Id);
+
+            // 2. When no stamped request exists for incarnation 721, must NOT fall back to un-stamped row 3001
+            var noFallback = sut.FindLatestNonDestroyPowerShellProvisionRequest("eph-b4-720", "HybridProj", 721);
+            Assert.IsNull(noFallback);
+
+            // 3. Receipt-backed Terraform component 305 from cancelled request 3005 IS retained, while un-receipted PS 306 is NOT
+            var defs = sut.GetProvisionedComponentDefinitionsForEnvironment(720);
+            Assert.IsTrue(defs.Any(d => d.Component.ComponentId == 305));
+            Assert.IsFalse(defs.Any(d => d.Component.ComponentId == 306));
         }
     }
 }

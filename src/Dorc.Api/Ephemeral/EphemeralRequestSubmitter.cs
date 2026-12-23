@@ -21,7 +21,7 @@ namespace Dorc.Api.Ephemeral
         string? BuildUrl = null,
         string? BuildText = null,
         bool IsDestroy = false,
-        bool HasNonCatalogValidationComponents = false);
+        bool HasNonCatalogLifecycleComponents = false);
 
     public interface IEphemeralRequestSubmitter
     {
@@ -47,6 +47,7 @@ namespace Dorc.Api.Ephemeral
         private readonly IProjectsPersistentSource _projectsPersistentSource;
         private readonly IClaimsPrincipalReader _claimsPrincipalReader;
         private readonly IDeploymentRequestDetailSerializer _detailSerializer;
+        private readonly IPropertiesPersistentSource? _propertiesPersistentSource;
         private readonly Func<DateTimeOffset> _timeProvider;
 
         public EphemeralRequestSubmitter(
@@ -54,14 +55,16 @@ namespace Dorc.Api.Ephemeral
             IRequestsPersistentSource requestsPersistentSource,
             IProjectsPersistentSource projectsPersistentSource,
             IClaimsPrincipalReader claimsPrincipalReader,
-            IDeploymentRequestDetailSerializer detailSerializer)
+            IDeploymentRequestDetailSerializer detailSerializer,
+            IPropertiesPersistentSource? propertiesPersistentSource = null)
             : this(
                 requestService,
                 requestsPersistentSource,
                 projectsPersistentSource,
                 claimsPrincipalReader,
                 detailSerializer,
-                timeProvider: null)
+                timeProvider: null,
+                propertiesPersistentSource)
         {
         }
 
@@ -71,13 +74,15 @@ namespace Dorc.Api.Ephemeral
             IProjectsPersistentSource projectsPersistentSource,
             IClaimsPrincipalReader claimsPrincipalReader,
             IDeploymentRequestDetailSerializer detailSerializer,
-            Func<DateTimeOffset>? timeProvider)
+            Func<DateTimeOffset>? timeProvider,
+            IPropertiesPersistentSource? propertiesPersistentSource = null)
         {
             _requestService = requestService;
             _requestsPersistentSource = requestsPersistentSource;
             _projectsPersistentSource = projectsPersistentSource;
             _claimsPrincipalReader = claimsPrincipalReader;
             _detailSerializer = detailSerializer;
+            _propertiesPersistentSource = propertiesPersistentSource;
             _timeProvider = timeProvider ?? (() => DateTimeOffset.UtcNow);
         }
 
@@ -110,6 +115,16 @@ namespace Dorc.Api.Ephemeral
                 submission.EnvironmentId);
 
             var allCatalog = submission.Components.All(EphemeralParameterResolver.IsCatalogTerraformComponent);
+            DeploymentRequestApiModel? priorNonCatalogRequest = null;
+            if (submission.IsDestroy && !allCatalog)
+            {
+                priorNonCatalogRequest = ResolvePriorNonCatalogRequest(submission);
+                if (submission.Components.Any(c => c.ComponentType == ComponentType.PowerShell))
+                {
+                    AppendMissingUnscopedPowerShellOverrides(requestProperties, priorNonCatalogRequest);
+                }
+            }
+
             var requestDto = BuildRequestDto(submission, requestProperties, allCatalog);
             var status = await CreateOrFallbackDestroyAsync(requestDto, submission, requestProperties, user, cancellationToken);
 
@@ -118,9 +133,13 @@ namespace Dorc.Api.Ephemeral
                 throw new InvalidOperationException(status?.Status ?? "Failed to submit deployment request.");
             }
 
-            if (submission.IsDestroy && !allCatalog)
+            if (priorNonCatalogRequest is not null)
             {
-                BackfillNonCatalogDestroyMetadata(status.Id, submission);
+                _requestsPersistentSource.BackfillRequestBuildMetadata(
+                    status.Id,
+                    priorNonCatalogRequest.BuildUri,
+                    priorNonCatalogRequest.DropLocation,
+                    priorNonCatalogRequest.BuildNumber);
             }
 
             return status.Id;
@@ -178,7 +197,7 @@ namespace Dorc.Api.Ephemeral
             List<RequestProperty> requestProperties,
             bool allCatalog)
         {
-            var effectiveAllCatalog = allCatalog && !submission.HasNonCatalogValidationComponents;
+            var effectiveAllCatalog = allCatalog && !submission.HasNonCatalogLifecycleComponents;
             var resolvedBuildUrl = !string.IsNullOrWhiteSpace(submission.BuildUrl)
                 ? submission.BuildUrl.Trim().ReplaceLineEndings(string.Empty)
                 : ((effectiveAllCatalog || submission.IsDestroy) ? CatalogSentinels.CatalogSchemePrefix : string.Empty);
@@ -309,7 +328,7 @@ namespace Dorc.Api.Ephemeral
             };
         }
 
-        private void BackfillNonCatalogDestroyMetadata(int requestId, EphemeralComponentSubmission submission)
+        private DeploymentRequestApiModel? ResolvePriorNonCatalogRequest(EphemeralComponentSubmission submission)
         {
             var nonCatalogComponentId = submission.Components
                 .First(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c))
@@ -327,13 +346,54 @@ namespace Dorc.Api.Ephemeral
                     submission.EnvironmentId > 0 ? submission.EnvironmentId : null);
             }
 
-            if (priorRequest is not null)
+            return priorRequest;
+        }
+
+        private void AppendMissingUnscopedPowerShellOverrides(
+            List<RequestProperty> destroyProperties,
+            DeploymentRequestApiModel? priorRequest)
+        {
+            if (string.IsNullOrWhiteSpace(priorRequest?.RequestDetails))
             {
-                _requestsPersistentSource.BackfillRequestBuildMetadata(
-                    requestId,
-                    priorRequest.BuildUri,
-                    priorRequest.DropLocation,
-                    priorRequest.BuildNumber);
+                return;
+            }
+
+            DeploymentRequestDetail? priorRequestDetail;
+            try
+            {
+                priorRequestDetail = _detailSerializer.Deserialize(priorRequest.RequestDetails);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            if (priorRequestDetail?.Properties is null || priorRequestDetail.Properties.Count == 0)
+            {
+                return;
+            }
+
+            var existingNames = new HashSet<string>(
+                destroyProperties.Select(p => p.PropertyName),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var prop in priorRequestDetail.Properties)
+            {
+                if (string.IsNullOrWhiteSpace(prop.Name) ||
+                    prop.IsSensitive ||
+                    prop.Name.Contains(':', StringComparison.Ordinal) ||
+                    TerraformDestroyOperationConstants.IsReservedLifecycleProperty(prop.Name) ||
+                    (_propertiesPersistentSource?.IsPropertySecure(prop.Name) == true) ||
+                    !existingNames.Add(prop.Name))
+                {
+                    continue;
+                }
+
+                destroyProperties.Add(new RequestProperty
+                {
+                    PropertyName = prop.Name,
+                    PropertyValue = prop.Value
+                });
             }
         }
 
