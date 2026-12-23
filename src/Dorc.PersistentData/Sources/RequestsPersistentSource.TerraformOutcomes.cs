@@ -380,7 +380,7 @@ public partial class RequestsPersistentSource
         var activeRows = query.ToList();
         var combinedRows = activeRows;
 
-        if (context.Database.IsSqlServer())
+        if (context is DbContext && context.Database != null && context.Database.IsSqlServer())
         {
             var archivedQuery = context.Database.SqlQuery<ArchivedProvisionedDefinitionRow>(
                 $"""

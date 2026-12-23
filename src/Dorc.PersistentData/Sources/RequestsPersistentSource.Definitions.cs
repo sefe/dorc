@@ -147,7 +147,7 @@ public partial class RequestsPersistentSource
                 .Take(MaxUnboundedHistoricalDefinitionRows + 1)
                 .ToList();
 
-        if (context.Database.IsSqlServer())
+        if (context is DbContext && context.Database != null && context.Database.IsSqlServer())
         {
             var archivedCandidates = context.Database.SqlQuery<ArchivedPriorDefinitionRow>(
                 $"""
