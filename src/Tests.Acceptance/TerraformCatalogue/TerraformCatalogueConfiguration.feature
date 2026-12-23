@@ -14,3 +14,9 @@ Feature: Terraform Stock Module Catalogue Discovery, Validation, and Optimistic 
     When the user instantiates a service-bus 1.0.0 component on the synthetic project and tests input validation, revision concurrency, and upgrade guards
     Then template resolution returns the project and environment parameters
     And invalid input patterns and unconfirmed or same-version upgrades return 400 BadRequest while stale configuration revisions return 409 Conflict
+
+  @LiveEnvironment @TerraformCatalogue
+  Scenario: Select an artifact-free catalog project on the live Deploy page without build definition errors
+    Given an artifact-free catalog project with a non-matching build regex is provisioned
+    When the user inspects its unified deployment catalog and selects the project on the live Deploy page
+    Then the Deploy UI shows the target-mode toggle, suppresses build definition errors, and hides build dropdowns

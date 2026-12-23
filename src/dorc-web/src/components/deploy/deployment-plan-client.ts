@@ -79,6 +79,92 @@ export interface SelectedArtifactAssessment {
   summaryText: string;
 }
 
+export interface ProjectArtifactSupport {
+  hasRequiredBuild: boolean;
+  hasOptionalBuild: boolean;
+  shouldFetchBuildDefinitions: boolean;
+  suppressMissingBuildDefinitionsError: boolean;
+}
+
+export interface ArtifactSupportNode
+  extends Pick<
+    TreeNode,
+    'artifactMode' | 'componentType' | 'terraformSourceType'
+  > {
+  children?: ReadonlyArray<ArtifactSupportNode>;
+}
+
+function collectLeafNodes(
+  nodes: ReadonlyArray<ArtifactSupportNode>,
+  leaves: Array<
+    Pick<TreeNode, 'artifactMode' | 'componentType' | 'terraformSourceType'>
+  >
+): void {
+  for (const node of nodes) {
+    if (node.children && node.children.length > 0) {
+      collectLeafNodes(node.children, leaves);
+    } else {
+      leaves.push(node);
+    }
+  }
+}
+
+export function assessProjectArtifactSupport(
+  nodes: ReadonlyArray<ArtifactSupportNode>
+): ProjectArtifactSupport {
+  const leaves: Array<
+    Pick<TreeNode, 'artifactMode' | 'componentType' | 'terraformSourceType'>
+  > = [];
+  collectLeafNodes(nodes ?? [], leaves);
+
+  let hasRequiredBuild = false;
+  let hasOptionalBuild = false;
+
+  for (const leaf of leaves) {
+    const mode = resolveNodeArtifactMode(leaf);
+    if (mode === 'Build') {
+      hasRequiredBuild = true;
+    } else if (mode === 'OptionalBuild') {
+      hasOptionalBuild = true;
+    }
+  }
+
+  return {
+    hasRequiredBuild,
+    hasOptionalBuild,
+    shouldFetchBuildDefinitions: hasRequiredBuild || hasOptionalBuild,
+    suppressMissingBuildDefinitionsError: !hasRequiredBuild
+  };
+}
+
+export function shouldShowBuildControls(
+  projectSupport: ProjectArtifactSupport,
+  selectedAssessment: SelectedArtifactAssessment,
+  buildDefinitionsCount: number,
+  buildDefsLoading: boolean,
+  isFolderProject: boolean
+): boolean {
+  if (
+    selectedAssessment.anySelected &&
+    !selectedAssessment.requiresBuildArtifact &&
+    selectedAssessment.allCatalog
+  ) {
+    return false;
+  }
+  if (!projectSupport.hasRequiredBuild && !projectSupport.hasOptionalBuild) {
+    return false;
+  }
+  if (
+    !projectSupport.hasRequiredBuild &&
+    !buildDefsLoading &&
+    buildDefinitionsCount === 0 &&
+    !isFolderProject
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function assessSelectedArtifactRequirement(
   nodes: ReadonlyArray<
     Pick<TreeNode, 'artifactMode' | 'componentType' | 'terraformSourceType'>

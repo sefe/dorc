@@ -37,12 +37,15 @@ import { SuccessfulDeployNotification } from './notifications/successful-deploy-
 import { HegsJsonViewer } from '../hegs-json-viewer';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
 import {
+  assessProjectArtifactSupport,
   assessSelectedArtifactRequirement,
   DeploymentArtifactMode,
   executeDeploymentPlan,
   fetchProjectDeploymentCatalog,
+  ProjectArtifactSupport,
   ProjectStackProfile,
-  SelectedArtifactAssessment
+  SelectedArtifactAssessment,
+  shouldShowBuildControls
 } from './deployment-plan-client';
 
 type ConfirmDialogWithOverlay = HTMLElement & {
@@ -131,6 +134,13 @@ export class DeployEnv extends LitElement {
   @state() private selectedProfileId = '';
   @state() private artifactAssessment: SelectedArtifactAssessment =
     assessSelectedArtifactRequirement([]);
+
+  @state() private projectArtifactSupport: ProjectArtifactSupport = {
+    hasRequiredBuild: false,
+    hasOptionalBuild: false,
+    shouldFetchBuildDefinitions: false,
+    suppressMissingBuildDefinitionsError: true
+  };
   private useUnifiedPlanSubmit = false;
 
   static get styles() {
@@ -370,7 +380,17 @@ export class DeployEnv extends LitElement {
             </div>
           `
         : ''}
-      <div class="build-defs-section" ?hidden="${this.isFolderProject}">
+      <div
+        class="build-defs-section"
+        ?hidden="${this.isFolderProject ||
+        !shouldShowBuildControls(
+          this.projectArtifactSupport,
+          this.artifactAssessment,
+          this.buildDefinitions.length,
+          this.buildDefsLoading,
+          this.isFolderProject
+        )}"
+      >
         <div class="combo-row">
           <vaadin-combo-box
             id="build-defs"
@@ -410,7 +430,17 @@ export class DeployEnv extends LitElement {
           }
         </div>
       </div>
-      <div class="folder-artifacts-section" ?hidden="${!this.isFolderProject}">
+      <div
+        class="folder-artifacts-section"
+        ?hidden="${!this.isFolderProject ||
+        !shouldShowBuildControls(
+          this.projectArtifactSupport,
+          this.artifactAssessment,
+          this.buildDefinitions.length,
+          this.buildDefsLoading,
+          this.isFolderProject
+        )}"
+      >
         <vaadin-combo-box
           id="folders"
           style="flex: 1;"
@@ -684,8 +714,22 @@ export class DeployEnv extends LitElement {
           if (hegsTree) {
             hegsTree.componentsLoading = false;
           }
+          this.projectArtifactSupport = assessProjectArtifactSupport(this.data);
+          this.updateComplete.then(() => this.refreshArtifactAssessment());
+          const projectId = this._project?.ProjectId ?? 0;
+          if (this.projectArtifactSupport.shouldFetchBuildDefinitions) {
+            this.fetchBuildDefinitions(projectId);
+          } else {
+            this.buildDefsLoading = false;
+            this.buildsLoading = false;
+            this.lastProjectIdBuildDefs = projectId;
+          }
         },
-        (err: any) => console.error(err),
+        (err: any) => {
+          console.error(err);
+          this.buildDefsLoading = false;
+          this.buildsLoading = false;
+        },
         () => console.log('done loading project components')
       );
   }
@@ -1120,10 +1164,8 @@ export class DeployEnv extends LitElement {
   }
 
   private loadBuildDefinitions() {
-    if (
-      this._project !== undefined &&
-      this.lastProjectIdBuildDefs !== this._project
-    ) {
+    const projectId = this._project?.ProjectId ?? 0;
+    if (this._project !== undefined && this.lastProjectIdBuildDefs !== projectId) {
       this.clearComboboxSelectedItem('build-defs');
       this.clearComboboxSelectedItem('builds');
       this.clearComboboxSelectedItem('folders');
@@ -1131,37 +1173,52 @@ export class DeployEnv extends LitElement {
       this.builds = [];
       this.buildDefinitions = [];
       this.buildDefsLoading = true;
+      this.getProjectComponents();
+    }
+  }
 
-      const reqApi = new RequestApi(dorcApiConfiguration);
-      reqApi
-        .requestBuildDefinitionsGet({ projectId: this._project.ProjectId ?? 0 })
-        .subscribe({
-          next: (data: DeployArtefactDto[]) => {
-            this.setBuildDefinitions(data);
-            this.lastProjectIdBuildDefs = this._project?.ProjectId ?? 0;
-          },
-          error: (err: any) => {
+  private fetchBuildDefinitions(projectId: number) {
+    if (!projectId) {
+      this.buildDefsLoading = false;
+      this.buildsLoading = false;
+      return;
+    }
+
+    const reqApi = new RequestApi(dorcApiConfiguration);
+    reqApi
+      .requestBuildDefinitionsGet({ projectId })
+      .subscribe({
+        next: (data: DeployArtefactDto[]) => {
+          this.setBuildDefinitions(data);
+          this.lastProjectIdBuildDefs = projectId;
+        },
+        error: (err: any) => {
+          const message =
+            err.response?.ExceptionMessage ??
+            err.response?.Message ??
+            (typeof err.response === 'string'
+              ? err.response
+              : 'An unexpected error occurred');
+
+          if (this.projectArtifactSupport.suppressMissingBuildDefinitionsError) {
+            console.info(
+              'Build definitions unavailable for artifact-optional project:',
+              message
+            );
+            this.lastProjectIdBuildDefs = projectId;
+          } else {
             console.error(err);
-
-            const message =
-              err.response?.ExceptionMessage ??
-              err.response?.Message ??
-              (typeof err.response === 'string'
-                ? err.response
-                : 'An unexpected error occurred');
-
             const notification = new ErrorNotification();
             notification.setAttribute('errorMessage', message);
 
             this.shadowRoot?.appendChild(notification);
             notification.open();
-            this.buildDefsLoading = false;
-            this.buildsLoading = false;
-          },
-          complete: () => console.log('done loading build definitions')
-        });
-      this.getProjectComponents();
-    }
+          }
+          this.buildDefsLoading = false;
+          this.buildsLoading = false;
+        },
+        complete: () => console.log('done loading build definitions')
+      });
   }
 
   private clearComboboxSelectedItem(comboName: string) {

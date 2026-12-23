@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  assessProjectArtifactSupport,
   assessSelectedArtifactRequirement,
   executeDeploymentPlan,
   fetchProjectDeploymentCatalog,
-  resolveNodeArtifactMode
+  resolveNodeArtifactMode,
+  shouldShowBuildControls
 } from '../../src/components/deploy/deployment-plan-client';
 import { dorcApiConfiguration } from '../../src/services/dorc-api-configuration';
 
@@ -50,6 +52,83 @@ describe('deployment-plan-client', () => {
     expect(optionalOnly.requiresBuildArtifact).toBe(false);
     expect(optionalOnly.allCatalog).toBe(false);
     expect(optionalOnly.summaryText).toContain('optional');
+  });
+
+  it('assesses project-wide artifact support across nested component trees', () => {
+    const emptySupport = assessProjectArtifactSupport([]);
+    expect(emptySupport.shouldFetchBuildDefinitions).toBe(false);
+    expect(emptySupport.suppressMissingBuildDefinitionsError).toBe(true);
+
+    const catalogOnlySupport = assessProjectArtifactSupport([
+      {
+        children: [
+          { artifactMode: 'ModuleVersion' },
+          { terraformSourceType: 'Catalog' }
+        ]
+      }
+    ]);
+    expect(catalogOnlySupport.hasRequiredBuild).toBe(false);
+    expect(catalogOnlySupport.hasOptionalBuild).toBe(false);
+    expect(catalogOnlySupport.shouldFetchBuildDefinitions).toBe(false);
+    expect(catalogOnlySupport.suppressMissingBuildDefinitionsError).toBe(true);
+
+    const optionalOnlySupport = assessProjectArtifactSupport([
+      {
+        children: [
+          { artifactMode: 'ModuleVersion' },
+          { artifactMode: 'OptionalBuild' }
+        ]
+      }
+    ]);
+    expect(optionalOnlySupport.hasRequiredBuild).toBe(false);
+    expect(optionalOnlySupport.hasOptionalBuild).toBe(true);
+    expect(optionalOnlySupport.shouldFetchBuildDefinitions).toBe(true);
+    expect(optionalOnlySupport.suppressMissingBuildDefinitionsError).toBe(true);
+
+    const requiredSupport = assessProjectArtifactSupport([
+      { artifactMode: 'Build' }
+    ]);
+    expect(requiredSupport.hasRequiredBuild).toBe(true);
+    expect(requiredSupport.shouldFetchBuildDefinitions).toBe(true);
+    expect(requiredSupport.suppressMissingBuildDefinitionsError).toBe(false);
+  });
+
+  it('determines build control visibility for catalog-only, optional-without-builds, and required projects', () => {
+    const catalogProject = assessProjectArtifactSupport([
+      { artifactMode: 'ModuleVersion' }
+    ]);
+    const optionalProject = assessProjectArtifactSupport([
+      { artifactMode: 'OptionalBuild' }
+    ]);
+    const requiredProject = assessProjectArtifactSupport([
+      { artifactMode: 'Build' }
+    ]);
+    const noSelection = assessSelectedArtifactRequirement([]);
+    const catalogSelection = assessSelectedArtifactRequirement([
+      { artifactMode: 'ModuleVersion' }
+    ]);
+
+    expect(
+      shouldShowBuildControls(catalogProject, noSelection, 0, false, false)
+    ).toBe(false);
+    expect(
+      shouldShowBuildControls(requiredProject, catalogSelection, 2, false, false)
+    ).toBe(false);
+    expect(
+      shouldShowBuildControls(optionalProject, noSelection, 0, false, false)
+    ).toBe(false);
+    expect(
+      shouldShowBuildControls(optionalProject, noSelection, 0, true, false)
+    ).toBe(true);
+    expect(
+      shouldShowBuildControls(optionalProject, noSelection, 1, false, false)
+    ).toBe(true);
+    expect(
+      shouldShowBuildControls(optionalProject, noSelection, 0, false, true)
+    ).toBe(true);
+    expect(
+      shouldShowBuildControls(requiredProject, noSelection, 0, false, false)
+    ).toBe(true);
   });
 
   it('fetches project deployment catalog and surfaces HTTP errors', async () => {

@@ -437,4 +437,66 @@ public class RequestControllerCatalogRoutingTests
             _requests.Received(1).UpdateRequestStatus(43, DeploymentRequestStatus.Cancelled, Arg.Any<string>(), Arg.Any<DateTimeOffset>());
         }
     }
+
+    [TestMethod]
+    public void GetComponents_PopulatesArtifactModeForCatalogPowerShellAndBuildComponents()
+    {
+        var artefactResolver = Substitute.For<IDeployableArtefactResolver>();
+        artefactResolver.GetComponents(42).Returns(new List<Dorc.Core.Models.DeployableComponent>
+        {
+            new() { Id = 1, Name = "ServiceBusCatalog", IsEnabled = true },
+            new() { Id = 2, Name = "PowerShellScript", IsEnabled = true },
+            new() { Id = 3, Name = "GitTerraform", IsEnabled = true },
+            new() { Id = 4, Name = "OrphanNode", IsEnabled = true }
+        });
+        _projects.GetComponentsForProject(42).Returns(new[]
+        {
+            new ComponentApiModel
+            {
+                ComponentId = 1,
+                ComponentName = "ServiceBusCatalog",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "service-bus",
+                TerraformTemplateVersion = "1.0.0"
+            },
+            new ComponentApiModel
+            {
+                ComponentId = 2,
+                ComponentName = "PowerShellScript",
+                ComponentType = ComponentType.PowerShell
+            },
+            new ComponentApiModel
+            {
+                ComponentId = 3,
+                ComponentName = "GitTerraform",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Git
+            }
+        });
+
+        var directoryFactory = Substitute.For<IDirectorySearcherFactory>();
+        directoryFactory.GetEntraSearcher().Returns(Substitute.For<IActiveDirectorySearcher>());
+        var controller = new RequestController(
+            _service, _security, NullLogger<RequestController>.Instance,
+            artefactResolver, _requests,
+            _projects, Substitute.For<IClaimsPrincipalReader>(), Substitute.For<IDeploymentEventsPublisher>(),
+            Substitute.For<IConfigurationSettings>(), Substitute.For<IEnvironmentsPersistentSource>(), directoryFactory,
+            Substitute.For<IDeploymentLogService>())
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        var ok = controller.GetComponents(42) as OkObjectResult;
+        Assert.IsNotNull(ok);
+        var dtos = ok.Value as List<DeployComponentDto>;
+        Assert.IsNotNull(dtos);
+        Assert.AreEqual(4, dtos.Count);
+        Assert.AreEqual(DeploymentArtifactMode.ModuleVersion, dtos.Single(c => c.Id == 1).ArtifactMode);
+        Assert.AreEqual("service-bus", dtos.Single(c => c.Id == 1).TerraformTemplateName);
+        Assert.AreEqual("1.0.0", dtos.Single(c => c.Id == 1).TerraformTemplateVersion);
+        Assert.AreEqual(DeploymentArtifactMode.OptionalBuild, dtos.Single(c => c.Id == 2).ArtifactMode);
+        Assert.AreEqual(DeploymentArtifactMode.Build, dtos.Single(c => c.Id == 3).ArtifactMode);
+        Assert.AreEqual(DeploymentArtifactMode.OptionalBuild, dtos.Single(c => c.Id == 4).ArtifactMode);
+    }
 }
