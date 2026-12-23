@@ -178,15 +178,32 @@ namespace Dorc.Api.Controllers
                     ? _artefactResolver.GetComponents(projectId)
                     : _artefactResolver.GetComponents(projectId, parentId);
 
+                var projectComponentLookup = (_projectsPersistentSource.GetComponentsForProject(projectId)
+                        ?? Array.Empty<ComponentApiModel>())
+                    .Where(c => c?.ComponentId != null)
+                    .GroupBy(c => c.ComponentId!.Value)
+                    .ToDictionary(g => g.Key, g => g.First());
+
                 var output = comps
-                    .Select(component => new DeployComponentDto
+                    .Select(component =>
                     {
-                        Id = component.Id,
-                        Name = component.Name,
-                        NumOfChildren = component.NumOfChildren,
-                        IsEnabled = component.IsEnabled,
-                        Description = component.Description,
-                        ParentId = component.ParentId
+                        projectComponentLookup.TryGetValue(component.Id, out var details);
+                        return new DeployComponentDto
+                        {
+                            Id = component.Id,
+                            Name = component.Name,
+                            NumOfChildren = component.NumOfChildren,
+                            IsEnabled = component.IsEnabled,
+                            Description = component.Description,
+                            ParentId = component.ParentId,
+                            ComponentType = details?.ComponentType ?? ComponentType.PowerShell,
+                            TerraformSourceType = details?.TerraformSourceType ?? TerraformSourceType.SharedFolder,
+                            ArtifactMode = details != null
+                                ? DeploymentPlans.DeploymentArtifactResolver.ResolveComponentArtifactMode(details)
+                                : DeploymentArtifactMode.OptionalBuild,
+                            TerraformTemplateName = details?.TerraformTemplateName,
+                            TerraformTemplateVersion = details?.TerraformTemplateVersion
+                        };
                     }).ToList();
 
                 return Ok(output);

@@ -818,6 +818,20 @@ export class PageProjectBlueprints extends PageElement {
         </div>
 
         <div class="toolbar-actions">
+          ${this.projectData?.Project?.ProjectId
+            ? html`
+                <vaadin-button
+                  theme="small"
+                  @click=${() =>
+                    navigate(
+                      `/deploy?projectId=${this.projectData?.Project?.ProjectId}&mode=ephemeral`
+                    )}
+                >
+                  <vaadin-icon icon="dorc:deploy" slot="prefix"></vaadin-icon>
+                  Spin Up in Deploy
+                </vaadin-button>
+              `
+            : nothing}
           <vaadin-button theme="small" @click=${this.openImportDialog}>
             <vaadin-icon icon="dorc:deploy" slot="prefix"></vaadin-icon>
             Import JSON

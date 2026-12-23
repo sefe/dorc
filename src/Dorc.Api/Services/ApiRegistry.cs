@@ -72,6 +72,7 @@ namespace Dorc.Api.Services
             For<IEphemeralEnvironmentProvisioner>().Use<EphemeralEnvironmentProvisioner>();
             For<IEphemeralTeardownCoordinator>().Use<EphemeralTeardownCoordinator>();
             For<IEphemeralTtlCoordinator>().Use<EphemeralTtlCoordinator>();
+            For<DeploymentPlans.IDeploymentPlanCoordinator>().Use<DeploymentPlans.DeploymentPlanCoordinator>();
         }
     }
 }

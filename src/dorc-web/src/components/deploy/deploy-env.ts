@@ -36,6 +36,14 @@ import { TreeNode } from './component-tree/TreeNode';
 import { SuccessfulDeployNotification } from './notifications/successful-deploy-notification';
 import { HegsJsonViewer } from '../hegs-json-viewer';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import {
+  assessSelectedArtifactRequirement,
+  DeploymentArtifactMode,
+  executeDeploymentPlan,
+  fetchProjectDeploymentCatalog,
+  ProjectStackProfile,
+  SelectedArtifactAssessment
+} from './deployment-plan-client';
 
 type ConfirmDialogWithOverlay = HTMLElement & {
   _overlayElement?: HTMLElement;
@@ -55,7 +63,29 @@ export class DeployEnv extends LitElement {
     this._project = value;
     this.requestUpdate('project', oldValue);
 
-    if (oldValue !== this._project) this.loadBuildDefinitions();
+    if (oldValue !== this._project) {
+      this.loadBuildDefinitions();
+      this.loadStackProfiles();
+    }
+  }
+
+  private loadStackProfiles() {
+    this.stackProfiles = [];
+    this.selectedProfileId = '';
+    const projectId = this._project?.ProjectId;
+    if (!projectId) {
+      return;
+    }
+    fetchProjectDeploymentCatalog(projectId)
+      .then(catalog => {
+        if (this._project?.ProjectId !== projectId) return;
+        this.stackProfiles = (catalog.Profiles ?? []).filter(
+          p => p.ComponentNames && p.ComponentNames.length > 0
+        );
+      })
+      .catch(() => {
+        // Non-blocking: fall back to manual component tree selection.
+      });
   }
 
   private get isGitHubProject(): boolean {
@@ -97,6 +127,11 @@ export class DeployEnv extends LitElement {
   dialogOpened = false;
 
   @state() private requestedDeployment: RequestStatusDto | undefined;
+  @state() private stackProfiles: ProjectStackProfile[] = [];
+  @state() private selectedProfileId = '';
+  @state() private artifactAssessment: SelectedArtifactAssessment =
+    assessSelectedArtifactRequirement([]);
+  private useUnifiedPlanSubmit = false;
 
   static get styles() {
     return css`
@@ -298,9 +333,43 @@ export class DeployEnv extends LitElement {
         <a
           class="catalog-callout__link"
           href=${`/module-catalog?project=${encodeURIComponent(this.project?.ProjectName ?? '')}&environment=${encodeURIComponent(this.envName)}`}
-          >Open module catalog</a
+          >Open Catalog</a
         >
       </div>
+      ${this.stackProfiles.length > 0
+        ? html`
+            <div class="combo-row" style="max-width: 600px; margin-left: 10px;">
+              <vaadin-combo-box
+                id="stack-profile"
+                style="flex: 1;"
+                label="Stack Profile (Optional)"
+                placeholder="Select a preset (Full Stack, Bundle, or Policy)"
+                .items="${this.stackProfiles}"
+                item-label-path="Name"
+                item-value-path="Id"
+                .value="${this.selectedProfileId}"
+                clear-button-visible
+                @value-changed="${this._stackProfileChanged}"
+              ></vaadin-combo-box>
+            </div>
+          `
+        : ''}
+      ${this.artifactAssessment.anySelected &&
+      !this.artifactAssessment.requiresBuildArtifact
+        ? html`
+            <div
+              class="catalog-callout"
+              data-testid="artifact-optional-notice"
+              style="border-left-color: var(--lumo-success-color);"
+            >
+              <vaadin-icon icon="dorc:check"></vaadin-icon>
+              <div class="catalog-callout__text">
+                <strong>No build artifact required.</strong>
+                ${this.artifactAssessment.summaryText}
+              </div>
+            </div>
+          `
+        : ''}
       <div class="build-defs-section" ?hidden="${this.isFolderProject}">
         <div class="combo-row">
           <vaadin-combo-box
@@ -363,7 +432,12 @@ export class DeployEnv extends LitElement {
         summary="Components"
         style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; padding-left: 10px"
       >
-        <hegs-tree id="hegs-tree" .data="${this.data}"></hegs-tree>
+        <hegs-tree
+          id="hegs-tree"
+          .data="${this.data}"
+          @click="${this.refreshArtifactAssessment}"
+          @change="${this.refreshArtifactAssessment}"
+        ></hegs-tree>
       </vaadin-details>
       <vaadin-details
         closed
@@ -665,9 +739,43 @@ export class DeployEnv extends LitElement {
       parentId: deploy.ParentId ?? 0,
       checked: false,
       indeterminate: false,
-      disabled: deploy.IsEnabled === false
+      disabled: deploy.IsEnabled === false,
+      componentType: (deploy as DeployComponentDto & { ComponentType?: string })
+        .ComponentType,
+      terraformSourceType: (
+        deploy as DeployComponentDto & { TerraformSourceType?: string }
+      ).TerraformSourceType,
+      artifactMode: (
+        deploy as DeployComponentDto & {
+          ArtifactMode?: DeploymentArtifactMode;
+        }
+      ).ArtifactMode
     };
     return child;
+  }
+
+  private refreshArtifactAssessment = () => {
+    const hegsTree = this.shadowRoot?.getElementById('hegs-tree') as
+      | HegsTree
+      | null;
+    if (!hegsTree) {
+      return;
+    }
+    const checked = hegsTree.getCheckedComponents().map(e => e.data);
+    this.artifactAssessment = assessSelectedArtifactRequirement(checked);
+  };
+
+  private _stackProfileChanged(e: CustomEvent) {
+    const profileId = (e.detail as { value?: string })?.value ?? '';
+    this.selectedProfileId = profileId;
+    if (!profileId || !this.data?.length) {
+      return;
+    }
+    const profile = this.stackProfiles.find(p => p.Id === profileId);
+    if (profile && profile.ComponentNames.length > 0) {
+      this.applyBundleComponentSelection(profile.ComponentNames);
+      this.updateComplete.then(() => this.refreshArtifactAssessment());
+    }
   }
 
   private AddOverrideProperty() {
@@ -870,26 +978,24 @@ export class DeployEnv extends LitElement {
 
     const checkedElems = hegsTree.getCheckedComponents();
     const components = checkedElems.map(e => e.data.name);
+    const assessment = assessSelectedArtifactRequirement(
+      checkedElems.map(e => e.data)
+    );
+    this.artifactAssessment = assessment;
 
-    // (v1 partial): the deploy-page's source-type awareness requires
-    // DeployComponentDto + TreeNode to carry TerraformSourceType, which
-    // isn't in v1. Catalog-only deployments via the deploy page therefore
-    // still require the user to supply a (dummy) build artifact today; the
-    // artifact is unused for Catalog components at runtime because the
-    // runner's CatalogReferenceCodeSourceProvider resolves source from the
-    // manifest. Wizard remains the canonical entry point for
-    // first-time catalog deployments. v2 will extend the DTO + TreeNode.
+    const resolvedBuildUrl = this.isFolderProject
+      ? this.selectedBuild
+        ? `${folder}/${this.selectedBuild}`
+        : undefined
+      : this.selectedBuildId;
 
-    this.req = { requestDto: {} };
     this.req = {
       requestDto: {
         Project: this.project.ProjectName,
         Environment: this.envName,
-        BuildUrl: this.isFolderProject
-          ? `${folder}/${this.selectedBuild}`
-          : this.selectedBuildId,
-        BuildText: this.buildDef,
-        BuildNum: this.selectedBuild,
+        BuildUrl: resolvedBuildUrl,
+        BuildText: this.buildDef || undefined,
+        BuildNum: this.selectedBuild || undefined,
         RequestProperties: this.propertyOverrides,
         Components: components
       }
@@ -911,19 +1017,22 @@ export class DeployEnv extends LitElement {
       return false;
     }
 
-    if (
-      this.req.requestDto?.BuildUrl === '' ||
-      this.req.requestDto?.BuildUrl === undefined
-    ) {
-      if (alertUser) alert('Please select a build for deployment!');
-      return false;
-    }
-
     if (this.req.requestDto?.Components?.length === 0) {
       if (alertUser)
         alert('Please select at least one component for deployment!');
       return false;
     }
+
+    const hasBuild =
+      this.req.requestDto?.BuildUrl !== '' &&
+      this.req.requestDto?.BuildUrl !== undefined;
+
+    if (!hasBuild && assessment.requiresBuildArtifact) {
+      if (alertUser) alert('Please select a build for deployment!');
+      return false;
+    }
+
+    this.useUnifiedPlanSubmit = !hasBuild;
 
     const jsonViewer = this.shadowRoot?.getElementById(
       'jsonviewer'
@@ -939,6 +1048,45 @@ export class DeployEnv extends LitElement {
   startDeployment() {
     this.ErrorMessage = '';
     this.deploymentStarting = true;
+
+    if (this.useUnifiedPlanSubmit && this.req?.requestDto) {
+      const dto = this.req.requestDto;
+      executeDeploymentPlan({
+        Project: dto.Project ?? '',
+        TargetMode: 'ExistingEnvironment',
+        Environment: dto.Environment ?? '',
+        Components: dto.Components ?? [],
+        RequestProperties: dto.RequestProperties ?? []
+      })
+        .then(result => {
+          this.requestedDeployment = {
+            Id: result.RequestId,
+            Status: result.Status
+          };
+          const not = new SuccessfulDeployNotification();
+          not.setAttribute('envName', this.envName);
+          not.setAttribute('selectedBuild', result.EffectiveArtifactMode);
+          not.setAttribute(
+            'requestedDeploymentId',
+            result.RequestId?.toString() ?? ''
+          );
+          this.shadowRoot?.appendChild(not);
+          not.open();
+          this.lastDeploymentId = result.RequestId ?? 0;
+          this.deploymentStarting = false;
+          const tree = this.shadowRoot?.getElementById('hegs-tree') as HegsTree;
+          if (tree) {
+            tree.ResetCheckedStates();
+          }
+        })
+        .catch(err => {
+          this.ErrorMessage =
+            err instanceof Error ? err.message : String(err);
+          this.deploymentStarting = false;
+        });
+      return;
+    }
+
     const api = new RequestApi(dorcApiConfiguration);
     api.requestPost(this.req).subscribe({
       next: (data: RequestStatusDto) => {
