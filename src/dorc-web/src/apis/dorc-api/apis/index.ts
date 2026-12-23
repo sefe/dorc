@@ -14,6 +14,7 @@ export * from './DaemonObservationApi';
 export * from './DaemonStatusApi';
 export * from './DatabaseAuditApi';
 export * from './DeploymentDefinitionsApi';
+export * from './DeploymentPlansApi';
 export * from './DeploymentV2Api';
 export * from './DirectorySearchApi';
 export * from './EphemeralEnvironmentsApi';

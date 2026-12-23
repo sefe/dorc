@@ -15,6 +15,7 @@ apis/DaemonObservationApi.ts
 apis/DaemonStatusApi.ts
 apis/DatabaseAuditApi.ts
 apis/DeploymentDefinitionsApi.ts
+apis/DeploymentPlansApi.ts
 apis/DeploymentV2Api.ts
 apis/DirectorySearchApi.ts
 apis/EphemeralEnvironmentsApi.ts
@@ -112,12 +113,18 @@ models/DatabaseRelatedResourcesApiModel.ts
 models/DatabaseType.ts
 models/DeployArtefactDto.ts
 models/DeployComponentDto.ts
+models/DeploymentArtifactMode.ts
 models/DeploymentDefinitionApiModel.ts
 models/DeploymentDefinitionHistoryApiModel.ts
+models/DeploymentPlanPreviewApiModel.ts
+models/DeploymentPlanRequestApiModel.ts
+models/DeploymentPlanResultApiModel.ts
+models/DeploymentPlanStepApiModel.ts
 models/DeploymentRequestApiModel.ts
 models/DeploymentRequestAttemptApiModel.ts
 models/DeploymentResultApiModel.ts
 models/DeploymentResultAttemptApiModel.ts
+models/DeploymentTargetMode.ts
 models/DiscoverDaemonsResult.ts
 models/EnvBuildsApiModel.ts
 models/EnvironmentApiModel.ts
@@ -172,6 +179,8 @@ models/PagedDataSorting.ts
 models/PermissionDto.ts
 models/PowerShellVersionDto.ts
 models/ProjectApiModel.ts
+models/ProjectDeploymentCatalogApiModel.ts
+models/ProjectStackProfileApiModel.ts
 models/Property.ts
 models/PropertyApiModel.ts
 models/PropertyFilter.ts
