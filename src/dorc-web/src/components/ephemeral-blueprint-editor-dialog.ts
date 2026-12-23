@@ -15,6 +15,7 @@ import '@vaadin/text-field';
 import { html, LitElement, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { ref } from 'lit/directives/ref.js';
+import { repeat } from 'lit/directives/repeat.js';
 import type { Subscription } from 'rxjs';
 import {
   EnvironmentApiModel,
@@ -300,6 +301,147 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
         id => id !== compId
       );
     }
+  }
+
+  private moveTeardownComponent(compId: number, direction: 'up' | 'down') {
+    const idx = this.teardownComponentIds.indexOf(compId);
+    if (idx === -1) {
+      return;
+    }
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= this.teardownComponentIds.length) {
+      return;
+    }
+    const next = [...this.teardownComponentIds];
+    [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+    this.teardownComponentIds = next;
+  }
+
+  private renderComponentChecklist(options: {
+    title: string;
+    components: EnvironmentBlueprintComponentSchemaApiModel[];
+    selectedIds: number[];
+    onToggle: (compId: number, checked: boolean) => void;
+    ordered?: boolean;
+    onMove?: (compId: number, direction: 'up' | 'down') => void;
+    helperText?: string;
+  }) {
+    const {
+      title,
+      components,
+      selectedIds,
+      onToggle,
+      ordered = false,
+      onMove,
+      helperText
+    } = options;
+
+    const displayedComponents = ordered
+      ? [
+          ...selectedIds
+            .map(id => components.find(c => (c.ComponentId ?? 0) === id))
+            .filter(
+              (c): c is EnvironmentBlueprintComponentSchemaApiModel =>
+                c !== undefined
+            ),
+          ...components.filter(c => !selectedIds.includes(c.ComponentId ?? 0))
+        ]
+      : components;
+
+    return html`
+      <div>
+        <div style="font-size: 0.8rem; font-weight: 600; margin-bottom: 6px;">
+          ${title}
+        </div>
+        <div class="components-box">
+          ${repeat(
+            displayedComponents,
+            comp => comp.ComponentId ?? 0,
+            comp => {
+              const id = comp.ComponentId ?? 0;
+              const orderIndex = selectedIds.indexOf(id);
+              const checked = orderIndex !== -1;
+              return html`
+                <div class="comp-row">
+                  <label class="comp-row-left">
+                    <vaadin-checkbox
+                      ?checked=${checked}
+                      @checked-changed=${(
+                        e: CustomEvent<{ value: boolean }>
+                      ) => {
+                        const nextChecked = Boolean(e.detail.value);
+                        if (id && nextChecked !== checked) {
+                          onToggle(id, nextChecked);
+                        }
+                      }}
+                    ></vaadin-checkbox>
+                    ${
+                      ordered && checked
+                        ? html`<span
+                            class="badge badge-order"
+                            data-teardown-order=${orderIndex + 1}
+                            >#${orderIndex + 1}</span
+                          >`
+                        : nothing
+                    }
+                    <span>${comp.ComponentName}</span>
+                  </label>
+                  <div class="comp-row-right">
+                    ${
+                      ordered && checked && onMove
+                        ? html`
+                            <vaadin-button
+                              theme="icon small tertiary"
+                              class="order-btn"
+                              ?disabled=${orderIndex === 0}
+                              aria-label=${`Move ${comp.ComponentName || 'component'} up in teardown order`}
+                              title="Move up"
+                              @click=${() => onMove(id, 'up')}
+                            >
+                              <vaadin-icon
+                                icon="dorc:chevron-up"
+                                aria-hidden="true"
+                              ></vaadin-icon>
+                            </vaadin-button>
+                            <vaadin-button
+                              theme="icon small tertiary"
+                              class="order-btn"
+                              ?disabled=${orderIndex === selectedIds.length - 1}
+                              aria-label=${`Move ${comp.ComponentName || 'component'} down in teardown order`}
+                              title="Move down"
+                              @click=${() => onMove(id, 'down')}
+                            >
+                              <vaadin-icon
+                                icon="dorc:chevron-down"
+                                aria-hidden="true"
+                              ></vaadin-icon>
+                            </vaadin-button>
+                          `
+                        : nothing
+                    }
+                    ${this.renderComponentTypeBadge(comp)}
+                    ${
+                      comp.IsEnabled === false
+                        ? html`<span class="badge badge-warn">Disabled</span>`
+                        : nothing
+                    }
+                  </div>
+                </div>
+              `;
+            }
+          )}
+        </div>
+        ${
+          helperText
+            ? html`<div
+                style="font-size: 0.72rem; color: var(--dorc-text-secondary); margin-top: 4px;"
+              >
+                ${helperText}
+              </div>`
+            : nothing
+        }
+      </div>
+    `;
   }
 
   private renderComponentTypeBadge(
@@ -835,152 +977,31 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
           </div>
 
           <div class="form-grid-3">
-            <div>
-              <div
-                style="font-size: 0.8rem; font-weight: 600; margin-bottom: 6px;"
-              >
-                Provisioning Components (${this.provisionComponentIds.length}
-                selected)
-              </div>
-              <div class="components-box">
-                ${filteredComponents.map(comp => {
-                  const id = comp.ComponentId ?? 0;
-                  const checked = this.provisionComponentIds.includes(id);
-                  return html`
-                    <div class="comp-row">
-                      <label class="comp-row-left">
-                        <vaadin-checkbox
-                          ?checked=${checked}
-                          @checked-changed=${(
-                            e: CustomEvent<{ value: boolean }>
-                          ) => {
-                            if (id) {
-                              this.toggleProvisionComponent(
-                                id,
-                                Boolean(e.detail.value)
-                              );
-                            }
-                          }}
-                        ></vaadin-checkbox>
-                        <span>${comp.ComponentName}</span>
-                      </label>
-                      <div
-                        style="display: flex; gap: 4px; align-items: center;"
-                      >
-                        ${this.renderComponentTypeBadge(comp)}
-                        ${
-                          comp.IsEnabled === false
-                            ? html`<span class="badge badge-warn"
-                                >Disabled</span
-                              >`
-                            : nothing
-                        }
-                      </div>
-                    </div>
-                  `;
-                })}
-              </div>
-            </div>
-
-            <div>
-              <div
-                style="font-size: 0.8rem; font-weight: 600; margin-bottom: 6px;"
-              >
-                Post-Provision Validation / Smoke Tests
-                (${this.validationComponentIds.length} selected)
-              </div>
-              <div class="components-box">
-                ${filteredComponents.map(comp => {
-                  const id = comp.ComponentId ?? 0;
-                  const checked = this.validationComponentIds.includes(id);
-                  return html`
-                    <div class="comp-row">
-                      <label class="comp-row-left">
-                        <vaadin-checkbox
-                          ?checked=${checked}
-                          @checked-changed=${(
-                            e: CustomEvent<{ value: boolean }>
-                          ) => {
-                            if (id) {
-                              this.toggleValidationComponent(
-                                id,
-                                Boolean(e.detail.value)
-                              );
-                            }
-                          }}
-                        ></vaadin-checkbox>
-                        <span>${comp.ComponentName}</span>
-                      </label>
-                      <div
-                        style="display: flex; gap: 4px; align-items: center;"
-                      >
-                        ${this.renderComponentTypeBadge(comp)}
-                        ${
-                          comp.IsEnabled === false
-                            ? html`<span class="badge badge-warn"
-                                >Disabled</span
-                              >`
-                            : nothing
-                        }
-                      </div>
-                    </div>
-                  `;
-                })}
-              </div>
-            </div>
-
-            <div>
-              <div
-                style="font-size: 0.8rem; font-weight: 600; margin-bottom: 6px;"
-              >
-                Explicit Teardown Components (Optional,
-                ${this.teardownComponentIds.length} selected)
-              </div>
-              <div class="components-box">
-                ${filteredComponents.map(comp => {
-                  const id = comp.ComponentId ?? 0;
-                  const checked = this.teardownComponentIds.includes(id);
-                  return html`
-                    <div class="comp-row">
-                      <label class="comp-row-left">
-                        <vaadin-checkbox
-                          ?checked=${checked}
-                          @checked-changed=${(
-                            e: CustomEvent<{ value: boolean }>
-                          ) => {
-                            if (id) {
-                              this.toggleTeardownComponent(
-                                id,
-                                Boolean(e.detail.value)
-                              );
-                            }
-                          }}
-                        ></vaadin-checkbox>
-                        <span>${comp.ComponentName}</span>
-                      </label>
-                      <div
-                        style="display: flex; gap: 4px; align-items: center;"
-                      >
-                        ${this.renderComponentTypeBadge(comp)}
-                        ${
-                          comp.IsEnabled === false
-                            ? html`<span class="badge badge-warn"
-                                >Disabled</span
-                              >`
-                            : nothing
-                        }
-                      </div>
-                    </div>
-                  `;
-                })}
-              </div>
-              <div
-                style="font-size: 0.72rem; color: var(--dorc-text-secondary); margin-top: 4px;"
-              >
-                Runs in selected order before reverse-order Terraform teardown.
-                Leave empty for automatic reverse provisioning order.
-              </div>
-            </div>
+            ${this.renderComponentChecklist({
+              title: `Provisioning Components (${this.provisionComponentIds.length} selected)`,
+              components: filteredComponents,
+              selectedIds: this.provisionComponentIds,
+              onToggle: (id, checked) =>
+                this.toggleProvisionComponent(id, checked)
+            })}
+            ${this.renderComponentChecklist({
+              title: `Post-Provision Validation / Smoke Tests (${this.validationComponentIds.length} selected)`,
+              components: filteredComponents,
+              selectedIds: this.validationComponentIds,
+              onToggle: (id, checked) =>
+                this.toggleValidationComponent(id, checked)
+            })}
+            ${this.renderComponentChecklist({
+              title: `Explicit Teardown Components (Optional, ${this.teardownComponentIds.length} selected)`,
+              components: filteredComponents,
+              selectedIds: this.teardownComponentIds,
+              onToggle: (id, checked) =>
+                this.toggleTeardownComponent(id, checked),
+              ordered: true,
+              onMove: (id, dir) => this.moveTeardownComponent(id, dir),
+              helperText:
+                'When selected, explicit teardown components run in the numbered order shown (followed by any remaining Terraform components in reverse order); unselected PowerShell components are skipped during teardown. Leave empty for automatic reverse provisioning order.'
+            })}
           </div>
         </div>
 

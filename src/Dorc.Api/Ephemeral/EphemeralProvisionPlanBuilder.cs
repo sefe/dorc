@@ -28,7 +28,8 @@ namespace Dorc.Api.Ephemeral
         List<ComponentApiModel> ValidationComponents,
         List<PreparedCatalogInput> CatalogInputs,
         IReadOnlyCollection<string> InheritedSharedHostNames,
-        IReadOnlyDictionary<string, string?>? MergedOverrides = null);
+        IReadOnlyDictionary<string, string?>? MergedOverrides = null,
+        IReadOnlyList<ComponentApiModel>? TeardownComponents = null);
 
     public interface IEphemeralProvisionPlanBuilder
     {
@@ -288,7 +289,7 @@ namespace Dorc.Api.Ephemeral
                     componentsOutcome.Kind, ErrorMessage: componentsOutcome.ErrorMessage);
             }
 
-            var (provisionComponents, validationComponents) = componentsOutcome.Value;
+            var (provisionComponents, validationComponents, teardownComponents) = componentsOutcome.Value;
             var activeComponents = provisionComponents
                 .Concat(validationComponents)
                 .DistinctBy(c => c.ComponentId ?? -1)
@@ -313,7 +314,9 @@ namespace Dorc.Api.Ephemeral
                     catalogInputsOutcome.Kind, ErrorMessage: catalogInputsOutcome.ErrorMessage);
             }
 
-            var hasPowerShellComponents = activeComponents.Any(c => c.ComponentType == ComponentType.PowerShell);
+            var hasPowerShellComponents = activeComponents
+                .Concat(teardownComponents)
+                .Any(c => c.ComponentType == ComponentType.PowerShell);
             var unmatchedError = await ValidateUnmatchedOverridesAsync(
                 request,
                 project.ProjectId,
@@ -340,7 +343,8 @@ namespace Dorc.Api.Ephemeral
                 validationComponents,
                 catalogInputsOutcome.Value!,
                 inheritedSharedHostNames,
-                overridesOutcome.Value!.MergedOverrides));
+                overridesOutcome.Value!.MergedOverrides,
+                teardownComponents));
         }
 
         private string? CheckEnvironmentNameConflict(string envName)
@@ -356,31 +360,16 @@ namespace Dorc.Api.Ephemeral
                 : null;
         }
 
-        private EphemeralOutcome<(List<ComponentApiModel> Provision, List<ComponentApiModel> Validation)> ResolveProvisionAndValidationComponents(
+        private EphemeralOutcome<(List<ComponentApiModel> Provision, List<ComponentApiModel> Validation, List<ComponentApiModel> Teardown)> ResolveProvisionAndValidationComponents(
             EphemeralEnvironmentProvisionRequestApiModel request,
             int projectId,
             EnvironmentTemplateApiModel? template)
         {
-            if (template?.ProvisionComponentIds is { Count: > 0 } &&
-                !_parameterResolver.AreAllTemplateComponentsValidAndEnabled(projectId, template.ProvisionComponentIds))
+            var templateValidationError = ValidateTemplatePhaseComponents(request, projectId, template);
+            if (templateValidationError is not null)
             {
-                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
-                    "One or more template provisioning components no longer exist or are disabled in this project.");
-            }
-
-            if (request.RunValidationComponents &&
-                template?.ValidationComponentIds is { Count: > 0 } &&
-                !_parameterResolver.AreAllTemplateComponentsValidAndEnabled(projectId, template.ValidationComponentIds))
-            {
-                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
-                    "One or more template validation components no longer exist or are disabled in this project.");
-            }
-
-            if (template?.TeardownComponentIds is { Count: > 0 } &&
-                !_parameterResolver.AreAllTemplateComponentsValidAndEnabled(projectId, template.TeardownComponentIds))
-            {
-                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
-                    "One or more template teardown components no longer exist or are disabled in this project.");
+                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
+                    templateValidationError);
             }
 
             var provisionComponents = _parameterResolver.GetTargetComponents(
@@ -388,32 +377,84 @@ namespace Dorc.Api.Ephemeral
             var validationComponents = request.RunValidationComponents && template?.ValidationComponentIds is { Count: > 0 }
                 ? _parameterResolver.GetTargetComponents(projectId, template.ValidationComponentIds, allowFallbackWhenEmpty: false)
                 : new List<ComponentApiModel>();
+            var teardownComponents = template?.TeardownComponentIds is { Count: > 0 }
+                ? _parameterResolver.GetTargetComponents(projectId, template.TeardownComponentIds, allowFallbackWhenEmpty: false)
+                : new List<ComponentApiModel>();
 
+            var buildError = ValidateNonCatalogBuildRequirements(
+                request, provisionComponents, validationComponents, teardownComponents);
+            if (buildError is not null)
+            {
+                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
+                    buildError);
+            }
+
+            return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>, List<ComponentApiModel>)>.Ok(
+                (provisionComponents, validationComponents, teardownComponents));
+        }
+
+        private string? ValidateTemplatePhaseComponents(
+            EphemeralEnvironmentProvisionRequestApiModel request,
+            int projectId,
+            EnvironmentTemplateApiModel? template)
+        {
+            if (template?.ProvisionComponentIds is { Count: > 0 } &&
+                !_parameterResolver.AreAllTemplateComponentsValidAndEnabled(projectId, template.ProvisionComponentIds))
+            {
+                return "One or more template provisioning components no longer exist or are disabled in this project.";
+            }
+
+            if (request.RunValidationComponents &&
+                template?.ValidationComponentIds is { Count: > 0 } &&
+                !_parameterResolver.AreAllTemplateComponentsValidAndEnabled(projectId, template.ValidationComponentIds))
+            {
+                return "One or more template validation components no longer exist or are disabled in this project.";
+            }
+
+            if (template?.TeardownComponentIds is { Count: > 0 } &&
+                !_parameterResolver.AreAllTemplateComponentsValidAndEnabled(projectId, template.TeardownComponentIds))
+            {
+                return "One or more template teardown components no longer exist or are disabled in this project.";
+            }
+
+            return null;
+        }
+
+        private static string? ValidateNonCatalogBuildRequirements(
+            EphemeralEnvironmentProvisionRequestApiModel request,
+            IReadOnlyList<ComponentApiModel> provisionComponents,
+            IReadOnlyList<ComponentApiModel> validationComponents,
+            IReadOnlyList<ComponentApiModel> teardownComponents)
+        {
             if (!string.IsNullOrWhiteSpace(request.BuildUrl) &&
                 request.BuildUrl.Trim().StartsWith(BuildDetails.CatalogSentinel, StringComparison.OrdinalIgnoreCase))
             {
-                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
-                    "BuildUrl must not use the reserved catalog scheme.");
+                return "BuildUrl must not use the reserved catalog scheme.";
             }
 
-            if (provisionComponents.Any(c => c.ComponentType == ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) &&
-                string.IsNullOrWhiteSpace(request.BuildUrl) &&
-                string.IsNullOrWhiteSpace(request.BuildNum))
+            var missingBuild = string.IsNullOrWhiteSpace(request.BuildUrl) &&
+                               string.IsNullOrWhiteSpace(request.BuildNum);
+            if (!missingBuild)
             {
-                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
-                    "BuildUrl or BuildNum is required when provisioning components include non-catalog PowerShell components.");
+                return null;
             }
 
-            if (validationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) &&
-                string.IsNullOrWhiteSpace(request.BuildUrl) &&
-                string.IsNullOrWhiteSpace(request.BuildNum))
+            if (provisionComponents.Any(c => c.ComponentType == ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)))
             {
-                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
-                    "BuildUrl or BuildNum is required when validation components include non-catalog components.");
+                return "BuildUrl or BuildNum is required when provisioning components include non-catalog PowerShell components.";
             }
 
-            return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.Ok(
-                (provisionComponents, validationComponents));
+            if (validationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)))
+            {
+                return "BuildUrl or BuildNum is required when validation components include non-catalog components.";
+            }
+
+            if (teardownComponents.Any(c => c.ComponentType == ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)))
+            {
+                return "BuildUrl or BuildNum is required when teardown components include non-catalog PowerShell components.";
+            }
+
+            return null;
         }
 
         private async Task<string?> ValidateUnmatchedOverridesAsync(
@@ -430,9 +471,9 @@ namespace Dorc.Api.Ephemeral
             if (!request.RunValidationComponents && template?.ValidationComponentIds is { Count: > 0 })
             {
                 var inactiveValidation = _parameterResolver
-                    .GetTargetComponents(projectId, template.ValidationComponentIds, allowFallbackWhenEmpty: false)
-                    .Where(EphemeralParameterResolver.IsCatalogTerraformComponent);
-                foreach (var valComponent in inactiveValidation)
+                    .GetTargetComponents(projectId, template.ValidationComponentIds, allowFallbackWhenEmpty: false);
+                hasPowerShellComponents |= inactiveValidation.Any(c => c.ComponentType == ComponentType.PowerShell);
+                foreach (var valComponent in inactiveValidation.Where(EphemeralParameterResolver.IsCatalogTerraformComponent))
                 {
                     var valManifest = await _templateCatalog.GetAsync(
                         valComponent.TerraformTemplateName, valComponent.TerraformTemplateVersion, cancellationToken);

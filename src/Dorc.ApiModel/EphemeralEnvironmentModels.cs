@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Dorc.ApiModel
 {
@@ -105,6 +109,15 @@ namespace Dorc.ApiModel
             "traveler-non-prod"
         };
 
+        private static readonly HashSet<string> LoopbackHostSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            ".",
+            "(local)"
+        };
+
         public static readonly IReadOnlyCollection<string> BlockedProductionTiers = BlockedProductionTierSet;
         public static readonly IReadOnlyCollection<string> MultiTenantHostNames = MultiTenantHostNameSet;
 
@@ -113,6 +126,180 @@ namespace Dorc.ApiModel
 
         public static bool IsMultiTenantHostName(string hostName) =>
             !string.IsNullOrWhiteSpace(hostName) && MultiTenantHostNameSet.Contains(hostName.Trim());
+
+        public static string FormatSlug(string environmentName)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName))
+                return "ephemeral";
+
+            var normalizedInput = environmentName.Trim().ToLowerInvariant();
+            var sb = new StringBuilder(normalizedInput.Length);
+            var previousWasDash = false;
+            for (var i = 0; i < normalizedInput.Length; i++)
+            {
+                var ch = normalizedInput[i];
+                var isAsciiAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+                if (isAsciiAlphaNum)
+                {
+                    sb.Append(ch);
+                    previousWasDash = false;
+                }
+                else if (sb.Length > 0 && !previousWasDash)
+                {
+                    sb.Append('-');
+                    previousWasDash = true;
+                }
+            }
+
+            var collapsed = sb.ToString().Trim('-');
+            if (collapsed.Length == 0)
+                return "ephemeral";
+
+            if (collapsed.Length <= 48)
+                return collapsed;
+
+            var prefix = collapsed.Substring(0, 41).TrimEnd('-');
+            if (prefix.Length == 0)
+                prefix = "e";
+
+            return prefix + "-" + ComputeShortSha256Hex(normalizedInput);
+        }
+
+        public static string NormalizeHostIdentity(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return string.Empty;
+
+            var candidate = ExtractHostBeforePath(raw.Trim());
+            candidate = StripSqlInstanceAndPort(candidate);
+            candidate = StripHostPortOrBrackets(candidate).Trim();
+            if (candidate.Length > 1)
+                candidate = candidate.TrimEnd('.');
+
+            return candidate.ToLowerInvariant();
+        }
+
+        public static bool IsLoopbackHost(string host)
+        {
+            var normalized = NormalizeHostIdentity(host);
+            return normalized.Length > 0 && LoopbackHostSet.Contains(normalized);
+        }
+
+        public static bool MatchesInheritedSharedHost(string candidateValue, IReadOnlyCollection<string> sharedHosts)
+        {
+            if (string.IsNullOrWhiteSpace(candidateValue) || sharedHosts == null || sharedHosts.Count == 0)
+                return false;
+
+            var normalizedShared = new List<string>(sharedHosts.Count);
+            foreach (var shared in sharedHosts)
+            {
+                var norm = NormalizeHostIdentity(shared);
+                if (norm.Length > 0)
+                    normalizedShared.Add(norm);
+            }
+
+            if (normalizedShared.Count == 0)
+                return false;
+
+            var tokens = candidateValue.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var token in tokens)
+            {
+                var candidateHost = NormalizeHostIdentity(token);
+                if (candidateHost.Length == 0)
+                    continue;
+
+                foreach (var sharedHost in normalizedShared)
+                {
+                    if (HostIdentitiesMatch(candidateHost, sharedHost))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string ComputeShortSha256Hex(string input)
+        {
+            using (var sha256 = SHA256.Create())
+            {
+                var bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(input));
+                return string.Concat(
+                    bytes[0].ToString("x2", CultureInfo.InvariantCulture),
+                    bytes[1].ToString("x2", CultureInfo.InvariantCulture),
+                    bytes[2].ToString("x2", CultureInfo.InvariantCulture));
+            }
+        }
+
+        private static string ExtractHostBeforePath(string candidate)
+        {
+            if (candidate.IndexOf("://", StringComparison.Ordinal) >= 0 &&
+                Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
+                !string.IsNullOrWhiteSpace(uri.Host))
+            {
+                return uri.Host;
+            }
+
+            if (candidate.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
+                candidate = candidate.Substring(4).Trim();
+
+            var slashIdx = candidate.IndexOf('/');
+            if (slashIdx >= 0)
+                candidate = candidate.Substring(0, slashIdx);
+
+            var queryIdx = candidate.IndexOf('?');
+            if (queryIdx >= 0)
+                candidate = candidate.Substring(0, queryIdx);
+
+            return candidate;
+        }
+
+        private static string StripSqlInstanceAndPort(string candidate)
+        {
+            var backslashIdx = candidate.IndexOf('\\');
+            if (backslashIdx >= 0)
+                candidate = candidate.Substring(0, backslashIdx);
+
+            var commaIdx = candidate.IndexOf(',');
+            if (commaIdx >= 0)
+                candidate = candidate.Substring(0, commaIdx);
+
+            return candidate;
+        }
+
+        private static string StripHostPortOrBrackets(string candidate)
+        {
+            if (candidate.StartsWith("[", StringComparison.Ordinal))
+            {
+                var closeBracket = candidate.IndexOf(']');
+                return closeBracket > 1 ? candidate.Substring(1, closeBracket - 1) : candidate;
+            }
+
+            var firstColon = candidate.IndexOf(':');
+            var lastColon = candidate.LastIndexOf(':');
+            if (firstColon > 0 && firstColon == lastColon)
+                return candidate.Substring(0, firstColon);
+
+            return candidate;
+        }
+
+        private static bool HostIdentitiesMatch(string candidateHost, string sharedHost)
+        {
+            if (string.Equals(candidateHost, sharedHost, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (IPAddress.TryParse(candidateHost, out _) || IPAddress.TryParse(sharedHost, out _))
+                return false;
+
+            var candidateDot = candidateHost.IndexOf('.');
+            var sharedDot = sharedHost.IndexOf('.');
+            if ((candidateDot >= 0) == (sharedDot >= 0))
+                return false;
+
+            var candidateShort = candidateDot >= 0 ? candidateHost.Substring(0, candidateDot) : candidateHost;
+            var sharedShort = sharedDot >= 0 ? sharedHost.Substring(0, sharedDot) : sharedHost;
+            return candidateShort.Length > 0 &&
+                string.Equals(candidateShort, sharedShort, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     public static class EphemeralTeardownSentinels

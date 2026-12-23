@@ -356,11 +356,13 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
-            var componentsToInspect = (model.ProvisionComponentIds is { Count: > 0 }
-                ? model.ProvisionComponentIds
-                    .Concat(model.ValidationComponentIds ?? Array.Empty<int>())
-                    .Distinct()
-                    .Select(id => projectComponents[id])
+            var explicitIds = (model.ProvisionComponentIds ?? Array.Empty<int>())
+                .Concat(model.ValidationComponentIds ?? Array.Empty<int>())
+                .Concat(model.TeardownComponentIds ?? Array.Empty<int>())
+                .Distinct()
+                .ToList();
+            var componentsToInspect = (explicitIds.Count > 0
+                ? explicitIds.Select(id => projectComponents[id])
                 : projectComponents.Values).ToList();
 
             var hasPowerShellComponents = componentsToInspect.Any(

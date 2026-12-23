@@ -5,7 +5,6 @@ using Dorc.Core.Interfaces;
 using Dorc.Monitor.RunnerProcess;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
-using Dorc.Terraform.Catalog;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using System.Globalization;
@@ -980,7 +979,10 @@ namespace Dorc.Monitor.Tests
                 "Eph PR 42",
                 dispatchedProperties[TerraformDestroyOperationConstants.EphemeralEnvironmentNamePropertyName].Value);
             Assert.AreEqual(
-                CatalogInputSuggestions.NormaliseEnvironmentName("Eph PR 42"),
+                "eph-pr-42",
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralEnvironmentSlugPropertyName].Value);
+            Assert.AreNotEqual(
+                EphemeralEnvironmentPolicy.FormatSlug("EphPR42"),
                 dispatchedProperties[TerraformDestroyOperationConstants.EphemeralEnvironmentSlugPropertyName].Value);
             Assert.AreEqual(
                 "qa",
@@ -1152,6 +1154,149 @@ namespace Dorc.Monitor.Tests
                 Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
             scripts.DidNotReceiveWithAnyArgs().Dispatch(
                 default!, default!, default!, default, default, default, default!, default!, default);
+        }
+
+        [TestMethod]
+        [DataRow("prod")]
+        [DataRow("production")]
+        [DataRow("pr")]
+        [DataRow("dr")]
+        [DataRow("live")]
+        public async Task PowerShellDestroy_OnBlockedProductionTierEnvironment_FailsClosedWithoutDispatching(string blockedTier)
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment(23).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 23,
+                EnvironmentName = "eph-blocked-tier",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EnvironmentTier = blockedTier
+            });
+
+            var scripts = Substitute.For<IScriptDispatcher>();
+            var processor = new ComponentProcessor(
+                scripts,
+                Substitute.For<ITerraformDispatcher>(),
+                requests,
+                Substitute.For<IComponentsPersistentSource>(),
+                Substitute.For<IDeploymentEventsPublisher>(),
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<ComponentProcessor>>(),
+                environments);
+
+            var result = new DeploymentResultApiModel
+            {
+                Id = 304,
+                RequestId = 34,
+                ComponentId = 504,
+                Status = DeploymentResultStatus.Pending.ToString()
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 504,
+                ComponentName = "PS-Destroy-BlockedTier",
+                ComponentType = ComponentType.PowerShell
+            };
+            var props = new Dictionary<string, VariableValue>
+            {
+                [TerraformDestroyOperationConstants.EphemeralOperationPropertyName] = new()
+                {
+                    Value = TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                    Type = typeof(string)
+                }
+            };
+
+            var success = await processor.DeployComponentAsync(
+                component, result, 34, false, 23, false, "eph-blocked-tier", "C:\\Scripts",
+                props, CancellationToken.None);
+
+            Assert.IsFalse(success);
+            requests.Received(1).UpdateResultStatus(
+                result,
+                Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
+            scripts.DidNotReceiveWithAnyArgs().Dispatch(
+                default!, default!, default!, default, default, default, default!, default!, default);
+        }
+
+        [TestMethod]
+        public async Task PowerShellNonEphemeral_StripsSpoofedEphemeralLifecycleProperties()
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.GetSubmittedScript(35, 505).Returns(new ScriptApiModel { Path = "deploy.ps1", NonProdOnly = false });
+
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment(24).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 24,
+                EnvironmentName = "StandardDev",
+                IsEphemeral = false,
+                EnvironmentIsProd = false
+            });
+
+            IDictionary<string, VariableValue>? dispatchedProperties = null;
+            var scripts = Substitute.For<IScriptDispatcher>();
+            scripts.Dispatch(
+                Arg.Any<string>(),
+                Arg.Any<ScriptApiModel>(),
+                Arg.Do<IDictionary<string, VariableValue>>(props => dispatchedProperties = new Dictionary<string, VariableValue>(props)),
+                Arg.Any<int>(),
+                Arg.Any<int>(),
+                Arg.Any<bool>(),
+                Arg.Any<string>(),
+                Arg.Any<System.Text.StringBuilder>(),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            var events = Substitute.For<IDeploymentEventsPublisher>();
+            events.PublishResultStatusChangedAsync(Arg.Any<DeploymentResultEventData>()).Returns(Task.CompletedTask);
+
+            var processor = new ComponentProcessor(
+                scripts,
+                Substitute.For<ITerraformDispatcher>(),
+                requests,
+                Substitute.For<IComponentsPersistentSource>(),
+                events,
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<ComponentProcessor>>(),
+                environments);
+
+            var result = new DeploymentResultApiModel
+            {
+                Id = 305,
+                RequestId = 35,
+                ComponentId = 505,
+                Status = DeploymentResultStatus.Pending.ToString()
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 505,
+                ComponentName = "PS-Regular",
+                ComponentType = ComponentType.PowerShell
+            };
+            var props = new Dictionary<string, VariableValue>
+            {
+                [ComponentProcessor.EphemeralPropertyName] = new() { Value = "true", Type = typeof(string) },
+                [TerraformDestroyOperationConstants.EphemeralOperationPropertyName] = new() { Value = "provision", Type = typeof(string) },
+                [TerraformDestroyOperationConstants.EphemeralEnvironmentNamePropertyName] = new() { Value = "spoofed", Type = typeof(string) },
+                [TerraformDestroyOperationConstants.EphemeralEnvironmentSlugPropertyName] = new() { Value = "spoofed", Type = typeof(string) },
+                [TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName] = new() { Value = "shared-db.local", Type = typeof(string) },
+                ["AppSetting"] = new() { Value = "keep-me", Type = typeof(string) }
+            };
+
+            var success = await processor.DeployComponentAsync(
+                component, result, 35, false, 24, false, "StandardDev", "C:\\Scripts",
+                props, CancellationToken.None);
+
+            Assert.IsTrue(success);
+            Assert.IsNotNull(dispatchedProperties);
+            Assert.IsFalse(dispatchedProperties.ContainsKey(ComponentProcessor.EphemeralPropertyName));
+            Assert.IsFalse(dispatchedProperties.ContainsKey(TerraformDestroyOperationConstants.EphemeralOperationPropertyName));
+            Assert.IsFalse(dispatchedProperties.ContainsKey(TerraformDestroyOperationConstants.EphemeralEnvironmentNamePropertyName));
+            Assert.IsFalse(dispatchedProperties.ContainsKey(TerraformDestroyOperationConstants.EphemeralEnvironmentSlugPropertyName));
+            Assert.IsFalse(dispatchedProperties.ContainsKey(TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName));
+            Assert.AreEqual("keep-me", dispatchedProperties["AppSetting"].Value);
         }
     }
 }

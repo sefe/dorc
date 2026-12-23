@@ -266,7 +266,9 @@ namespace Dorc.Api.Ephemeral
                         plan.Request.BuildNum,
                         plan.Request.BuildUrl,
                         plan.Request.BuildText,
-                        HasNonCatalogValidationComponents: plan.ValidationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c))),
+                        HasNonCatalogValidationComponents:
+                            plan.ValidationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ||
+                            (plan.TeardownComponents?.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ?? false)),
                     user,
                     cancellationToken);
                 response.ProvisionRequestIds.Add(requestId);
@@ -289,6 +291,7 @@ namespace Dorc.Api.Ephemeral
                     }
                 };
                 AppendInheritedSharedHostNamesProperty(validationProps, plan.InheritedSharedHostNames);
+                AppendPowerShellOverrideProperties(validationProps, plan);
                 var validationRequestId = await _requestSubmitter.SubmitAsync(
                     new EphemeralComponentSubmission(
                         plan.Project,
@@ -396,17 +399,12 @@ namespace Dorc.Api.Ephemeral
             List<RequestProperty> props,
             EphemeralProvisionPlan plan)
         {
-            if (!plan.ProvisionComponents.Any(c => c.ComponentType == ComponentType.PowerShell))
+            if (!HasAnyPowerShellComponent(plan))
             {
                 return;
             }
 
-            IEnumerable<KeyValuePair<string, string?>>? overrides = plan.MergedOverrides;
-            if (overrides is null && plan.Request.ParameterOverrides is { Count: > 0 })
-            {
-                overrides = plan.Request.ParameterOverrides.Select(kvp => new KeyValuePair<string, string?>(kvp.Key, kvp.Value));
-            }
-
+            var overrides = ResolvePowerShellOverrides(plan);
             if (overrides is null)
             {
                 return;
@@ -425,16 +423,7 @@ namespace Dorc.Api.Ephemeral
                 }
 
                 var trimmedKey = kvp.Key.Trim();
-                if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(trimmedKey) ||
-                    EphemeralParameterResolver.IsLikelySensitiveParameterName(trimmedKey))
-                {
-                    continue;
-                }
-
-                var isCatalogTerraformParam = plan.CatalogInputs.Any(input =>
-                    input.Manifest.Parameters.Any(p =>
-                        EphemeralParameterResolver.DoesOverrideKeyTargetParameter(trimmedKey, input.Component.ComponentName, p.Name)));
-                if (isCatalogTerraformParam || !existingPropNames.Add(trimmedKey))
+                if (!ShouldAppendPowerShellOverride(trimmedKey, plan, existingPropNames))
                 {
                     continue;
                 }
@@ -446,6 +435,42 @@ namespace Dorc.Api.Ephemeral
                     IsSensitive = false
                 });
             }
+        }
+
+        private static bool HasAnyPowerShellComponent(EphemeralProvisionPlan plan) =>
+            plan.ProvisionComponents.Any(c => c.ComponentType == ComponentType.PowerShell) ||
+            plan.ValidationComponents.Any(c => c.ComponentType == ComponentType.PowerShell) ||
+            (plan.TeardownComponents?.Any(c => c.ComponentType == ComponentType.PowerShell) ?? false);
+
+        private static IEnumerable<KeyValuePair<string, string?>>? ResolvePowerShellOverrides(
+            EphemeralProvisionPlan plan)
+        {
+            if (plan.MergedOverrides is not null)
+            {
+                return plan.MergedOverrides;
+            }
+
+            return plan.Request.ParameterOverrides is { Count: > 0 }
+                ? plan.Request.ParameterOverrides.Select(kvp => new KeyValuePair<string, string?>(kvp.Key, kvp.Value))
+                : null;
+        }
+
+        private static bool ShouldAppendPowerShellOverride(
+            string trimmedKey,
+            EphemeralProvisionPlan plan,
+            HashSet<string> existingPropNames)
+        {
+            if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(trimmedKey) ||
+                EphemeralParameterResolver.IsLikelySensitiveParameterName(trimmedKey) ||
+                EphemeralParameterResolver.IsPowerShellAutomaticOrPreferenceVariable(trimmedKey))
+            {
+                return false;
+            }
+
+            var isCatalogTerraformParam = plan.CatalogInputs.Any(input =>
+                input.Manifest.Parameters.Any(p =>
+                    EphemeralParameterResolver.DoesOverrideKeyTargetParameter(trimmedKey, input.Component.ComponentName, p.Name)));
+            return !isCatalogTerraformParam && existingPropNames.Add(trimmedKey);
         }
 
         private bool TryTransitionFromProvisioning(EnvironmentApiModel environment, string targetState)

@@ -1446,5 +1446,111 @@ namespace Dorc.Monitor.Tests
                 EphemeralEnvironmentStates.TearingDown,
                 Arg.Any<DateTime?>());
         }
+
+        [TestMethod]
+        public async Task SubmitDestroyBatchesAsync_PowerShellBatch_UsesIncarnationPinnedProvisionRequestAndPreservesAuthoritativeSharedHostsAndOverrides()
+        {
+            var serializer = new DeploymentRequestDetailSerializer();
+            var serversSource = Substitute.For<IServersPersistentSource>();
+            serversSource.GetServersForEnvId(42).Returns(new[]
+            {
+                new ServerApiModel { ServerId = 1, Name = "shared-vm-01.corp" }
+            });
+            var databasesSource = Substitute.For<IDatabasesPersistentSource>();
+            databasesSource.GetDatabasesForEnvId(42).Returns(new[]
+            {
+                new DatabaseApiModel { Id = 2, Name = "SharedDb", ServerName = "shared-sql-01.corp" }
+            });
+
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 9801,
+                EnvironmentName = "eph-ps-reap",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                ParentId = 42,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            };
+            var project = new ProjectApiModel { ProjectId = 77, ProjectName = "PsProject" };
+            var psComponent = new ComponentApiModel
+            {
+                ComponentId = 7701,
+                ComponentName = "PS-Provision-Teardown",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            var batch = new EphemeralTeardownBatch(project, new[] { psComponent });
+
+            var priorProvisionXml = serializer.Serialize(new DeploymentRequestDetail
+            {
+                EnvironmentName = env.EnvironmentName,
+                Components = new List<string> { psComponent.ComponentName },
+                Properties = new List<PropertyPair>
+                {
+                    new(TerraformDestroyOperationConstants.EphemeralOperationPropertyName, TerraformDestroyOperationConstants.EphemeralOperationProvisionValue),
+                    new(TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName, "catalog-shared.corp"),
+                    new("VmPrefix", "eph-9801"),
+                    new("PS-Provision-Teardown:ScopedOnly", "skip-me")
+                }
+            });
+
+            _requestsPersistentSource.GetProvisionedRequestPropertiesForEnvironment(9801, "PsProject")
+                .Returns(Array.Empty<RequestProperty>());
+            _requestsPersistentSource.GetLatestAppliedRequestForEnvironment("eph-ps-reap", "PsProject", 7701)
+                .Returns((DeploymentRequestApiModel?)null);
+            _requestsPersistentSource.FindLatestNonDestroyPowerShellProvisionRequest("eph-ps-reap", "PsProject", 9801)
+                .Returns(new DeploymentRequestApiModel
+                {
+                    Id = 4401,
+                    Project = "PsProject",
+                    EnvironmentName = "eph-ps-reap",
+                    BuildNumber = "2026.12.23.1",
+                    BuildUri = "vstfs:///Build/Build/4401",
+                    DropLocation = "C:\\Drops\\4401",
+                    RequestDetails = priorProvisionXml
+                });
+
+            DeploymentRequest? submittedRequest = null;
+            _requestsPersistentSource.SubmitRequest(Arg.Do<DeploymentRequest>(r => submittedRequest = r))
+                .Returns(98100);
+
+            var submitter = new EphemeralDestroyBatchSubmitter(
+                Substitute.For<ILogger<EphemeralDestroyBatchSubmitter>>(),
+                _requestsPersistentSource,
+                _environmentTemplatesPersistentSource,
+                serializer,
+                _teardownPlanner,
+                serversSource,
+                databasesSource);
+
+            var result = await submitter.SubmitDestroyBatchesAsync(
+                env,
+                new[] { batch },
+                retainMetadataAfterTeardown: false,
+                actor: "system:reaper");
+
+            Assert.IsNull(result.Failure);
+            CollectionAssert.AreEqual(new[] { 98100 }, result.SubmittedRequestIds.ToList());
+            _requestsPersistentSource.Received(1).FindLatestNonDestroyPowerShellProvisionRequest(
+                "eph-ps-reap",
+                "PsProject",
+                9801);
+            Assert.IsNotNull(submittedRequest);
+            Assert.AreEqual("2026.12.23.1", submittedRequest.BuildNumber);
+
+            var detail = serializer.Deserialize(submittedRequest.RequestDetails);
+            Assert.AreEqual("C:\\Drops\\4401", detail.BuildDetail.DropLocation);
+            Assert.AreEqual("vstfs:///Build/Build/4401", detail.BuildDetail.Uri);
+
+            var propByName = detail.Properties.ToDictionary(p => p.Name, p => p.Value, StringComparer.OrdinalIgnoreCase);
+            Assert.AreEqual("eph-9801", propByName["VmPrefix"]);
+            Assert.IsFalse(propByName.ContainsKey("PS-Provision-Teardown:ScopedOnly"));
+            Assert.AreEqual(
+                TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                propByName[TerraformDestroyOperationConstants.EphemeralOperationPropertyName]);
+            Assert.AreEqual(
+                "catalog-shared.corp,shared-sql-01.corp,shared-vm-01.corp",
+                propByName[TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName]);
+        }
     }
 }

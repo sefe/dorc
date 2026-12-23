@@ -104,6 +104,25 @@ export const ephemeralBlueprintEditorDialogStyles = css`
     min-width: 0;
   }
 
+  .comp-row-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .badge-order {
+    background: var(--lumo-primary-color, #1676f3);
+    color: var(--lumo-primary-contrast-color, #ffffff);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .order-btn {
+    min-width: 24px;
+    height: 24px;
+    padding: 0;
+  }
+
   .badge {
     display: inline-flex;
     align-items: center;

@@ -441,4 +441,130 @@ describe('EphemeralBlueprintEditorDialog & Tier Policy', () => {
       .environmentTemplateApiModel as EnvironmentTemplateApiModel;
     expect(sentPayload.TeardownComponentIds).to.deep.equal([3, 2]);
   });
+
+  it('renders numbered teardown sequence badges and reorders TeardownComponentIds with Move Up / Move Down buttons', async () => {
+    const hybridSchemaContext: EnvironmentBlueprintSchemaContextApiModel = {
+      ProjectId: 10,
+      ProjectName: 'Traveler',
+      Components: [
+        {
+          ComponentId: 1,
+          ComponentName: 'Aiven-Postgres',
+          ComponentType: 'Terraform',
+          IsCatalogTerraform: true,
+          IsEnabled: true,
+          TerraformTemplateName: 'aiven-postgresql',
+          Parameters: []
+        },
+        {
+          ComponentId: 2,
+          ComponentName: 'OnPrem-SqlDb-Teardown',
+          ComponentType: 'PowerShell',
+          IsCatalogTerraform: false,
+          IsEnabled: true,
+          Parameters: []
+        },
+        {
+          ComponentId: 3,
+          ComponentName: 'ArgoCD-GitOps-App',
+          ComponentType: 'PowerShell',
+          IsCatalogTerraform: false,
+          IsEnabled: true,
+          Parameters: []
+        }
+      ]
+    };
+    mocks.getSchemaContext.mockReturnValue(of(hybridSchemaContext));
+
+    const hybridTemplate: EnvironmentTemplateApiModel = {
+      Id: 56,
+      ProjectId: 10,
+      ProjectName: 'Traveler',
+      Name: 'Ordered Teardown Blueprint',
+      BaseEnvironmentId: 101,
+      DefaultTier: 'ephemeral',
+      DefaultTtlMinutes: 240,
+      MaxTtlMinutes: 1440,
+      ProvisionComponentIds: [1, 2, 3],
+      ValidationComponentIds: [],
+      TeardownComponentIds: [3, 2, 1],
+      TierParameterOverridesJson: '{}'
+    };
+
+    mocks.updateTemplate.mockImplementation(
+      (req: { environmentTemplateApiModel: EnvironmentTemplateApiModel }) =>
+        of(req.environmentTemplateApiModel)
+    );
+
+    const el = await fixture<EphemeralBlueprintEditorDialog>(html`
+      <ephemeral-blueprint-editor-dialog></ephemeral-blueprint-editor-dialog>
+    `);
+
+    el.openEdit({
+      projectId: 10,
+      projectName: 'Traveler',
+      template: hybridTemplate,
+      nonProdEnvironments: [
+        { EnvironmentId: 101, EnvironmentName: 'Traveler-Dev' }
+      ]
+    });
+    await settle(80);
+
+    const dialog = el.shadowRoot!.querySelector('vaadin-dialog');
+    expect(dialog).to.not.be.null;
+
+    const getBadges = () =>
+      Array.from(
+        dialog!.querySelectorAll<HTMLElement>('[data-teardown-order]')
+      ).map(node => node.textContent?.trim());
+
+    expect(getBadges()).to.deep.equal(['#1', '#2', '#3']);
+
+    const moveFirstUpBtn = dialog!.querySelector<HTMLButtonElement>(
+      'vaadin-button[aria-label="Move ArgoCD-GitOps-App up in teardown order"]'
+    );
+    const moveLastDownBtn = dialog!.querySelector<HTMLButtonElement>(
+      'vaadin-button[aria-label="Move Aiven-Postgres down in teardown order"]'
+    );
+    expect(moveFirstUpBtn?.hasAttribute('disabled')).to.equal(true);
+    expect(moveLastDownBtn?.hasAttribute('disabled')).to.equal(true);
+
+    // Move OnPrem-SqlDb-Teardown (#2) UP to #1 -> [2, 3, 1]
+    const moveSqlUpBtn = dialog!.querySelector<HTMLElement>(
+      'vaadin-button[aria-label="Move OnPrem-SqlDb-Teardown up in teardown order"]'
+    );
+    expect(moveSqlUpBtn).to.not.be.null;
+    moveSqlUpBtn!.click();
+    await settle(50);
+
+    // Move ArgoCD-GitOps-App (now #2) DOWN to #3 -> [2, 1, 3]
+    const moveArgoDownBtn = dialog!.querySelector<HTMLElement>(
+      'vaadin-button[aria-label="Move ArgoCD-GitOps-App down in teardown order"]'
+    );
+    expect(moveArgoDownBtn).to.not.be.null;
+    moveArgoDownBtn!.click();
+    await settle(50);
+
+    expect(getBadges()).to.deep.equal(['#1', '#2', '#3']);
+
+    const internal = el as unknown as {
+      buildPortablePreviewObject: () => Record<string, unknown>;
+      saveBlueprint: () => void;
+    };
+
+    const preview = internal.buildPortablePreviewObject();
+    expect(preview.TeardownComponentNames).to.deep.equal([
+      'OnPrem-SqlDb-Teardown',
+      'Aiven-Postgres',
+      'ArgoCD-GitOps-App'
+    ]);
+
+    internal.saveBlueprint();
+    await settle(50);
+
+    expect(mocks.updateTemplate.mock.calls.length).to.equal(1);
+    const sentPayload = mocks.updateTemplate.mock.calls[0][0]
+      .environmentTemplateApiModel as EnvironmentTemplateApiModel;
+    expect(sentPayload.TeardownComponentIds).to.deep.equal([2, 1, 3]);
+  });
 });

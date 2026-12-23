@@ -47,24 +47,47 @@ namespace Dorc.Core.Terraform
             var orderedCandidateIds = BuildOrderedCandidateIds(
                 environment, template, durableOrderedIds, byId, leafTeardownComponents, isUnprovisioned, includeInventoryAndStatusFallback);
 
-            if (template?.TeardownComponentIds is { Count: > 0 })
+            return template?.TeardownComponentIds is { Count: > 0 }
+                ? ResolveExplicitTeardownPlan(
+                    environment, template, durableOrderedIds, orderedCandidateIds, byId, leafTeardownComponents, isUnprovisioned)
+                : ResolveImplicitTeardownPlan(
+                    environment, template, durableOrderedIds, orderedCandidateIds, byId, leafTeardownComponents, isUnprovisioned);
+        }
+
+        private EphemeralTeardownPlan ResolveExplicitTeardownPlan(
+            EnvironmentApiModel environment,
+            EnvironmentTemplateApiModel template,
+            IReadOnlyList<int> durableOrderedIds,
+            IEnumerable<int> orderedCandidateIds,
+            ILookup<int, (ProjectApiModel Project, ComponentApiModel Component)> byId,
+            List<(ProjectApiModel Project, ComponentApiModel Component)> leafTeardownComponents,
+            bool isUnprovisioned)
+        {
+            if (isUnprovisioned)
             {
-                if (isUnprovisioned)
-                {
-                    return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), false);
-                }
-
-                if (!TryBuildExplicitTeardownSequence(
-                        environment.EnvironmentId, template, durableOrderedIds, orderedCandidateIds, byId,
-                        leafTeardownComponents, isUnprovisioned, out var explicitExecutionOrder))
-                {
-                    return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), true);
-                }
-
-                var explicitBatches = BuildOrderedBatches(environment.EnvironmentName, explicitExecutionOrder);
-                return new EphemeralTeardownPlan(explicitBatches, false);
+                return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), false);
             }
 
+            if (!TryBuildExplicitTeardownSequence(
+                    environment.EnvironmentId, template, durableOrderedIds, orderedCandidateIds, byId,
+                    leafTeardownComponents, isUnprovisioned, out var explicitExecutionOrder))
+            {
+                return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), true);
+            }
+
+            var explicitBatches = BuildOrderedBatches(environment.EnvironmentName, explicitExecutionOrder);
+            return new EphemeralTeardownPlan(explicitBatches, false);
+        }
+
+        private EphemeralTeardownPlan ResolveImplicitTeardownPlan(
+            EnvironmentApiModel environment,
+            EnvironmentTemplateApiModel? template,
+            IReadOnlyList<int> durableOrderedIds,
+            IEnumerable<int> orderedCandidateIds,
+            ILookup<int, (ProjectApiModel Project, ComponentApiModel Component)> byId,
+            List<(ProjectApiModel Project, ComponentApiModel Component)> leafTeardownComponents,
+            bool isUnprovisioned)
+        {
             if (!TrySelectComponents(
                     environment.EnvironmentId, template, durableOrderedIds, orderedCandidateIds, byId,
                     leafTeardownComponents, isUnprovisioned, out var selected))
@@ -495,9 +518,10 @@ namespace Dorc.Core.Terraform
         private static void AppendFallbackLeafComponents(
             List<(ProjectApiModel Project, ComponentApiModel Component)> selected,
             HashSet<(int ProjectId, int ComponentId)> selectedPairs,
-            List<(ProjectApiModel Project, ComponentApiModel Component)> leafTerraformComponents)
+            List<(ProjectApiModel Project, ComponentApiModel Component)> leafTeardownComponents)
         {
-            foreach (var entry in leafTerraformComponents.Where(e => e.Component.IsEnabled != false))
+            foreach (var entry in leafTeardownComponents.Where(
+                e => e.Component.ComponentType == ComponentType.Terraform && e.Component.IsEnabled != false))
             {
                 if (!entry.Component.ComponentId.HasValue)
                 {
@@ -526,14 +550,40 @@ namespace Dorc.Core.Terraform
             var selectedPairs = new HashSet<(int ProjectId, int ComponentId)>();
             var explicitTeardownIds = new HashSet<int>();
 
+            if (!TryAppendExplicitTeardownComponents(
+                    environmentId, template, byId, executionOrder, selectedPairs, explicitTeardownIds))
+            {
+                return false;
+            }
+
+            if (!TrySelectComponents(
+                    environmentId, template, durableOrderedIds, orderedCandidateIds, byId,
+                    leafTeardownComponents, isUnprovisioned, out var provisionedSelected))
+            {
+                return false;
+            }
+
+            AppendRemainingProvisionedTerraformComponents(
+                provisionedSelected, explicitTeardownIds, selectedPairs, executionOrder);
+            return true;
+        }
+
+        private bool TryAppendExplicitTeardownComponents(
+            int environmentId,
+            EnvironmentTemplateApiModel template,
+            ILookup<int, (ProjectApiModel Project, ComponentApiModel Component)> byId,
+            List<(ProjectApiModel Project, ComponentApiModel Component)> executionOrder,
+            HashSet<(int ProjectId, int ComponentId)> selectedPairs,
+            HashSet<int> explicitTeardownIds)
+        {
             foreach (var id in template.TeardownComponentIds)
             {
                 var leafCandidates = byId[id]
-                    .Where(entry => IsLeafTeardownComponent(entry.Component))
+                    .Where(entry => IsLeafTeardownComponent(entry.Component) && entry.Component.IsEnabled != false)
                     .ToList();
                 if (leafCandidates.Count == 0)
                 {
-                    continue;
+                    return false;
                 }
 
                 if (!TryResolveEntriesForComponent(environmentId, id, template, leafCandidates, out var resolvedEntries))
@@ -545,13 +595,15 @@ namespace Dorc.Core.Terraform
                 AppendSelectedEntries(executionOrder, selectedPairs, resolvedEntries, id, takeSingleOccurrence: false);
             }
 
-            if (!TrySelectComponents(
-                    environmentId, template, durableOrderedIds, orderedCandidateIds, byId,
-                    leafTeardownComponents, isUnprovisioned, out var provisionedSelected))
-            {
-                return false;
-            }
+            return true;
+        }
 
+        private static void AppendRemainingProvisionedTerraformComponents(
+            List<(ProjectApiModel Project, ComponentApiModel Component)> provisionedSelected,
+            HashSet<int> explicitTeardownIds,
+            HashSet<(int ProjectId, int ComponentId)> selectedPairs,
+            List<(ProjectApiModel Project, ComponentApiModel Component)> executionOrder)
+        {
             for (var i = provisionedSelected.Count - 1; i >= 0; i--)
             {
                 var entry = provisionedSelected[i];
@@ -568,8 +620,6 @@ namespace Dorc.Core.Terraform
 
                 executionOrder.Add(entry);
             }
-
-            return true;
         }
 
         private List<EphemeralTeardownBatch> BuildOrderedBatches(
@@ -582,7 +632,12 @@ namespace Dorc.Core.Terraform
             foreach (var entry in executionOrdered)
             {
                 var entryBuildIdentity = ResolveDestroyBuildIdentity(environmentName, entry.Project.ProjectName, entry.Component);
-                if (CanMergeIntoLastBatch(batches, entry.Project.ProjectId, currentBatchBuildIdentity, entryBuildIdentity))
+                if (CanMergeIntoLastBatch(
+                        batches,
+                        entry.Project.ProjectId,
+                        entry.Component.ComponentType,
+                        currentBatchBuildIdentity,
+                        entryBuildIdentity))
                 {
                     batches[^1].Components.Add(entry.Component);
                     currentBatchBuildIdentity = entryBuildIdentity ?? currentBatchBuildIdentity;
@@ -602,11 +657,13 @@ namespace Dorc.Core.Terraform
         private static bool CanMergeIntoLastBatch(
             List<(ProjectApiModel Project, List<ComponentApiModel> Components)> batches,
             int projectId,
+            ComponentType componentType,
             string? currentBatchBuildIdentity,
             string? entryBuildIdentity)
         {
             return batches.Count > 0
                 && batches[^1].Project.ProjectId == projectId
+                && batches[^1].Components[0].ComponentType == componentType
                 && string.Equals(
                     currentBatchBuildIdentity ?? entryBuildIdentity,
                     entryBuildIdentity ?? currentBatchBuildIdentity,

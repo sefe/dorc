@@ -603,10 +603,135 @@ namespace Dorc.Core.Tests
             var plan = _planner.ResolveTeardownPlan(env, template);
 
             Assert.IsFalse(plan.HasUnresolvedDurableComponents);
+            Assert.HasCount(2, plan.ProjectBatches);
+            CollectionAssert.AreEqual(
+                new[] { 401, 402, 403 },
+                plan.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+            CollectionAssert.AreEqual(
+                new[] { 302, 301 },
+                plan.ProjectBatches[1].Components.Select(c => c.ComponentId).ToArray());
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_ExplicitTeardownIdMissingDisabledOrNonLeaf_FailsClosed()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "OnPremStack" };
+            var activePs = new ComponentApiModel { ComponentId = 101, ComponentName = "Create-Db", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var disabledTeardown = new ComponentApiModel { ComponentId = 201, ComponentName = "Drop-Db-Disabled", ComponentType = ComponentType.PowerShell, IsEnabled = false };
+            var parentTeardown = new ComponentApiModel
+            {
+                ComponentId = 202,
+                ComponentName = "Teardown-Group",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true,
+                Children = new List<ComponentApiModel>
+                {
+                    new() { ComponentId = 203, ComponentName = "Drop-Db-Child", ComponentType = ComponentType.PowerShell, IsEnabled = true }
+                }
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 63,
+                EnvironmentName = "eph-failclosed-63",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+            };
+
+            _projectsSource.GetProject(1).Returns(proj);
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { activePs, disabledTeardown, parentTeardown });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(63).Returns(new[] { 101 });
+
+            var missingPlan = _planner.ResolveTeardownPlan(env, new EnvironmentTemplateApiModel
+            {
+                Id = 13,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 101 },
+                TeardownComponentIds = new List<int> { 999 }
+            });
+            Assert.IsTrue(missingPlan.HasUnresolvedDurableComponents);
+            Assert.IsEmpty(missingPlan.ProjectBatches);
+
+            var disabledPlan = _planner.ResolveTeardownPlan(env, new EnvironmentTemplateApiModel
+            {
+                Id = 14,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 101 },
+                TeardownComponentIds = new List<int> { 201 }
+            });
+            Assert.IsTrue(disabledPlan.HasUnresolvedDurableComponents);
+            Assert.IsEmpty(disabledPlan.ProjectBatches);
+
+            var nonLeafPlan = _planner.ResolveTeardownPlan(env, new EnvironmentTemplateApiModel
+            {
+                Id = 15,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 101 },
+                TeardownComponentIds = new List<int> { 202 }
+            });
+            Assert.IsTrue(nonLeafPlan.HasUnresolvedDurableComponents);
+            Assert.IsEmpty(nonLeafPlan.ProjectBatches);
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_NoTemplateFallback_SweepsOnlyTerraformLeavesAndExcludesPowerShell()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "MixedProj" };
+            var tfLeaf = new ComponentApiModel { ComponentId = 501, ComponentName = "Tf-Net", ComponentType = ComponentType.Terraform, TerraformSourceType = TerraformSourceType.Catalog, IsEnabled = true };
+            var psLeaf = new ComponentApiModel { ComponentId = 502, ComponentName = "Ps-Deploy", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 64,
+                EnvironmentName = "eph-notemplate-64",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(1)
+            };
+
+            _environmentsSource.GetMappedProjects("eph-notemplate-64").Returns(new[] { proj });
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { tfLeaf, psLeaf });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(64).Returns(Array.Empty<int>());
+
+            var plan = _planner.ResolveTeardownPlan(env, template: null, includeInventoryAndStatusFallback: false);
+
+            Assert.IsFalse(plan.HasUnresolvedDurableComponents);
             Assert.HasCount(1, plan.ProjectBatches);
             CollectionAssert.AreEqual(
-                new[] { 401, 402, 403, 302, 301 },
+                new[] { 501 },
                 plan.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_MixedImplicitTeardown_PreservesTrueReverseOrderAndSeparatesCatalogTerraformFromPowerShell()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "MixedStack" };
+            var psFirst = new ComponentApiModel { ComponentId = 601, ComponentName = "Ps-Init", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var tfCatalog = new ComponentApiModel { ComponentId = 602, ComponentName = "Tf-Catalog", ComponentType = ComponentType.Terraform, TerraformSourceType = TerraformSourceType.Catalog, IsEnabled = true };
+            var psLast = new ComponentApiModel { ComponentId = 603, ComponentName = "Ps-Post", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 16,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 601, 602, 603 },
+                TeardownComponentIds = new List<int>()
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 65,
+                EnvironmentName = "eph-mixed-65",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+            };
+
+            _projectsSource.GetProject(1).Returns(proj);
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { psFirst, tfCatalog, psLast });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(65).Returns(new[] { 601, 602, 603 });
+
+            var plan = _planner.ResolveTeardownPlan(env, template);
+
+            Assert.IsFalse(plan.HasUnresolvedDurableComponents);
+            Assert.HasCount(3, plan.ProjectBatches);
+            CollectionAssert.AreEqual(new[] { 603 }, plan.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+            CollectionAssert.AreEqual(new[] { 602 }, plan.ProjectBatches[1].Components.Select(c => c.ComponentId).ToArray());
+            CollectionAssert.AreEqual(new[] { 601 }, plan.ProjectBatches[2].Components.Select(c => c.ComponentId).ToArray());
         }
     }
 }

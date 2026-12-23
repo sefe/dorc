@@ -58,6 +58,9 @@ param(
     [string]$DestinationServer = 'https://kubernetes.default.svc',
 
     [Parameter()]
+    [string]$DestinationNamespace = '',
+
+    [Parameter()]
     [string]$ArgoCdProject = 'ephemeral',
 
     [Parameter()]
@@ -80,16 +83,123 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # ---------------------------------------------------------------------------
-# 1. Security & Path-Traversal Guards
+# 1. Security, Input Validation & Path-Traversal Guards
 # ---------------------------------------------------------------------------
 if ($DOrcIsEphemeral -ine 'true') {
     throw "Refusing to run: DOrcIsEphemeral must be 'true' (received '$DOrcIsEphemeral')."
 }
 
 if ([string]::IsNullOrWhiteSpace($DOrcEphemeralEnvironmentSlug) -or
-    $DOrcEphemeralEnvironmentSlug -cnotmatch '^[a-z0-9][a-z0-9-]{1,48}$') {
-    throw "Invalid DOrcEphemeralEnvironmentSlug '$DOrcEphemeralEnvironmentSlug'. Expected ^[a-z0-9][a-z0-9-]{1,48}$ (no path separators or traversal)."
+    $DOrcEphemeralEnvironmentSlug -cnotmatch '^[a-z0-9][a-z0-9-]{0,47}$') {
+    throw "Invalid DOrcEphemeralEnvironmentSlug '$DOrcEphemeralEnvironmentSlug'. Expected ^[a-z0-9][a-z0-9-]{0,47}$ (no path separators or traversal)."
 }
+
+function Format-RedactedGitText {
+    param([AllowEmptyString()][string]$Text)
+
+    if ([string]::IsNullOrEmpty($Text)) {
+        return $Text
+    }
+    return ($Text -replace '(?i)((?:https?|ssh)://)[^/\s@]+@', '$1***@')
+}
+
+function Assert-SafeGitRepoUrl {
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][string]$ParamName
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        throw "$ParamName must not be empty."
+    }
+    if ($Url.StartsWith('-') -or
+        $Url -match '(?i)^ext::' -or
+        $Url -match '[\s\x00-\x1F\x7F]') {
+        throw "Invalid $ParamName '$(Format-RedactedGitText $Url)': forbidden prefix, whitespace, or control characters."
+    }
+    if ($Url -notmatch '^(?i)(https://|ssh://|git@)') {
+        throw "Invalid $ParamName '$(Format-RedactedGitText $Url)': only https://, ssh://, or git@ URLs are permitted."
+    }
+}
+
+function Assert-SafeGitBranch {
+    param([Parameter(Mandatory)][string]$Branch)
+
+    if ([string]::IsNullOrWhiteSpace($Branch) -or
+        $Branch.StartsWith('-') -or
+        $Branch.Contains('..') -or
+        $Branch -match '[\x00-\x1F\x7F]' -or
+        $Branch -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$') {
+        throw "Invalid GitBranch '$Branch'. Expected ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ without '..' or leading '-'."
+    }
+}
+
+function Assert-SafeYamlValue {
+    param(
+        [AllowEmptyString()][string]$Value,
+        [Parameter(Mandatory)][string]$FieldName
+    )
+
+    if ($null -ne $Value -and $Value -match '[\r\n\x00-\x1F\x7F]') {
+        throw "Invalid YAML value for '$FieldName': control characters and newlines are forbidden."
+    }
+}
+
+function Format-YamlSingleQuotedScalar {
+    param(
+        [AllowEmptyString()][string]$Value,
+        [Parameter(Mandatory)][string]$FieldName
+    )
+
+    Assert-SafeYamlValue -Value $Value -FieldName $FieldName
+    $escaped = if ($null -eq $Value) { '' } else { $Value.Replace("'", "''") }
+    return "'$escaped'"
+}
+
+function Assert-SafeNonProdDestinationNamespace {
+    param(
+        [Parameter(Mandatory)][string]$Namespace,
+        [Parameter(Mandatory)][string]$Slug
+    )
+
+    Assert-SafeYamlValue -Value $Namespace -FieldName 'DestinationNamespace'
+    if ($Namespace -cnotmatch '^[a-z0-9][a-z0-9-]{0,62}$') {
+        throw "Invalid DestinationNamespace '$Namespace': must be a lowercase Kubernetes DNS label."
+    }
+
+    $blockedExact = @('prod', 'production', 'kube-system', 'kube-public', 'kube-node-lease', 'argocd', 'default')
+    if (($blockedExact -contains $Namespace.ToLowerInvariant()) -or
+        ($Namespace -match '(?i)(^|[-_])(prod|production)($|[-_])')) {
+        throw "Refusing to target protected/production DestinationNamespace '$Namespace'."
+    }
+
+    if (-not $Namespace.StartsWith('ephemeral-', [System.StringComparison]::Ordinal) -and
+        -not $Namespace.Contains($Slug)) {
+        throw "Refusing DestinationNamespace '$Namespace': must start with 'ephemeral-' or contain slug '$Slug'."
+    }
+}
+
+function Assert-NotReparsePoint {
+    param([Parameter(Mandatory)][string]$PathToCheck)
+
+    if (Test-Path -LiteralPath $PathToCheck) {
+        $attrs = [System.IO.File]::GetAttributes($PathToCheck)
+        if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Security guard triggered: '$PathToCheck' is a symlink or reparse point."
+        }
+    }
+}
+
+Assert-SafeGitRepoUrl -Url $GitRepoUrl -ParamName 'GitRepoUrl'
+Assert-SafeGitBranch -Branch $GitBranch
+
+$effectiveDestinationNamespace = if (-not [string]::IsNullOrWhiteSpace($DestinationNamespace)) {
+    $DestinationNamespace.Trim()
+}
+else {
+    "ephemeral-$DOrcEphemeralEnvironmentSlug"
+}
+Assert-SafeNonProdDestinationNamespace -Namespace $effectiveDestinationNamespace -Slug $DOrcEphemeralEnvironmentSlug
 
 function Invoke-Git {
     param(
@@ -105,9 +215,39 @@ function Invoke-Git {
     }
 
     if ($LASTEXITCODE -ne 0) {
-        throw "git $($Arguments -join ' ') failed with exit code ${LASTEXITCODE}: $($output -join [Environment]::NewLine)"
+        $redactedArgs = Format-RedactedGitText ($Arguments -join ' ')
+        $redactedOut = Format-RedactedGitText ($output -join [Environment]::NewLine)
+        throw "git $redactedArgs failed with exit code ${LASTEXITCODE}: $redactedOut"
     }
     return $output
+}
+
+function Invoke-GitPushWithRetry {
+    param(
+        [Parameter(Mandatory)][string]$WorkingDirectory,
+        [Parameter(Mandatory)][string]$Branch,
+        [Parameter()][int]$MaxAttempts = 3
+    )
+
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $output = & git -C $WorkingDirectory push -- origin "HEAD:refs/heads/$Branch" 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            return
+        }
+
+        $redactedOut = Format-RedactedGitText ($output -join [Environment]::NewLine)
+        if ($attempt -ge $MaxAttempts) {
+            throw "git push failed after $MaxAttempts attempts: $redactedOut"
+        }
+
+        Write-Output "[DOrc Ephemeral ArgoCD] Push conflict on attempt $attempt/$MaxAttempts; rebasing on origin/$Branch and retrying..."
+        $pullOutput = & git -C $WorkingDirectory pull --rebase -- origin $Branch 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            & git -C $WorkingDirectory rebase --abort 2>&1 | Out-Null
+            $redactedPull = Format-RedactedGitText ($pullOutput -join [Environment]::NewLine)
+            throw "git pull --rebase failed during push retry: $redactedPull"
+        }
+    }
 }
 
 function Assert-ContainmentUnderEphemeralRoot {
@@ -116,7 +256,9 @@ function Assert-ContainmentUnderEphemeralRoot {
         [Parameter(Mandatory)][string]$CandidatePath
     )
 
-    $ephemeralRoot = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot (Join-Path 'apps' 'ephemeral'))).TrimEnd('\', '/')
+    $resolvedRepoRoot = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
+    $appsDir = [System.IO.Path]::GetFullPath((Join-Path $resolvedRepoRoot 'apps'))
+    $ephemeralRoot = [System.IO.Path]::GetFullPath((Join-Path $appsDir 'ephemeral')).TrimEnd('\', '/')
     $ephemeralRootWithSep = $ephemeralRoot + [System.IO.Path]::DirectorySeparatorChar
     $resolvedCandidate = [System.IO.Path]::GetFullPath($CandidatePath)
 
@@ -124,6 +266,11 @@ function Assert-ContainmentUnderEphemeralRoot {
         $resolvedCandidate -ieq $ephemeralRoot) {
         throw "Path containment violation: '$resolvedCandidate' is not strictly inside '$ephemeralRootWithSep'."
     }
+
+    Assert-NotReparsePoint -PathToCheck $resolvedRepoRoot
+    Assert-NotReparsePoint -PathToCheck $appsDir
+    Assert-NotReparsePoint -PathToCheck $ephemeralRoot
+    Assert-NotReparsePoint -PathToCheck $resolvedCandidate
 
     return $resolvedCandidate
 }
@@ -139,15 +286,21 @@ else {
 }
 
 if (Test-Path -LiteralPath (Join-Path $clonePath '.git') -PathType Container) {
-    [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('fetch', 'origin', $GitBranch))
-    [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('checkout', $GitBranch))
+    Assert-NotReparsePoint -PathToCheck $clonePath
+    $actualOriginUrl = ((Invoke-Git -WorkingDirectory $clonePath -Arguments @('remote', 'get-url', '--', 'origin')) -join '').Trim()
+    if ($actualOriginUrl -ne $GitRepoUrl.Trim()) {
+        throw "Existing clone at '$clonePath' has origin URL '$(Format-RedactedGitText $actualOriginUrl)' which does not match expected GitRepoUrl '$(Format-RedactedGitText $GitRepoUrl)'."
+    }
+
+    [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('fetch', '--', 'origin', $GitBranch))
+    [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('checkout', $GitBranch, '--'))
     [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('reset', '--hard', "origin/$GitBranch"))
 }
 else {
     if (Test-Path -LiteralPath $clonePath) {
         throw "WorkingClonePath '$clonePath' exists but is not a Git repository."
     }
-    [void](Invoke-Git -Arguments @('clone', '--branch', $GitBranch, '--single-branch', $GitRepoUrl, $clonePath))
+    [void](Invoke-Git -Arguments @('clone', '--branch', $GitBranch, '--single-branch', '--', $GitRepoUrl, $clonePath))
 }
 
 [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('config', 'user.name', $GitAuthorName))
@@ -159,9 +312,9 @@ $targetDir = Assert-ContainmentUnderEphemeralRoot `
     -CandidatePath (Join-Path $clonePath (Join-Path 'apps' (Join-Path 'ephemeral' $DOrcEphemeralEnvironmentSlug)))
 
 $appName = "ephemeral-$DOrcEphemeralEnvironmentSlug"
-$namespaceName = "ephemeral-$DOrcEphemeralEnvironmentSlug"
+$namespaceName = $effectiveDestinationNamespace
 
-Write-Output "[DOrc Ephemeral ArgoCD] Operation='$DOrcEphemeralOperation' Env='$DOrcEphemeralEnvironmentName' App='$appName' Path='$relativeSlugDir'"
+Write-Output "[DOrc Ephemeral ArgoCD] Operation='$DOrcEphemeralOperation' Env='$DOrcEphemeralEnvironmentName' App='$appName' Namespace='$namespaceName' Path='$relativeSlugDir' Repo='$(Format-RedactedGitText $GitRepoUrl)'"
 
 # ---------------------------------------------------------------------------
 # 3. Lifecycle Operations
@@ -171,6 +324,7 @@ switch ($DOrcEphemeralOperation.ToLowerInvariant()) {
         if ([string]::IsNullOrWhiteSpace($SourceRepoUrl)) {
             throw "SourceRepoUrl is required when DOrcEphemeralOperation is 'provision'."
         }
+        Assert-SafeGitRepoUrl -Url $SourceRepoUrl -ParamName 'SourceRepoUrl'
 
         if (-not (Test-Path -LiteralPath $targetDir -PathType Container)) {
             [void](New-Item -Path $targetDir -ItemType Directory -Force)
@@ -183,48 +337,62 @@ switch ($DOrcEphemeralOperation.ToLowerInvariant()) {
         $safeExpires = if ($DOrcEphemeralExpiresAtUtc) { $DOrcEphemeralExpiresAtUtc } else { '' }
         $safeBaseEnv = if ($DOrcEphemeralBaseEnvironmentName) { $DOrcEphemeralBaseEnvironmentName } else { '' }
 
+        $qNamespaceName = Format-YamlSingleQuotedScalar -Value $namespaceName -FieldName 'DestinationNamespace'
+        $qSlug = Format-YamlSingleQuotedScalar -Value $DOrcEphemeralEnvironmentSlug -FieldName 'DOrcEphemeralEnvironmentSlug'
+        $qTier = Format-YamlSingleQuotedScalar -Value $safeTier -FieldName 'DOrcEphemeralEnvironmentTier'
+        $qEnvName = Format-YamlSingleQuotedScalar -Value $DOrcEphemeralEnvironmentName -FieldName 'DOrcEphemeralEnvironmentName'
+        $qBaseEnv = Format-YamlSingleQuotedScalar -Value $safeBaseEnv -FieldName 'DOrcEphemeralBaseEnvironmentName'
+        $qExpires = Format-YamlSingleQuotedScalar -Value $safeExpires -FieldName 'DOrcEphemeralExpiresAtUtc'
+        $qAppName = Format-YamlSingleQuotedScalar -Value $appName -FieldName 'AppName'
+        $qArgoNs = Format-YamlSingleQuotedScalar -Value $ArgoCdNamespace -FieldName 'ArgoCdNamespace'
+        $qArgoProject = Format-YamlSingleQuotedScalar -Value $ArgoCdProject -FieldName 'ArgoCdProject'
+        $qSourceRepo = Format-YamlSingleQuotedScalar -Value $SourceRepoUrl -FieldName 'SourceRepoUrl'
+        $qSourceRev = Format-YamlSingleQuotedScalar -Value $SourceTargetRevision -FieldName 'SourceTargetRevision'
+        $qSourcePath = Format-YamlSingleQuotedScalar -Value $SourcePath -FieldName 'SourcePath'
+        $qDestServer = Format-YamlSingleQuotedScalar -Value $DestinationServer -FieldName 'DestinationServer'
+
         $namespaceYaml = @"
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: $namespaceName
+  name: $qNamespaceName
   labels:
-    dorc.sefe.eu/ephemeral: "true"
-    dorc.sefe.eu/slug: "$DOrcEphemeralEnvironmentSlug"
-    dorc.sefe.eu/tier: "$safeTier"
+    dorc.sefe.eu/ephemeral: 'true'
+    dorc.sefe.eu/slug: $qSlug
+    dorc.sefe.eu/tier: $qTier
   annotations:
-    dorc.sefe.eu/environment-name: "$DOrcEphemeralEnvironmentName"
-    dorc.sefe.eu/base-environment: "$safeBaseEnv"
-    dorc.sefe.eu/expires-at-utc: "$safeExpires"
+    dorc.sefe.eu/environment-name: $qEnvName
+    dorc.sefe.eu/base-environment: $qBaseEnv
+    dorc.sefe.eu/expires-at-utc: $qExpires
 "@
 
         $applicationYaml = @"
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: $appName
-  namespace: $ArgoCdNamespace
+  name: $qAppName
+  namespace: $qArgoNs
   labels:
-    dorc.sefe.eu/ephemeral: "true"
-    dorc.sefe.eu/slug: "$DOrcEphemeralEnvironmentSlug"
-    dorc.sefe.eu/tier: "$safeTier"
+    dorc.sefe.eu/ephemeral: 'true'
+    dorc.sefe.eu/slug: $qSlug
+    dorc.sefe.eu/tier: $qTier
   finalizers:
-    - resources-finalizer.argocd.argoproj.io
+    - 'resources-finalizer.argocd.argoproj.io'
 spec:
-  project: $ArgoCdProject
+  project: $qArgoProject
   source:
-    repoURL: $SourceRepoUrl
-    targetRevision: $SourceTargetRevision
-    path: $SourcePath
+    repoURL: $qSourceRepo
+    targetRevision: $qSourceRev
+    path: $qSourcePath
   destination:
-    server: $DestinationServer
-    namespace: $namespaceName
+    server: $qDestServer
+    namespace: $qNamespaceName
   syncPolicy:
     automated:
       prune: true
       selfHeal: true
     syncOptions:
-      - CreateNamespace=true
+      - 'CreateNamespace=true'
 "@
 
         $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -234,13 +402,17 @@ spec:
         [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('add', '--', $relativeSlugDir))
 
         & git -C $clonePath diff --cached --quiet
-        if ($LASTEXITCODE -eq 0) {
-            Write-Output "[DOrc Ephemeral ArgoCD] No manifest changes for '$appName'; already up to date."
+        if ($LASTEXITCODE -ne 0) {
+            [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('commit', '-m', "chore(ephemeral): provision $appName"))
+        }
+
+        $aheadCount = [int](((Invoke-Git -WorkingDirectory $clonePath -Arguments @('rev-list', '--count', "origin/$GitBranch..HEAD")) -join '').Trim())
+        if ($aheadCount -gt 0) {
+            Invoke-GitPushWithRetry -WorkingDirectory $clonePath -Branch $GitBranch
+            Write-Output "[DOrc Ephemeral ArgoCD] Committed and pushed manifests for '$appName'."
         }
         else {
-            [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('commit', '-m', "chore(ephemeral): provision $appName"))
-            [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('push', 'origin', $GitBranch))
-            Write-Output "[DOrc Ephemeral ArgoCD] Committed and pushed manifests for '$appName'."
+            Write-Output "[DOrc Ephemeral ArgoCD] No manifest changes for '$appName'; already up to date."
         }
 
         if ($WaitForSync) {
@@ -253,24 +425,26 @@ spec:
     }
 
     'destroy' {
-        if (-not (Test-Path -LiteralPath $targetDir -PathType Container)) {
-            Write-Output "[DOrc Ephemeral ArgoCD] Directory '$relativeSlugDir' already absent; idempotent no-op."
-            return
+        if (Test-Path -LiteralPath $targetDir -PathType Container) {
+            $verifiedDir = Assert-ContainmentUnderEphemeralRoot -RepoRoot $clonePath -CandidatePath $targetDir
+            Remove-Item -LiteralPath $verifiedDir -Recurse -Force
         }
-
-        $verifiedDir = Assert-ContainmentUnderEphemeralRoot -RepoRoot $clonePath -CandidatePath $targetDir
-        Remove-Item -LiteralPath $verifiedDir -Recurse -Force
 
         [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('add', '-A', '--', $relativeSlugDir))
 
+        $porcelain = ((Invoke-Git -WorkingDirectory $clonePath -Arguments @('status', '--porcelain', '--', $relativeSlugDir)) -join '').Trim()
         & git -C $clonePath diff --cached --quiet
-        if ($LASTEXITCODE -eq 0) {
-            Write-Output "[DOrc Ephemeral ArgoCD] No Git changes after removing '$relativeSlugDir'; already pruned."
+        if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace($porcelain)) {
+            [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('commit', '-m', "chore(ephemeral): destroy $appName"))
+        }
+
+        $aheadCount = [int](((Invoke-Git -WorkingDirectory $clonePath -Arguments @('rev-list', '--count', "origin/$GitBranch..HEAD")) -join '').Trim())
+        if ($aheadCount -gt 0) {
+            Invoke-GitPushWithRetry -WorkingDirectory $clonePath -Branch $GitBranch
+            Write-Output "[DOrc Ephemeral ArgoCD] Removed '$relativeSlugDir' and pushed so ArgoCD prunes '$appName'."
         }
         else {
-            [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('commit', '-m', "chore(ephemeral): destroy $appName"))
-            [void](Invoke-Git -WorkingDirectory $clonePath -Arguments @('push', 'origin', $GitBranch))
-            Write-Output "[DOrc Ephemeral ArgoCD] Removed '$relativeSlugDir' and pushed so ArgoCD prunes '$appName'."
+            Write-Output "[DOrc Ephemeral ArgoCD] Directory '$relativeSlugDir' already pruned and synced with origin/$GitBranch; idempotent no-op."
         }
     }
 }

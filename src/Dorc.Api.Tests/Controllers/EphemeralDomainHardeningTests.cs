@@ -1779,5 +1779,251 @@ namespace Dorc.Api.Tests.Controllers
                 CancellationToken.None) as BadRequestObjectResult;
             Assert.IsNotNull(unknownImportBad);
         }
+
+        [TestMethod]
+        public async Task RequestSubmitter_ManualDestroyDedicatedPowerShellTeardownComponent_BackfillsBuildMetadataFromProvisionRequest()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "LegacyApp" };
+            var teardownComp = new ComponentApiModel
+            {
+                ComponentId = 301,
+                ComponentName = "Drop-SqlDb",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            _projects.GetComponentsForProject(10).Returns(new[] { teardownComp });
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), _user, Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 18801, Status = "Pending" });
+            _requests.GetLatestAppliedRequestForEnvironment("eph-ps-manual-td", "LegacyApp", 301)
+                .Returns((DeploymentRequestApiModel?)null);
+            _requests.FindLatestNonDestroyPowerShellProvisionRequest("eph-ps-manual-td", "LegacyApp", 188)
+                .Returns(new DeploymentRequestApiModel
+                {
+                    Id = 18700,
+                    BuildUri = "vstfs:///Build/Build/99123",
+                    DropLocation = "\\\\drops\\LegacyApp\\20261223.1",
+                    BuildNumber = "20261223.1"
+                });
+
+            var submitter = new EphemeralRequestSubmitter(
+                _requestService,
+                _requests,
+                _projects,
+                _claimsReader,
+                new DeploymentRequestDetailSerializer());
+
+            var requestId = await submitter.SubmitAsync(
+                new EphemeralComponentSubmission(
+                    project,
+                    "eph-ps-manual-td",
+                    new[] { teardownComp },
+                    new List<RequestProperty>(),
+                    EnvironmentId: 188,
+                    IsDestroy: true),
+                _user,
+                CancellationToken.None);
+
+            Assert.AreEqual(18801, requestId);
+            _requests.Received(1).FindLatestNonDestroyPowerShellProvisionRequest("eph-ps-manual-td", "LegacyApp", 188);
+            _requests.Received(1).BackfillRequestBuildMetadata(
+                18801,
+                "vstfs:///Build/Build/99123",
+                "\\\\drops\\LegacyApp\\20261223.1",
+                "20261223.1");
+        }
+
+        [TestMethod]
+        [DataRow("vm-base-shared-01.corp.internal")]
+        [DataRow("vm-base-shared-01\\MSSQLSERVER")]
+        [DataRow("vm-base-shared-01,1433")]
+        [DataRow("vm-base-shared-01:5985")]
+        [DataRow("https://vm-base-shared-01.corp.internal:443/api")]
+        [DataRow("eph-ok-01,vm-base-shared-01")]
+        [DataRow("eph-ok-01;vm-base-shared-01.corp.internal")]
+        public void ValidatePowerShellOverrides_RejectsCanonicalSharedHostVariants(string candidateHostValue)
+        {
+            var overrides = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SqlServerHost"] = candidateHostValue
+            };
+
+            var error = EphemeralParameterResolver.ValidatePowerShellOverrides(
+                overrides,
+                Array.Empty<(ComponentApiModel, TerraformTemplateManifest)>(),
+                new[] { "vm-base-shared-01" });
+
+            Assert.IsNotNull(error);
+            StringAssert.Contains(error, "inherited shared base-environment host");
+        }
+
+        [TestMethod]
+        [DataRow("ErrorActionPreference")]
+        [DataRow("PSModulePath")]
+        [DataRow("erroractionpreference")]
+        [DataRow("Provision-SqlDb:WhatIfPreference")]
+        [DataRow("Host")]
+        [DataRow("PSVersionTable")]
+        public void ValidatePowerShellOverrides_RejectsAutomaticAndPreferenceVariables(string variableKey)
+        {
+            var overrides = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                [variableKey] = "SilentlyContinue"
+            };
+
+            var error = EphemeralParameterResolver.ValidatePowerShellOverrides(
+                overrides,
+                Array.Empty<(ComponentApiModel, TerraformTemplateManifest)>(),
+                Array.Empty<string>());
+
+            Assert.IsNotNull(error);
+            StringAssert.Contains(error, "PowerShell automatic or preference variable");
+        }
+
+        private static TerraformTemplateManifest CreateSqlDbManifest() => new(
+            Name: "azure-sql-db",
+            Version: "1.0.0",
+            Source: new TerraformTemplateSource("git", "https://example.test/sql.git", "v1.0.0"),
+            Parameters: new[]
+            {
+                new TerraformTemplateParameter("sku_name", TerraformParameterType.String, false, "Basic", "SQL SKU", null, null, null, null, false, false)
+            },
+            Outputs: Array.Empty<TerraformTemplateOutput>(),
+            Description: "SQL Database",
+            Tags: Array.Empty<string>(),
+            Category: "database",
+            RequiredProviders: new Dictionary<string, string>(),
+            RequiredTerraformVersion: ">= 1.5.0",
+            Owner: "platform",
+            Deprecated: false,
+            DeprecationReason: null);
+
+        [TestMethod]
+        public void ValidatePowerShellOverrides_MixedBlueprint_StillValidatesTerraformComponentScopedOverrideKeys()
+        {
+            var tfComponent = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "AlphaDb",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-sql-db",
+                IsEnabled = true
+            };
+            var tfManifest = CreateSqlDbManifest();
+            var catalogComponents = new List<(ComponentApiModel, TerraformTemplateManifest)>
+            {
+                (tfComponent, tfManifest)
+            };
+
+            var validOverrides = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["AlphaDb:sku_name"] = "Basic",
+                ["SqlDatabaseName"] = "eph_pr99_db"
+            };
+            Assert.IsNull(EphemeralParameterResolver.ValidatePowerShellOverrides(
+                validOverrides, catalogComponents, Array.Empty<string>()));
+
+            var typoOverrides = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["AlphaDb:sku_nmae"] = "Basic",
+                ["SqlDatabaseName"] = "eph_pr99_db"
+            };
+            var error = EphemeralParameterResolver.ValidatePowerShellOverrides(
+                typoOverrides, catalogComponents, Array.Empty<string>());
+
+            Assert.IsNotNull(error);
+            StringAssert.Contains(error, "AlphaDb:sku_nmae");
+            StringAssert.Contains(error, "does not match any target component parameter");
+        }
+
+        [TestMethod]
+        public async Task Provision_CatalogTerraformWithPowerShellTeardown_RequiresBuildAndForwardsTeardownOverrides()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "MixedApp" };
+            var tfComp = new ComponentApiModel
+            {
+                ComponentId = 101,
+                ComponentName = "AlphaDb",
+                ComponentType = ComponentType.Terraform,
+                TerraformSourceType = TerraformSourceType.Catalog,
+                TerraformTemplateName = "azure-sql-db",
+                TerraformTemplateVersion = "1.0.0",
+                IsEnabled = true
+            };
+            var psTeardown = new ComponentApiModel
+            {
+                ComponentId = 301,
+                ComponentName = "Drop-SqlDb",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 65,
+                ProjectId = 10,
+                Name = "Mixed TF Provision + PS Teardown",
+                DefaultTier = "ephemeral",
+                DefaultTtlMinutes = 240,
+                MaxTtlMinutes = 1440,
+                ProvisionComponentIds = new List<int> { 101 },
+                TeardownComponentIds = new List<int> { 301 }
+            };
+            var manifest = CreateSqlDbManifest();
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(new[] { tfComp, psTeardown });
+            _security.CanModifyProject(_user, "MixedApp").Returns(true);
+            _templates.GetTemplateById(65).Returns(template);
+            _catalog.GetAsync("azure-sql-db", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _environments.GetEphemeralEnvironments(user: null).Returns(Array.Empty<EnvironmentApiModel>());
+            _environments.CreateEnvironment(Arg.Any<EnvironmentApiModel>(), _user).Returns(ci =>
+            {
+                var created = ci.Arg<EnvironmentApiModel>();
+                created.EnvironmentId = 165;
+                return created;
+            });
+
+            RequestDto? captured = null;
+            _requestService.CreateRequestAsync(
+                    Arg.Do<RequestDto>(dto => captured = dto),
+                    _user,
+                    Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 16501, Status = "Pending" });
+
+            var controller = CreateController(_roles);
+
+            var missingBuild = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    TemplateId = 65,
+                    EnvironmentName = "eph-mixed-nobuild"
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(missingBuild);
+
+            var ok = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    TemplateId = 65,
+                    EnvironmentName = "eph-mixed-ok",
+                    BuildNum = "20261223.2",
+                    ParameterOverrides = new Dictionary<string, string>
+                    {
+                        ["AlphaDb:sku_name"] = "Standard",
+                        ["TeardownCleanupTag"] = "pr-990"
+                    }
+                },
+                CancellationToken.None) as OkObjectResult;
+
+            Assert.IsNotNull(ok);
+            Assert.IsNotNull(captured);
+            Assert.AreEqual("20261223.2", captured.BuildNum);
+            Assert.IsFalse(captured.BuildUrl.StartsWith(CatalogSentinels.CatalogSchemePrefix, StringComparison.OrdinalIgnoreCase));
+            var cleanupProp = captured.RequestProperties.SingleOrDefault(p => p.PropertyName == "TeardownCleanupTag");
+            Assert.IsNotNull(cleanupProp);
+            Assert.AreEqual("pr-990", cleanupProp.PropertyValue);
+        }
     }
 }

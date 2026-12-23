@@ -93,6 +93,43 @@ namespace Dorc.Api.Ephemeral
             "targetmachine"
         };
 
+        private static readonly HashSet<string> PowerShellAutomaticAndPreferenceVariables = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "ErrorActionPreference",
+            "ConfirmPreference",
+            "WhatIfPreference",
+            "VerbosePreference",
+            "DebugPreference",
+            "ProgressPreference",
+            "InformationPreference",
+            "WarningPreference",
+            "PSModulePath",
+            "ExecutionContext",
+            "Host",
+            "PWD",
+            "PID",
+            "PSScriptRoot",
+            "PSCommandPath",
+            "MyInvocation",
+            "Args",
+            "Input",
+            "OFS",
+            "FormatEnumerationLimit",
+            "MaximumHistoryCount",
+            "NestedPromptLevel",
+            "StackTrace",
+            "Matches",
+            "LastExitCode",
+            "PSVersionTable",
+            "PSCulture",
+            "PSUICulture",
+            "ShellId",
+            "HOME",
+            "NULL",
+            "TRUE",
+            "FALSE"
+        };
+
         private static readonly HashSet<string> EnvironmentIdentityParameterNames = new(StringComparer.OrdinalIgnoreCase)
         {
             "dorc_environment", "environment", "env", "environment_name",
@@ -483,54 +520,118 @@ namespace Dorc.Api.Ephemeral
                 unqualified.Contains(token, StringComparison.OrdinalIgnoreCase));
         }
 
+        public static bool IsPowerShellAutomaticOrPreferenceVariable(string? parameterName)
+        {
+            if (string.IsNullOrWhiteSpace(parameterName))
+            {
+                return false;
+            }
+
+            var colonIndex = parameterName.LastIndexOf(':');
+            var unqualified = (colonIndex >= 0 ? parameterName[(colonIndex + 1)..] : parameterName).Trim();
+            return PowerShellAutomaticAndPreferenceVariables.Contains(unqualified);
+        }
+
         public static string? ValidatePowerShellOverrides(
             IReadOnlyDictionary<string, string?> mergedOverrides,
             IReadOnlyList<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents,
             IReadOnlyCollection<string> inheritedSharedHostNames)
         {
-            var normalizedSharedHosts = inheritedSharedHostNames
+            var sharedHosts = inheritedSharedHostNames
                 .Where(h => !string.IsNullOrWhiteSpace(h))
                 .Select(h => h.Trim())
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .ToList();
 
             foreach (var kvp in mergedOverrides)
             {
-                var key = kvp.Key;
-                if (string.IsNullOrWhiteSpace(key))
+                var error = ValidateSinglePowerShellOverride(
+                    kvp.Key,
+                    kvp.Value,
+                    resolvedCatalogComponents,
+                    sharedHosts);
+                if (error is not null)
                 {
-                    continue;
-                }
-
-                if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(key))
-                {
-                    return $"Parameter override '{key}' is a reserved DOrc lifecycle property and cannot be overridden.";
-                }
-
-                var matchedByCatalog = resolvedCatalogComponents.Any(entry =>
-                    entry.Manifest.Parameters.Any(p => DoesOverrideKeyTargetParameter(key, entry.Component.ComponentName, p.Name)));
-                if (matchedByCatalog)
-                {
-                    continue;
-                }
-
-                if (IsLikelySensitiveParameterName(key))
-                {
-                    return SensitiveOverrideRejectedMessage;
-                }
-
-                if (normalizedSharedHosts.Count > 0 &&
-                    IsPowerShellHostParameterName(key) &&
-                    !string.IsNullOrWhiteSpace(kvp.Value))
-                {
-                    var trimmedValue = kvp.Value.Trim();
-                    if (normalizedSharedHosts.Contains(trimmedValue))
-                    {
-                        return $"Parameter override '{key}' cannot target inherited shared base-environment host '{trimmedValue}'.";
-                    }
+                    return error;
                 }
             }
 
             return null;
+        }
+
+        private static string? ValidateSinglePowerShellOverride(
+            string key,
+            string? value,
+            IReadOnlyList<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents,
+            IReadOnlyCollection<string> sharedHosts)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return null;
+            }
+
+            if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(key))
+            {
+                return $"Parameter override '{key}' is a reserved DOrc lifecycle property and cannot be overridden.";
+            }
+
+            if (MatchesAnyCatalogParameter(key, resolvedCatalogComponents))
+            {
+                return null;
+            }
+
+            if (TargetsCatalogComponentName(key, resolvedCatalogComponents))
+            {
+                return $"Parameter override '{key}' does not match any target component parameter.";
+            }
+
+            if (IsPowerShellAutomaticOrPreferenceVariable(key))
+            {
+                return $"Parameter override '{key}' targets a reserved PowerShell automatic or preference variable and cannot be overridden.";
+            }
+
+            return IsLikelySensitiveParameterName(key)
+                ? SensitiveOverrideRejectedMessage
+                : ValidatePowerShellHostOverride(key, value, sharedHosts);
+        }
+
+        private static bool MatchesAnyCatalogParameter(
+            string key,
+            IReadOnlyList<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents) =>
+            resolvedCatalogComponents.Any(entry =>
+                entry.Manifest.Parameters.Any(p =>
+                    DoesOverrideKeyTargetParameter(key, entry.Component.ComponentName, p.Name)));
+
+        private static bool TargetsCatalogComponentName(
+            string key,
+            IReadOnlyList<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents)
+        {
+            var colonIndex = key.LastIndexOf(':');
+            if (colonIndex <= 0)
+            {
+                return false;
+            }
+
+            var componentPrefix = key[..colonIndex].Trim();
+            return resolvedCatalogComponents.Any(entry =>
+                string.Equals(entry.Component.ComponentName, componentPrefix, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static string? ValidatePowerShellHostOverride(
+            string key,
+            string? value,
+            IReadOnlyCollection<string> sharedHosts)
+        {
+            if (sharedHosts.Count == 0 ||
+                !IsPowerShellHostParameterName(key) ||
+                string.IsNullOrWhiteSpace(value))
+            {
+                return null;
+            }
+
+            var trimmedValue = value.Trim();
+            return EphemeralEnvironmentPolicy.MatchesInheritedSharedHost(trimmedValue, sharedHosts)
+                ? $"Parameter override '{key}' cannot target inherited shared base-environment host '{trimmedValue}'."
+                : null;
         }
 
         public static bool DoesOverrideKeyTargetParameter(

@@ -1966,6 +1966,7 @@ namespace Dorc.Core.Tests
                 Id = 501,
                 Environment = "eph-50",
                 Project = "Traveler",
+                Status = DeploymentRequestStatus.Completed.ToString(),
                 BuildNumber = "cat-1",
                 RequestDetails = "<DeploymentRequestDetail><BuildDetail><Uri>dorc-catalog://bundled</Uri><DropLocation>catalog://bundled</DropLocation></BuildDetail></DeploymentRequestDetail>"
             });
@@ -1974,6 +1975,7 @@ namespace Dorc.Core.Tests
                 Id = 502,
                 Environment = "eph-50",
                 Project = "Traveler",
+                Status = DeploymentRequestStatus.Completed.ToString(),
                 BuildNumber = "20260401.2",
                 RequestDetails = "<DeploymentRequestDetail><BuildDetail><Uri>vstfs:///Build/Build/502</Uri><DropLocation>\\\\drop\\502</DropLocation></BuildDetail><Properties><PropertyPair><Name>TerraformOperation</Name><Value>Destroy</Value></PropertyPair></Properties></DeploymentRequestDetail>"
             });
@@ -1982,6 +1984,7 @@ namespace Dorc.Core.Tests
                 Id = 503,
                 Environment = "eph-50",
                 Project = "Traveler",
+                Status = DeploymentRequestStatus.Completed.ToString(),
                 BuildNumber = "20260401.3",
                 RequestDetails = "<DeploymentRequestDetail><BuildDetail><Uri>vstfs:///Build/Build/503</Uri><DropLocation>\\\\drop\\503</DropLocation></BuildDetail></DeploymentRequestDetail>"
             });
@@ -3581,6 +3584,157 @@ namespace Dorc.Core.Tests
             CollectionAssert.AreEqual(
                 new[] { 101, 102 },
                 provisionedDefs.Select(d => d.Component.ComponentId).ToArray());
+        }
+
+        [TestMethod]
+        public void EphemeralEnvironmentPolicy_FormatSlug_NormalizesAndPreventsTruncationCollisions()
+        {
+            var slugRegex = new System.Text.RegularExpressions.Regex("^[a-z0-9][a-z0-9-]{0,47}$");
+
+            Assert.AreEqual("ephemeral", EphemeralEnvironmentPolicy.FormatSlug(null));
+            Assert.AreEqual("ephemeral", EphemeralEnvironmentPolicy.FormatSlug("   "));
+            Assert.AreEqual("ephemeral", EphemeralEnvironmentPolicy.FormatSlug("___---!!!"));
+            Assert.AreEqual("pr-123-feature-sql-vm", EphemeralEnvironmentPolicy.FormatSlug("  PR_123 Feature/SQL+VM!  "));
+            Assert.IsTrue(slugRegex.IsMatch(EphemeralEnvironmentPolicy.FormatSlug("PR_123 Feature/SQL+VM!")));
+
+            var longA = "ephemeral-environment-with-a-very-long-shared-prefix-alpha-1";
+            var longB = "ephemeral-environment-with-a-very-long-shared-prefix-alpha-2";
+            var slugA = EphemeralEnvironmentPolicy.FormatSlug(longA);
+            var slugB = EphemeralEnvironmentPolicy.FormatSlug(longB);
+
+            Assert.IsLessThanOrEqualTo(48, slugA.Length);
+            Assert.IsLessThanOrEqualTo(48, slugB.Length);
+            Assert.IsTrue(slugRegex.IsMatch(slugA));
+            Assert.IsTrue(slugRegex.IsMatch(slugB));
+            Assert.AreNotEqual(slugA, slugB);
+            Assert.AreEqual(slugA, EphemeralEnvironmentPolicy.FormatSlug(longA.ToUpperInvariant()));
+        }
+
+        [TestMethod]
+        public void EphemeralEnvironmentPolicy_HostIdentityMatchingAndLoopback_HandlesAllFormats()
+        {
+            Assert.AreEqual("sql01", EphemeralEnvironmentPolicy.NormalizeHostIdentity("SQL01\\SQLEXPRESS,1433"));
+            Assert.AreEqual("sql01.corp.local", EphemeralEnvironmentPolicy.NormalizeHostIdentity("https://SQL01.corp.local:8443/argocd?a=1"));
+            Assert.AreEqual("sql01.corp.local", EphemeralEnvironmentPolicy.NormalizeHostIdentity("tcp:sql01.corp.local,1433"));
+            Assert.AreEqual("sql01.corp.local", EphemeralEnvironmentPolicy.NormalizeHostIdentity("SQL01.corp.local."));
+            Assert.AreEqual("::1", EphemeralEnvironmentPolicy.NormalizeHostIdentity("[::1]:8443"));
+            Assert.AreEqual(".", EphemeralEnvironmentPolicy.NormalizeHostIdentity("."));
+
+            var sharedHosts = new[] { "sql01.corp.local", "argo01", "10.0.1.5" };
+            Assert.IsTrue(EphemeralEnvironmentPolicy.MatchesInheritedSharedHost("sql01", sharedHosts));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.MatchesInheritedSharedHost("SQL01\\INST01,1433", sharedHosts));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.MatchesInheritedSharedHost("https://argo01.corp.local:8443/apps", sharedHosts));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.MatchesInheritedSharedHost("safe-host; sql01.corp.local,1433", sharedHosts));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.MatchesInheritedSharedHost("sql02.corp.local", sharedHosts));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.MatchesInheritedSharedHost("sql01.other.local", new[] { "sql01.corp.local" }));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.MatchesInheritedSharedHost("10.0.2.9", sharedHosts));
+
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsLoopbackHost("localhost"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsLoopbackHost("https://localhost:5000/api"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsLoopbackHost("127.0.0.1:1433"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsLoopbackHost("::1"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsLoopbackHost("."));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsLoopbackHost("(local)"));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsLoopbackHost("sql01.corp.local"));
+        }
+
+        [TestMethod]
+        public void GetProvisionedPowerShellComponentsAndProperties_EnforcesIncarnationGuardStatusFilterMalformedJsonAndUnscopedOverrides()
+        {
+            var env = new Environment { Id = 710, Name = "eph-mixed-710", IsEphemeral = true, EphemeralState = EphemeralEnvironmentStates.Ready };
+            var projJson = System.Text.Json.JsonSerializer.Serialize(new ProjectApiModel { ProjectId = 1, ProjectName = "HybridProj" });
+            static string MakeDef(int id, string name, ComponentType type) => System.Text.Json.JsonSerializer.Serialize(new ComponentApiModel
+            {
+                ComponentId = id,
+                ComponentName = name,
+                ComponentType = type,
+                IsEnabled = true
+            });
+
+            string MakeXml(int envId, string buildUri, string dropLocation, params (string Name, string Value)[] props)
+            {
+                var pairs = string.Join("", props.Select(p => $"<PropertyPair><Name>{p.Name}</Name><Value>{p.Value}</Value></PropertyPair>"));
+                return $"<DeploymentRequestDetail><BuildDetail><Uri>{buildUri}</Uri><DropLocation>{dropLocation}</DropLocation></BuildDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName}</Name><Value>{envId}</Value></PropertyPair>{pairs}</Properties></DeploymentRequestDetail>";
+            }
+
+            var requests = new List<DeploymentRequest>
+            {
+                // Prior incarnation (envId 709) - must be excluded everywhere
+                new() { Id = 2000, Environment = "eph-mixed-710", Project = "HybridProj", Status = DeploymentRequestStatus.Completed.ToString(), BuildNumber = "2026.0", RequestDetails = MakeXml(709, "vstfs:///Build/Build/10", "", ("DbName", "stale-db")) },
+                // Executed PS provision (Req 2001)
+                new() { Id = 2001, Environment = "eph-mixed-710", Project = "HybridProj", Status = DeploymentRequestStatus.Completed.ToString(), BuildNumber = "2026.1", Components = "Ps-Init", RequestDetails = MakeXml(710, "vstfs:///Build/Build/11", "\\\\drop\\11", ("DbName", "eph-db-1"), ("Ps-Init:ScopedKey", "ps-val")) },
+                // Executed TF provision (Req 2002)
+                new() { Id = 2002, Environment = "eph-mixed-710", Project = "HybridProj", Status = DeploymentRequestStatus.Completed.ToString(), BuildNumber = "", Components = "Tf-Vnet", RequestDetails = MakeXml(710, "catalog://", "", ("Tf-Vnet:cidr", "10.1.0.0/16")) },
+                // Executed PS post-provision (Req 2003)
+                new() { Id = 2003, Environment = "eph-mixed-710", Project = "HybridProj", Status = DeploymentRequestStatus.Failed.ToString(), BuildNumber = "2026.2", Components = "Ps-Post", RequestDetails = MakeXml(710, "vstfs:///Build/Build/12", "\\\\drop\\12", ("ArgoApp", "eph-app-710")) },
+                // Pending & Cancelling & Cancelled requests - must be excluded
+                new() { Id = 2004, Environment = "eph-mixed-710", Project = "HybridProj", Status = DeploymentRequestStatus.Pending.ToString(), BuildNumber = "2026.3", RequestDetails = MakeXml(710, "vstfs:///Build/Build/13", "", ("DbName", "pending-db")) },
+                new() { Id = 2005, Environment = "eph-mixed-710", Project = "HybridProj", Status = DeploymentRequestStatus.Cancelling.ToString(), BuildNumber = "2026.4", RequestDetails = MakeXml(710, "vstfs:///Build/Build/14", "", ("DbName", "cancelling-db")) },
+                new() { Id = 2006, Environment = "eph-mixed-710", Project = "HybridProj", Status = DeploymentRequestStatus.Cancelled.ToString(), BuildNumber = "2026.5", RequestDetails = MakeXml(710, "vstfs:///Build/Build/15", "", ("DbName", "cancelled-db")) }
+            };
+            var definitions = new List<DeploymentRequestDefinition>
+            {
+                new() { DeploymentRequestId = 2000, Ordinal = 0, ProjectId = 1, ComponentId = 199, ComponentName = "Stale-Comp", ProjectJson = projJson, DefinitionJson = MakeDef(199, "Stale-Comp", ComponentType.PowerShell) },
+                new() { DeploymentRequestId = 2001, Ordinal = 0, ProjectId = 1, ComponentId = 201, ComponentName = "Ps-Init", ProjectJson = projJson, DefinitionJson = MakeDef(201, "Ps-Init", ComponentType.PowerShell) },
+                new() { DeploymentRequestId = 2001, Ordinal = 1, ProjectId = 1, ComponentId = 299, ComponentName = "Malformed-Json", ProjectJson = projJson, DefinitionJson = "{not-valid-json" },
+                new() { DeploymentRequestId = 2002, Ordinal = 0, ProjectId = 1, ComponentId = 202, ComponentName = "Tf-Vnet", ProjectJson = projJson, DefinitionJson = MakeDef(202, "Tf-Vnet", ComponentType.Terraform) },
+                new() { DeploymentRequestId = 2003, Ordinal = 0, ProjectId = 1, ComponentId = 203, ComponentName = "Ps-Post", ProjectJson = projJson, DefinitionJson = MakeDef(203, "Ps-Post", ComponentType.PowerShell) },
+                new() { DeploymentRequestId = 2004, Ordinal = 0, ProjectId = 1, ComponentId = 204, ComponentName = "Pending-Comp", ProjectJson = projJson, DefinitionJson = MakeDef(204, "Pending-Comp", ComponentType.PowerShell) },
+                new() { DeploymentRequestId = 2005, Ordinal = 0, ProjectId = 1, ComponentId = 205, ComponentName = "Cancelling-Comp", ProjectJson = projJson, DefinitionJson = MakeDef(205, "Cancelling-Comp", ComponentType.PowerShell) }
+            };
+            var receipts = new List<TerraformDeploymentReceipt>
+            {
+                new() { DeploymentResultId = 500, DeploymentRequestId = 2002, EnvironmentId = 710, EnvironmentName = "eph-mixed-710", ProjectName = "HybridProj", ComponentId = 202, ComponentName = "Tf-Vnet", Operation = "Apply" }
+            };
+            var components = new List<Component>
+            {
+                new() { Id = 201, Name = "Ps-Init" },
+                new() { Id = 202, Name = "Tf-Vnet" },
+                new() { Id = 203, Name = "Ps-Post" }
+            };
+
+            var envsSet = CreateMockDbSet(new List<Environment> { env });
+            var requestsSet = CreateMockDbSet(requests);
+            var definitionsSet = CreateMockDbSet(definitions);
+            var receiptsSet = CreateMockDbSet(receipts);
+            var outcomesSet = CreateMockDbSet(new List<TerraformDeploymentOutcome>());
+            var provenanceSet = CreateMockDbSet(new List<TerraformInventoryProvenance>());
+            var resultsSet = CreateMockDbSet(new List<DeploymentResult>());
+            var componentsSet = CreateMockDbSet(components);
+
+            var context = Substitute.For<IDeploymentContext>();
+            context.Environments.Returns(envsSet);
+            context.DeploymentRequests.Returns(requestsSet);
+            context.DeploymentRequestDefinitions.Returns(definitionsSet);
+            context.TerraformDeploymentReceipts.Returns(receiptsSet);
+            context.TerraformDeploymentOutcomes.Returns(outcomesSet);
+            context.TerraformInventoryProvenance.Returns(provenanceSet);
+            context.DeploymentResults.Returns(resultsSet);
+            context.Components.Returns(componentsSet);
+
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
+
+            // True chronological provisioning order across mixed PS -> TF -> PS, excluding prior incarnation, pending/cancelling, and malformed JSON
+            CollectionAssert.AreEqual(new[] { 201, 202, 203 }, sut.GetProvisionedComponentIdsForEnvironment(710).ToArray());
+
+            var defs = sut.GetProvisionedComponentDefinitionsForEnvironment(710);
+            CollectionAssert.AreEquivalent(new[] { 201, 202, 203 }, defs.Select(d => d.Component.ComponentId).ToArray());
+
+            // Mixed properties: preserves TF scoped properties AND unscoped PS overrides (not mangled!)
+            var props = sut.GetProvisionedRequestPropertiesForEnvironment(710, "HybridProj");
+            Assert.IsTrue(props.Any(p => p.PropertyName == "Tf-Vnet:cidr" && p.PropertyValue == "10.1.0.0/16"));
+            Assert.IsTrue(props.Any(p => p.PropertyName == "DbName" && p.PropertyValue == "eph-db-1"));
+            Assert.IsTrue(props.Any(p => p.PropertyName == "Ps-Init:ScopedKey" && p.PropertyValue == "ps-val"));
+            Assert.IsTrue(props.Any(p => p.PropertyName == "ArgoApp" && p.PropertyValue == "eph-app-710"));
+            Assert.IsFalse(props.Any(p => p.PropertyName == "Ps-Init:DbName"));
+
+            // FindLatestNonDestroyPowerShellProvisionRequest picks Req 2003 (skips Pending/Cancelling/Cancelled and catalog://)
+            var latestPs = sut.FindLatestNonDestroyPowerShellProvisionRequest("eph-mixed-710", "HybridProj", 710);
+            Assert.IsNotNull(latestPs);
+            Assert.AreEqual(2003, latestPs.Id);
+            Assert.AreEqual("2026.2", latestPs.BuildNumber);
         }
     }
 }

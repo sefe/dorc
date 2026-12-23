@@ -13,7 +13,7 @@ Whenever DOrc Monitor executes a PowerShell component for an ephemeral environme
 | `DOrcIsEphemeral` | `'true'` (stripped / absent on non-ephemeral runs) | Authoritative flag proving the target environment is ephemeral. Every ephemeral script **must** assert `$DOrcIsEphemeral -ieq 'true'`. |
 | `DOrcEphemeralOperation` | `'provision'` \| `'destroy'` | Lifecycle phase currently executing. Enables single dual-mode idempotent scripts or dedicated teardown scripts. |
 | `DOrcEphemeralEnvironmentName` | e.g. `Traveler-PR-412` | Full DOrc environment name. |
-| `DOrcEphemeralEnvironmentSlug` | `^[a-z0-9][a-z0-9-]{1,48}$` | DNS-, path-, and identifier-safe lowercase slug derived from the environment name. Use this to namespace databases, directories, IIS sites, and GitOps paths. |
+| `DOrcEphemeralEnvironmentSlug` | `^[a-z0-9][a-z0-9-]{0,47}$` | Bounded DNS-, path-, and identifier-safe lowercase slug (1–48 chars) derived from the environment name. Use this to namespace databases, directories, IIS sites, and GitOps paths. |
 | `DOrcEphemeralEnvironmentTier` | e.g. `ephemeral`, `qa`, `dev`, `preprod` | Effective sizing tier (never a production tier). |
 | `DOrcEphemeralBaseEnvironmentName` | e.g. `Traveler-Dev` | Non-production base environment from which configuration/secrets were inherited. |
 | `DOrcEphemeralExpiresAtUtc` | ISO-8601 UTC timestamp | Current TTL expiry for labelling/auditing created resources. |
@@ -40,9 +40,9 @@ An ephemeral blueprint (`EnvironmentTemplateApiModel`) declares up to three comp
 
 | Workload | Reference Script | Isolation Strategy |
 | --- | --- | --- |
-| On-Prem SQL Server Database | [`scripts/Invoke-EphemeralSqlServerDatabase.ps1`](scripts/Invoke-EphemeralSqlServerDatabase.ps1) | Dedicated database `ephemeral_<slug_underscored>` with optional DACPAC publish or backup restore; drops with `SET SINGLE_USER WITH ROLLBACK IMMEDIATE`. |
-| On-Prem Windows VM (IIS / Services) | [`scripts/Invoke-EphemeralWindowsVmWorkload.ps1`](scripts/Invoke-EphemeralWindowsVmWorkload.ps1) | Isolated root `C:\Ephemeral\<slug>`, dedicated IIS App Pool & Website `ephemeral-<slug>`, optional Windows Service `DOrcEphemeral-<slug>`. |
-| Single-Instance ArgoCD / GitOps Repo | [`scripts/Invoke-EphemeralArgoCdGitOps.ps1`](scripts/Invoke-EphemeralArgoCdGitOps.ps1) | Strict path isolation under `apps/ephemeral/<slug>/` rendering an isolated `Namespace` + ArgoCD `Application` with automated prune enabled. |
+| On-Prem SQL Server Database | [`scripts/Invoke-EphemeralSqlServerDatabase.ps1`](scripts/Invoke-EphemeralSqlServerDatabase.ps1) | Dedicated database `ephemeral_<slug_underscored>` with optional DACPAC publish or isolated `RESTORE DATABASE ... WITH MOVE` (resolving logical files via `RESTORE FILELISTONLY` into instance default data/log paths); defaults to `Encrypt=True;TrustServerCertificate=False` with an explicit `-TrustServerCertificate` opt-in; wraps restore in `try/finally` `SET MULTI_USER` and drops with `SET SINGLE_USER WITH ROLLBACK IMMEDIATE`. |
+| On-Prem Windows VM (IIS / Services) | [`scripts/Invoke-EphemeralWindowsVmWorkload.ps1`](scripts/Invoke-EphemeralWindowsVmWorkload.ps1) | Isolated root `C:\Ephemeral\<slug>`, dedicated IIS App Pool & Website `ephemeral-<slug>` with unique host header (`<slug>.ephemeral.local` by default), optional confined & quoted Windows Service `DOrcEphemeral-<slug>`. |
+| Single-Instance ArgoCD / GitOps Repo | [`scripts/Invoke-EphemeralArgoCdGitOps.ps1`](scripts/Invoke-EphemeralArgoCdGitOps.ps1) | Strict path isolation under `apps/ephemeral/<slug>/` rendering single-quoted, control-char-safe `Namespace` + ArgoCD `Application` manifests with non-prod namespace allowlist and automated prune enabled. |
 
 #### Example Portable Blueprint (`schemaVersion: "1.0"`)
 
@@ -79,11 +79,12 @@ An ephemeral blueprint (`EnvironmentTemplateApiModel`) declares up to three comp
 
 DOrc's `EphemeralTeardownPlanner` guarantees safe, deterministic teardown ordering for hybrid (PowerShell + Terraform) environments:
 
-1. **When `TeardownComponentIds` is specified:**
-   - DOrc executes every declared `TeardownComponentIds` leaf component **first, in its exact declared order** with `DOrcEphemeralOperation=destroy` (and `DOrcIsEphemeral=true`).
+1. **When `TeardownComponentIds` is specified (explicit ordered execution):**
+   - DOrc executes every declared `TeardownComponentIds` leaf component **first, in its exact declared order (`#1`, `#2`, ...)** with `DOrcEphemeralOperation=destroy` (and `DOrcIsEphemeral=true`).
    - Next, DOrc appends any remaining provisioned **Terraform** infrastructure components in **reverse provisioning order**, automatically skipping any component ID already executed in `TeardownComponentIds`.
+   - Any provisioned **PowerShell** component that is *not* listed in `TeardownComponentIds` is skipped during teardown (giving operators explicit control over which PowerShell workloads run destroy scripts and in what sequence).
    - This ensures application workloads (ArgoCD apps, IIS sites, Windows services, SQL databases) are cleanly drained before underlying Terraform infrastructure is destroyed.
-2. **When `TeardownComponentIds` is empty:**
+2. **When `TeardownComponentIds` is empty (implicit reverse-order teardown):**
    - DOrc collects all provisioned leaf components (Terraform and PowerShell) and executes them in **reverse provisioning order** with `DOrcEphemeralOperation=destroy`.
 3. **Unprovisioned environments:**
    - If provisioning never applied any component (`Provisioning` / `ProvisionFailed` with no durable applied components or Terraform inventory), teardown produces zero destroy batches and cleans up metadata safely.
@@ -95,13 +96,15 @@ DOrc's `EphemeralTeardownPlanner` guarantees safe, deterministic teardown orderi
 Every layer enforces defense-in-depth so ephemeral automation can never impact production or shared infrastructure:
 
 1. **Monitor Hard-Blocks Destroy on Prod / Non-Ephemeral Environments**
-   - DOrc Monitor refuses any destroy operation against environments marked `EnvironmentIsProd`, non-ephemeral environments, or blocked production tiers (`pr`, `dr`, `prd`, `live`, `prod`, `production`).
-   - On non-ephemeral executions, `DOrcIsEphemeral` is stripped before script/runner execution.
-2. **Shared-Host Guard**
-   - `Invoke-EphemeralWindowsVmWorkload.ps1` parses `$DOrcInheritedSharedHostNames` (splitting on `,` and `;`) and aborts if `$TargetHostName` (FQDN or short hostname) matches any inherited shared host.
+   - DOrc Monitor refuses any destroy operation against environments marked `EnvironmentIsProd`, non-ephemeral environments, or blocked production tiers checked via `IsBlockedProductionTier` (`pr`, `dr`, `prd`, `live`, `prod`, `production`).
+   - On non-ephemeral executions, `DOrcIsEphemeral` is explicitly stripped before script/runner execution so ephemeral-only scripts fail closed if invoked outside an ephemeral lifecycle.
+2. **Canonical Shared-Host Guard**
+   - Both `Invoke-EphemeralWindowsVmWorkload.ps1` and `Invoke-EphemeralSqlServerDatabase.ps1` parse `$DOrcInheritedSharedHostNames` (splitting on `,` and `;`) and normalize hostnames (short name vs FQDN, SQL `host\instance` / `host,port`, and loopback `localhost`/`127.0.0.1`/`::1`/`.`/`(local)` resolved against `$env:COMPUTERNAME` and DNS FQDN) — aborting if the target matches any inherited shared host, including when `-UseLocalExecution` is set.
 3. **GitOps Path Prefix & Traversal Guard**
-   - `Invoke-EphemeralArgoCdGitOps.ps1` validates `$DOrcEphemeralEnvironmentSlug` against `^[a-z0-9][a-z0-9-]{1,48}$` (rejecting `..`, `/`, `\`, spaces, and uppercase).
+   - `Invoke-EphemeralArgoCdGitOps.ps1` validates `$DOrcEphemeralEnvironmentSlug` against `^[a-z0-9][a-z0-9-]{0,47}$` (rejecting `..`, `/`, `\`, spaces, and uppercase), verifies `origin` remote URL on existing clones, and rejects symlinks/reparse points.
    - Before every file write or deletion, it resolves `[System.IO.Path]::GetFullPath(...)` and verifies the target strictly resides beneath `<RepoRoot>\apps\ephemeral\`. Production and shared manifests in the same single-instance ArgoCD repo cannot be modified or deleted.
-4. **SQL System Database & Base Database Guard**
+4. **SQL System Database, Base Database, TLS & `WITH MOVE` Guard**
    - `Invoke-EphemeralSqlServerDatabase.ps1` enforces the `ephemeral_<slug_underscored>` naming prefix, explicitly refuses `master`, `model`, `msdb`, `tempdb`, and refuses any target matching `$BaseDatabaseName`.
-   - All T-SQL uses parameterized `@dbName` with `QUOTENAME(@dbName)` inside `sys.sp_executesql` — preventing SQL injection.
+   - Backup restores inspect logical files with `RESTORE FILELISTONLY` and execute `RESTORE DATABASE ... WITH REPLACE, MOVE ...` into isolated physical filenames under the instance default data/log paths, wrapped in `try/finally` `SET MULTI_USER WITH ROLLBACK IMMEDIATE` so a failed restore cannot leave the database stuck in `SINGLE_USER`.
+   - Connections default to `Encrypt=True;TrustServerCertificate=False`; self-signed lab servers require explicit `-TrustServerCertificate` opt-in.
+   - All T-SQL uses parameterized `NVarChar(4000)` inputs with `QUOTENAME(@dbName)` inside `sys.sp_executesql` — preventing SQL injection.

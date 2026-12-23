@@ -303,6 +303,95 @@ public partial class RequestsPersistentSource
             .ToList();
     }
 
+    private static readonly string[] NonExecutedRequestStatuses =
+    {
+        DeploymentRequestStatus.Pending.ToString(),
+        DeploymentRequestStatus.Cancelled.ToString(),
+        DeploymentRequestStatus.Cancelling.ToString()
+    };
+
+    private sealed record ProvisionedDefinitionRow(
+        int DeploymentRequestId,
+        int Ordinal,
+        int ProjectId,
+        int ComponentId,
+        string? RequestProject,
+        string? RequestDetails,
+        string? ProjectJson,
+        string? DefinitionJson);
+
+    private static List<ProvisionedDefinitionRow> QueryProvisionedDefinitions(
+        IDeploymentContext context,
+        int environmentId,
+        int? componentIdFilter = null,
+        bool newestFirst = false)
+    {
+        if (!HasQueryableSet(context.Environments)
+            || !HasQueryableSet(context.DeploymentRequestDefinitions)
+            || !HasQueryableSet(context.DeploymentRequests))
+        {
+            return new List<ProvisionedDefinitionRow>();
+        }
+
+        var envName = context.Environments.AsNoTracking()
+            .Where(e => e.Id == environmentId)
+            .Select(e => e.Name)
+            .SingleOrDefault();
+        if (string.IsNullOrWhiteSpace(envName))
+            return new List<ProvisionedDefinitionRow>();
+
+        var query =
+            from d in context.DeploymentRequestDefinitions.AsNoTracking()
+            join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
+            where r.Environment == envName
+                  && !d.IsSkipped
+                  && !NonExecutedRequestStatuses.Contains(r.Status)
+                  && (!componentIdFilter.HasValue || d.ComponentId == componentIdFilter.Value)
+            select new ProvisionedDefinitionRow(
+                d.DeploymentRequestId,
+                d.Ordinal,
+                d.ProjectId,
+                d.ComponentId,
+                r.Project,
+                r.RequestDetails,
+                d.ProjectJson,
+                d.DefinitionJson);
+
+        var ordered = newestFirst
+            ? query.OrderByDescending(x => x.DeploymentRequestId).ThenBy(x => x.Ordinal)
+            : query.OrderBy(x => x.DeploymentRequestId).ThenBy(x => x.Ordinal);
+
+        return ordered
+            .ToList()
+            .Where(row => IsProvisionRequestForEnvironment(row.RequestDetails, environmentId))
+            .ToList();
+    }
+
+    private static bool IsProvisionRequestForEnvironment(string? requestDetails, int environmentId)
+    {
+        var expectedEnvId = TryGetExpectedEphemeralEnvironmentId(requestDetails);
+        if (expectedEnvId.HasValue && expectedEnvId.Value != environmentId)
+            return false;
+
+        return !IsDestroyRequestXml(requestDetails)
+            && !IsValidationOnlyRequestXml(requestDetails);
+    }
+
+    private static T? TryDeserializeJson<T>(string? json) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return null;
+
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<T>(json);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
     public IReadOnlyList<int> GetProvisionedComponentIdsForEnvironment(int environmentId)
     {
         if (environmentId <= 0)
@@ -337,19 +426,23 @@ public partial class RequestsPersistentSource
             }
         }
 
-        foreach (var item in (
+        var receiptRows = (
             from r in context.TerraformDeploymentReceipts.AsNoTracking()
             where r.EnvironmentId == environmentId && r.Operation != "Destroy"
             join req in context.DeploymentRequests.AsNoTracking() on r.DeploymentRequestId equals req.Id into reqGroup
             from req in reqGroup.DefaultIfEmpty()
             orderby r.DeploymentResultId
-            select new { r.ComponentId, r.ProjectName, RequestProject = req != null ? req.Project : null }))
-        {
-            var project = !string.IsNullOrWhiteSpace(item.ProjectName) ? item.ProjectName : item.RequestProject;
-            AddOccurrence(item.ComponentId, project);
-        }
+            select new
+            {
+                r.DeploymentRequestId,
+                r.DeploymentResultId,
+                r.ComponentId,
+                r.ProjectName,
+                RequestProject = req != null ? req.Project : null
+            })
+            .ToList();
 
-        foreach (var item in (
+        var provenanceRows = (
             from p in context.TerraformInventoryProvenance.AsNoTracking()
             where p.EnvironmentId == environmentId
             join res in context.DeploymentResults.AsNoTracking() on p.LastSeenResultId equals res.Id into resGroup
@@ -360,48 +453,55 @@ public partial class RequestsPersistentSource
             select new
             {
                 p.ComponentId,
-                ResultProject = res != null ? res.DeploymentRequest.Project : null,
+                p.FirstSeenResultId,
+                ResultRequestId = res != null && res.DeploymentRequest != null ? (int?)res.DeploymentRequest.Id : null,
+                ReceiptRequestId = rec != null ? (int?)rec.DeploymentRequestId : null,
+                ResultProject = res != null && res.DeploymentRequest != null ? res.DeploymentRequest.Project : null,
                 ReceiptProject = rec != null ? rec.ProjectName : null
-            }))
+            })
+            .ToList();
+
+        var definitionRows = QueryProvisionedDefinitions(context, environmentId);
+        var powerShellRows = definitionRows
+            .Where(row => TryDeserializeJson<ComponentApiModel>(row.DefinitionJson)?.ComponentType == ComponentType.PowerShell)
+            .ToList();
+
+        if (powerShellRows.Count == 0)
         {
-            var project = !string.IsNullOrWhiteSpace(item.ResultProject) ? item.ResultProject : item.ReceiptProject;
-            AddOccurrence(item.ComponentId, project);
+            foreach (var item in receiptRows)
+                AddOccurrence(item.ComponentId, !string.IsNullOrWhiteSpace(item.ProjectName) ? item.ProjectName : item.RequestProject);
+            foreach (var item in provenanceRows)
+                AddOccurrence(item.ComponentId, !string.IsNullOrWhiteSpace(item.ResultProject) ? item.ResultProject : item.ReceiptProject);
+            return orderedIds;
         }
 
-        if (HasQueryableSet(context.Environments)
-            && HasQueryableSet(context.DeploymentRequestDefinitions)
-            && HasQueryableSet(context.DeploymentRequests))
+        var ordinalLookup = definitionRows
+            .GroupBy(d => (d.DeploymentRequestId, d.ComponentId))
+            .ToDictionary(g => g.Key, g => g.Min(x => x.Ordinal));
+
+        var chronological = new List<(int RequestId, int SecondaryOrder, int ComponentId, string? Project)>();
+        foreach (var item in receiptRows)
         {
-            var envName = context.Environments.AsNoTracking()
-                .Where(e => e.Id == environmentId)
-                .Select(e => e.Name)
-                .SingleOrDefault();
-            if (!string.IsNullOrWhiteSpace(envName))
-            {
-                var definitionRows = (
-                    from d in context.DeploymentRequestDefinitions.AsNoTracking()
-                    join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
-                    where r.Environment == envName && !d.IsSkipped && r.Status != "Cancelled"
-                    orderby d.DeploymentRequestId, d.Ordinal
-                    select new { d.ComponentId, r.Project, r.RequestDetails, d.DefinitionJson })
-                    .ToList();
+            var project = !string.IsNullOrWhiteSpace(item.ProjectName) ? item.ProjectName : item.RequestProject;
+            var secondary = ordinalLookup.TryGetValue((item.DeploymentRequestId, item.ComponentId), out var ord)
+                ? ord
+                : item.DeploymentResultId;
+            chronological.Add((item.DeploymentRequestId, secondary, item.ComponentId, project));
+        }
+        foreach (var item in powerShellRows)
+        {
+            chronological.Add((item.DeploymentRequestId, item.Ordinal, item.ComponentId, item.RequestProject));
+        }
+        foreach (var item in provenanceRows)
+        {
+            var project = !string.IsNullOrWhiteSpace(item.ResultProject) ? item.ResultProject : item.ReceiptProject;
+            var reqId = item.ResultRequestId ?? item.ReceiptRequestId ?? int.MaxValue;
+            chronological.Add((reqId, item.FirstSeenResultId, item.ComponentId, project));
+        }
 
-                foreach (var row in definitionRows)
-                {
-                    var expectedEnvId = TryGetExpectedEphemeralEnvironmentId(row.RequestDetails);
-                    if (expectedEnvId.HasValue && expectedEnvId.Value != environmentId)
-                        continue;
-
-                    if (IsDestroyRequestXml(row.RequestDetails) || IsValidationOnlyRequestXml(row.RequestDetails))
-                        continue;
-
-                    var component = System.Text.Json.JsonSerializer.Deserialize<ComponentApiModel>(row.DefinitionJson);
-                    if (component?.ComponentType == ComponentType.PowerShell)
-                    {
-                        AddOccurrence(row.ComponentId, row.Project);
-                    }
-                }
-            }
+        foreach (var entry in chronological.OrderBy(e => e.RequestId).ThenBy(e => e.SecondaryOrder))
+        {
+            AddOccurrence(entry.ComponentId, entry.Project);
         }
 
         return orderedIds;
@@ -426,9 +526,7 @@ public partial class RequestsPersistentSource
         {
             var proj = !string.IsNullOrWhiteSpace(item.ProjectName) ? item.ProjectName : item.RequestProject;
             if (!string.IsNullOrWhiteSpace(proj) && seen.Add(proj))
-            {
                 projects.Add(proj);
-            }
         }
 
         foreach (var item in (
@@ -447,46 +545,17 @@ public partial class RequestsPersistentSource
         {
             var proj = !string.IsNullOrWhiteSpace(item.ResultProject) ? item.ResultProject : item.ReceiptProject;
             if (!string.IsNullOrWhiteSpace(proj) && seen.Add(proj))
-            {
                 projects.Add(proj);
-            }
         }
 
-        if (HasQueryableSet(context.Environments)
-            && HasQueryableSet(context.DeploymentRequestDefinitions)
-            && HasQueryableSet(context.DeploymentRequests))
+        foreach (var row in QueryProvisionedDefinitions(context, environmentId, componentIdFilter: componentId))
         {
-            var envName = context.Environments.AsNoTracking()
-                .Where(e => e.Id == environmentId)
-                .Select(e => e.Name)
-                .SingleOrDefault();
-            if (!string.IsNullOrWhiteSpace(envName))
+            var component = TryDeserializeJson<ComponentApiModel>(row.DefinitionJson);
+            if (component?.ComponentType == ComponentType.PowerShell
+                && !string.IsNullOrWhiteSpace(row.RequestProject)
+                && seen.Add(row.RequestProject))
             {
-                var definitionRows = (
-                    from d in context.DeploymentRequestDefinitions.AsNoTracking()
-                    join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
-                    where r.Environment == envName && d.ComponentId == componentId && !d.IsSkipped && r.Status != "Cancelled"
-                    orderby d.DeploymentRequestId, d.Ordinal
-                    select new { r.Project, r.RequestDetails, d.DefinitionJson })
-                    .ToList();
-
-                foreach (var row in definitionRows)
-                {
-                    var expectedEnvId = TryGetExpectedEphemeralEnvironmentId(row.RequestDetails);
-                    if (expectedEnvId.HasValue && expectedEnvId.Value != environmentId)
-                        continue;
-
-                    if (IsDestroyRequestXml(row.RequestDetails) || IsValidationOnlyRequestXml(row.RequestDetails))
-                        continue;
-
-                    var component = System.Text.Json.JsonSerializer.Deserialize<ComponentApiModel>(row.DefinitionJson);
-                    if (component?.ComponentType == ComponentType.PowerShell
-                        && !string.IsNullOrWhiteSpace(row.Project)
-                        && seen.Add(row.Project))
-                    {
-                        projects.Add(row.Project);
-                    }
-                }
+                projects.Add(row.RequestProject);
             }
         }
 
@@ -499,33 +568,22 @@ public partial class RequestsPersistentSource
             return Array.Empty<(ProjectApiModel, ComponentApiModel)>();
 
         using var context = _contextFactory.GetContext();
-        var envName = context.Environments.AsNoTracking()
-            .Where(e => e.Id == environmentId)
-            .Select(e => e.Name)
-            .SingleOrDefault();
-        if (string.IsNullOrWhiteSpace(envName))
-            return Array.Empty<(ProjectApiModel, ComponentApiModel)>();
-
-        var rows = (
-            from d in context.DeploymentRequestDefinitions.AsNoTracking()
-            join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
-            where r.Environment == envName && !d.IsSkipped
-            orderby d.DeploymentRequestId descending, d.Ordinal
-            select new { r.RequestDetails, d.ProjectId, d.ComponentId, d.ProjectJson, d.DefinitionJson })
-            .ToList();
-
         var results = new List<(ProjectApiModel Project, ComponentApiModel Component)>();
         var seen = new HashSet<(int ProjectId, int ComponentId)>();
-        foreach (var row in rows)
-        {
-            if (IsDestroyRequestXml(row.RequestDetails) || IsValidationOnlyRequestXml(row.RequestDetails))
-                continue;
 
-            var component = System.Text.Json.JsonSerializer.Deserialize<ComponentApiModel>(row.DefinitionJson)!;
-            if ((component.ComponentType == ComponentType.Terraform || component.ComponentType == ComponentType.PowerShell)
-                && seen.Add((row.ProjectId, row.ComponentId)))
+        foreach (var row in QueryProvisionedDefinitions(context, environmentId, newestFirst: true))
+        {
+            var component = TryDeserializeJson<ComponentApiModel>(row.DefinitionJson);
+            if (component is null
+                || (component.ComponentType != ComponentType.Terraform && component.ComponentType != ComponentType.PowerShell)
+                || !seen.Add((row.ProjectId, row.ComponentId)))
             {
-                var project = System.Text.Json.JsonSerializer.Deserialize<ProjectApiModel>(row.ProjectJson)!;
+                continue;
+            }
+
+            var project = TryDeserializeJson<ProjectApiModel>(row.ProjectJson);
+            if (project is not null)
+            {
                 results.Add((project, component));
             }
         }
@@ -601,14 +659,24 @@ public partial class RequestsPersistentSource
             .Select(r => r.DeploymentRequestId)
             .ToHashSet();
 
+        var powerShellRequestIds = QueryProvisionedDefinitions(context, environmentId)
+            .Where(row => (projectName == null || string.Equals(row.RequestProject, projectName, StringComparison.OrdinalIgnoreCase))
+                && TryDeserializeJson<ComponentApiModel>(row.DefinitionJson)?.ComponentType == ComponentType.PowerShell)
+            .Select(row => row.DeploymentRequestId)
+            .ToHashSet();
+
+        var explicitRequestIds = receiptComponentMapByRequestId.Keys
+            .Concat(powerShellRequestIds)
+            .ToHashSet();
+
         var candidateRequests = context.DeploymentRequests.AsNoTracking()
             .Where(r => r.Environment == env.Name &&
                         r.RequestDetails != null &&
                         r.RequestDetails != "" &&
                         (projectName == null || r.Project == projectName) &&
-                        (receiptComponentMapByRequestId.Count > 0
-                            ? receiptComponentMapByRequestId.Keys.Contains(r.Id)
-                            : (r.Status != "Cancelled" && !otherIncarnationRequestIds.Contains(r.Id))))
+                        (explicitRequestIds.Count > 0
+                            ? explicitRequestIds.Contains(r.Id)
+                            : (!NonExecutedRequestStatuses.Contains(r.Status) && !otherIncarnationRequestIds.Contains(r.Id))))
             .OrderBy(r => r.Id)
             .Select(r => new { r.Id, r.RequestDetails, Components = r.Components ?? "" })
             .ToList();
@@ -616,18 +684,22 @@ public partial class RequestsPersistentSource
         var merged = new Dictionary<string, RequestProperty>(StringComparer.OrdinalIgnoreCase);
         foreach (var req in candidateRequests)
         {
-            if (IsDestroyRequestXml(req.RequestDetails))
+            if (!IsProvisionRequestForEnvironment(req.RequestDetails, environmentId))
                 continue;
 
-            var compMap = receiptComponentMapByRequestId.TryGetValue(req.Id, out var rcMap)
-                ? rcMap
+            var hasTerraformReceipt = receiptComponentMapByRequestId.TryGetValue(req.Id, out var rcMap);
+            var preserveUnscopedForPowerShell = powerShellRequestIds.Contains(req.Id) || !hasTerraformReceipt;
+
+            var compMap = hasTerraformReceipt
+                ? rcMap!
                 : req.Components.Split('|', StringSplitOptions.RemoveEmptyEntries)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(c => c, c => new HashSet<string>(StringComparer.OrdinalIgnoreCase) { c }, StringComparer.OrdinalIgnoreCase);
             var targetComponents = compMap.Values.SelectMany(v => v).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var existingKey in merged.Keys.ToList())
             {
-                if (targetComponents.Contains(existingKey[..existingKey.LastIndexOf(':')]))
+                var existingColon = existingKey.LastIndexOf(':');
+                if (existingColon > 0 && targetComponents.Contains(existingKey[..existingColon]))
                     merged.Remove(existingKey);
             }
 
@@ -652,22 +724,85 @@ public partial class RequestsPersistentSource
                             explicitScopedKeysInReq.Add(scopedName);
                         }
                     }
+                    else if (preserveUnscopedForPowerShell)
+                    {
+                        merged[name] = new RequestProperty { PropertyName = name, PropertyValue = val, IsSensitive = isSens };
+                    }
                 }
                 else
                 {
-                    foreach (var comp in targetComponents)
+                    if (hasTerraformReceipt)
                     {
-                        var scopedName = $"{comp}:{name}";
-                        if (!explicitScopedKeysInReq.Contains(scopedName))
+                        foreach (var comp in targetComponents)
                         {
-                            merged[scopedName] = new RequestProperty { PropertyName = scopedName, PropertyValue = val, IsSensitive = isSens };
+                            var scopedName = $"{comp}:{name}";
+                            if (!explicitScopedKeysInReq.Contains(scopedName))
+                            {
+                                merged[scopedName] = new RequestProperty { PropertyName = scopedName, PropertyValue = val, IsSensitive = isSens };
+                            }
                         }
+                    }
+
+                    if (preserveUnscopedForPowerShell)
+                    {
+                        merged[name] = new RequestProperty { PropertyName = name, PropertyValue = val, IsSensitive = isSens };
                     }
                 }
             }
         }
 
         return merged.Values.ToList();
+    }
+
+    public DeploymentRequestApiModel? FindLatestNonDestroyPowerShellProvisionRequest(
+        string environmentName,
+        string? projectName = null,
+        int? ephemeralEnvironmentId = null)
+    {
+        if (string.IsNullOrWhiteSpace(environmentName))
+            return null;
+
+        using var context = _contextFactory.GetContext();
+        var candidates = context.DeploymentRequests
+            .AsNoTracking()
+            .Where(r => r.Environment == environmentName &&
+                        !r.IsProd &&
+                        (projectName == null || r.Project == projectName) &&
+                        !NonExecutedRequestStatuses.Contains(r.Status))
+            .OrderByDescending(r => r.Id)
+            .ToList();
+
+        foreach (var candidate in candidates)
+        {
+            if (ephemeralEnvironmentId.HasValue)
+            {
+                var expectedEnvId = TryGetExpectedEphemeralEnvironmentId(candidate.RequestDetails);
+                if (expectedEnvId.HasValue && expectedEnvId.Value != ephemeralEnvironmentId.Value)
+                    continue;
+            }
+
+            if (IsDestroyRequestXml(candidate.RequestDetails)
+                || IsValidationOnlyRequestXml(candidate.RequestDetails)
+                || string.IsNullOrWhiteSpace(candidate.BuildNumber)
+                || !HasUsableArtifactBuildMetadata(candidate.BuildUri, candidate.DropLocation))
+            {
+                continue;
+            }
+
+            return new DeploymentRequestApiModel
+            {
+                Id = candidate.Id,
+                Project = candidate.Project,
+                EnvironmentName = candidate.Environment,
+                Status = candidate.Status,
+                BuildUri = candidate.BuildUri,
+                DropLocation = candidate.DropLocation,
+                BuildNumber = candidate.BuildNumber,
+                RequestDetails = candidate.RequestDetails
+            };
+        }
+
+        return null;
     }
 
     public DeploymentRequestApiModel? GetLatestAppliedRequestForEnvironment(

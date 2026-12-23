@@ -68,8 +68,8 @@ if ($DOrcIsEphemeral -ine 'true') {
 }
 
 if ([string]::IsNullOrWhiteSpace($DOrcEphemeralEnvironmentSlug) -or
-    $DOrcEphemeralEnvironmentSlug -cnotmatch '^[a-z0-9][a-z0-9-]{1,48}$') {
-    throw "Invalid DOrcEphemeralEnvironmentSlug '$DOrcEphemeralEnvironmentSlug'. Expected ^[a-z0-9][a-z0-9-]{1,48}$."
+    $DOrcEphemeralEnvironmentSlug -cnotmatch '^[a-z0-9][a-z0-9-]{0,47}$') {
+    throw "Invalid DOrcEphemeralEnvironmentSlug '$DOrcEphemeralEnvironmentSlug'. Expected ^[a-z0-9][a-z0-9-]{0,47}$."
 }
 
 $normalizedTarget = $TargetHostName.Trim()
@@ -77,7 +77,46 @@ if ([string]::IsNullOrWhiteSpace($normalizedTarget)) {
     throw 'TargetHostName must not be empty.'
 }
 
-$targetShortName = $normalizedTarget.Split('.')[0]
+function Get-CanonicalVmHostIdentifiers {
+    param(
+        [Parameter(Mandatory)][string]$RawHost,
+        [Parameter()][bool]$IncludeLocalHost = $false
+    )
+
+    $candidate = $RawHost.Trim().Trim('[', ']')
+    $identifiers = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+
+    if (-not [string]::IsNullOrWhiteSpace($candidate)) {
+        [void]$identifiers.Add($candidate)
+        if ($candidate -notmatch '^\d{1,3}(\.\d{1,3}){3}$' -and $candidate -notmatch ':') {
+            $short = $candidate.Split('.')[0]
+            if (-not [string]::IsNullOrWhiteSpace($short)) {
+                [void]$identifiers.Add($short)
+            }
+        }
+    }
+
+    $loopbackValues = @('localhost', '127.0.0.1', '::1', '.')
+    if ($IncludeLocalHost -or ($loopbackValues -contains $candidate.ToLowerInvariant())) {
+        if (-not [string]::IsNullOrWhiteSpace($env:COMPUTERNAME)) {
+            [void]$identifiers.Add($env:COMPUTERNAME.Trim())
+        }
+        try {
+            $dnsHost = [System.Net.Dns]::GetHostEntry('').HostName
+            if (-not [string]::IsNullOrWhiteSpace($dnsHost)) {
+                [void]$identifiers.Add($dnsHost.Trim())
+                [void]$identifiers.Add($dnsHost.Trim().Split('.')[0])
+            }
+        }
+        catch {
+            # Best-effort FQDN resolution
+        }
+    }
+
+    return $identifiers
+}
+
+$targetHostIds = Get-CanonicalVmHostIdentifiers -RawHost $normalizedTarget -IncludeLocalHost ([bool]$UseLocalExecution)
 $sharedHosts = @()
 if (-not [string]::IsNullOrWhiteSpace($DOrcInheritedSharedHostNames)) {
     $sharedHosts = $DOrcInheritedSharedHostNames -split '[,;]' |
@@ -86,10 +125,17 @@ if (-not [string]::IsNullOrWhiteSpace($DOrcInheritedSharedHostNames)) {
 }
 
 foreach ($sharedHost in $sharedHosts) {
-    $sharedShortName = $sharedHost.Split('.')[0]
-    if ($normalizedTarget -ieq $sharedHost -or $targetShortName -ieq $sharedShortName) {
-        throw "Refusing to mutate shared host '$TargetHostName': listed in DOrcInheritedSharedHostNames ('$DOrcInheritedSharedHostNames')."
+    $sharedHostIds = Get-CanonicalVmHostIdentifiers -RawHost $sharedHost
+    if ($targetHostIds.Overlaps($sharedHostIds)) {
+        throw "Refusing to mutate shared host '$TargetHostName' (UseLocalExecution=$UseLocalExecution): matches inherited shared host '$sharedHost' in DOrcInheritedSharedHostNames ('$DOrcInheritedSharedHostNames')."
     }
+}
+
+$effectiveHostHeader = if (-not [string]::IsNullOrWhiteSpace($HostHeader)) {
+    $HostHeader.Trim()
+}
+else {
+    "$DOrcEphemeralEnvironmentSlug.ephemeral.local"
 }
 
 $siteName = "ephemeral-$DOrcEphemeralEnvironmentSlug"
@@ -116,14 +162,29 @@ $workloadScript = {
     Set-StrictMode -Version Latest
     $ErrorActionPreference = 'Stop'
 
+    function Assert-NotReparsePoint {
+        param([Parameter(Mandatory)][string]$PathToCheck)
+
+        if (Test-Path -LiteralPath $PathToCheck) {
+            $attrs = [System.IO.File]::GetAttributes($PathToCheck)
+            if (($attrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Security guard triggered: '$PathToCheck' is a symlink or reparse point."
+            }
+        }
+    }
+
     $fullRoot = [System.IO.Path]::GetFullPath($RootDir).TrimEnd('\', '/')
     $fullRootWithSep = $fullRoot + [System.IO.Path]::DirectorySeparatorChar
     $appRoot = [System.IO.Path]::GetFullPath((Join-Path $fullRoot $Slug))
+    $appRootWithSep = $appRoot.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
 
     if (-not $appRoot.StartsWith($fullRootWithSep, [System.StringComparison]::OrdinalIgnoreCase) -or
         $appRoot -ieq $fullRoot) {
         throw "Path traversal guard triggered: '$appRoot' is not strictly inside '$fullRoot'."
     }
+
+    Assert-NotReparsePoint -PathToCheck $fullRoot
+    Assert-NotReparsePoint -PathToCheck $appRoot
 
     Import-Module WebAdministration -ErrorAction Stop
 
@@ -131,12 +192,15 @@ $workloadScript = {
         if (-not (Test-Path -LiteralPath $appRoot -PathType Container)) {
             [void](New-Item -Path $appRoot -ItemType Directory -Force)
         }
+        Assert-NotReparsePoint -PathToCheck $appRoot
 
         if (-not [string]::IsNullOrWhiteSpace($PackagePath)) {
-            if (-not (Test-Path -LiteralPath $PackagePath)) {
+            if (-not (Test-Path -LiteralPath $PackagePath -PathType Container)) {
                 throw "AppPackagePath '$PackagePath' was not found on host '$env:COMPUTERNAME'."
             }
-            Copy-Item -Path (Join-Path $PackagePath '*') -Destination $appRoot -Recurse -Force
+            Get-ChildItem -LiteralPath $PackagePath -Force | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination $appRoot -Recurse -Force
+            }
         }
 
         if (-not (Test-Path -LiteralPath "IIS:\AppPools\$AppPoolName")) {
@@ -152,9 +216,7 @@ $workloadScript = {
                 PhysicalPath    = $appRoot
                 ApplicationPool = $AppPoolName
                 Port            = $Port
-            }
-            if (-not [string]::IsNullOrWhiteSpace($HostHeaderValue)) {
-                $siteParams['HostHeader'] = $HostHeaderValue
+                HostHeader      = $HostHeaderValue
             }
             [void](New-Website @siteParams)
         }
@@ -168,15 +230,26 @@ $workloadScript = {
         }
 
         if (-not [string]::IsNullOrWhiteSpace($SvcBinaryPath)) {
-            $resolvedBin = if ([System.IO.Path]::IsPathRooted($SvcBinaryPath)) {
+            $candidateBin = if ([System.IO.Path]::IsPathRooted($SvcBinaryPath)) {
                 $SvcBinaryPath
             } else {
                 Join-Path $appRoot $SvcBinaryPath
             }
+            $resolvedBin = [System.IO.Path]::GetFullPath($candidateBin)
 
+            if (-not $resolvedBin.StartsWith($appRootWithSep, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "ServiceBinaryPath '$SvcBinaryPath' resolves to '$resolvedBin', which is outside '$appRoot'."
+            }
+            if (-not (Test-Path -LiteralPath $resolvedBin -PathType Leaf)) {
+                throw "Resolved ServiceBinaryPath '$resolvedBin' does not exist."
+            }
+            Assert-NotReparsePoint -PathToCheck $appRoot
+            Assert-NotReparsePoint -PathToCheck $resolvedBin
+
+            $quotedBinPath = "`"$resolvedBin`""
             $existingSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
             if (-not $existingSvc) {
-                [void](New-Service -Name $ServiceName -BinaryPathName $resolvedBin -DisplayName $ServiceName -StartupType Manual)
+                [void](New-Service -Name $ServiceName -BinaryPathName $quotedBinPath -DisplayName $ServiceName -StartupType Manual)
             }
             $svc = Get-Service -Name $ServiceName
             if ($svc.Status -ne 'Running') {
@@ -184,7 +257,7 @@ $workloadScript = {
             }
         }
 
-        Write-Output "[DOrc Ephemeral VM] Provisioned site '$SiteName' (pool '$AppPoolName') at '$appRoot' on '$env:COMPUTERNAME'."
+        Write-Output "[DOrc Ephemeral VM] Provisioned site '$SiteName' (pool '$AppPoolName', hostHeader '$HostHeaderValue', port $Port) at '$appRoot' on '$env:COMPUTERNAME'."
     }
     elseif ($Operation -eq 'destroy') {
         $existingSvc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
@@ -192,7 +265,22 @@ $workloadScript = {
             if ($existingSvc.Status -ne 'Stopped') {
                 Stop-Service -Name $ServiceName -Force -ErrorAction Stop
             }
-            & sc.exe delete $ServiceName | Out-Null
+            $scOutput = & sc.exe delete $ServiceName 2>&1
+            $scExit = $LASTEXITCODE
+            if ($scExit -ne 0 -and $scExit -ne 1060) {
+                throw "sc.exe delete '$ServiceName' failed with exit code ${scExit}: $($scOutput -join ' ')"
+            }
+
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                if (-not (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)) {
+                    break
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+                throw "Windows Service '$ServiceName' still exists after sc.exe delete."
+            }
             Write-Output "[DOrc Ephemeral VM] Removed Windows Service '$ServiceName'."
         }
 
@@ -213,6 +301,8 @@ $workloadScript = {
         }
 
         if (Test-Path -LiteralPath $appRoot -PathType Container) {
+            Assert-NotReparsePoint -PathToCheck $fullRoot
+            Assert-NotReparsePoint -PathToCheck $appRoot
             Remove-Item -LiteralPath $appRoot -Recurse -Force
             Write-Output "[DOrc Ephemeral VM] Removed directory '$appRoot'."
         }
@@ -234,7 +324,7 @@ $argList = @(
     $appPoolName,
     $serviceName,
     $SitePort,
-    $HostHeader,
+    $effectiveHostHeader,
     $AppPackagePath,
     $ServiceBinaryPath
 )
@@ -242,6 +332,8 @@ $argList = @(
 $isLocal = $UseLocalExecution -or
     $normalizedTarget -ieq 'localhost' -or
     $normalizedTarget -eq '127.0.0.1' -or
+    $normalizedTarget -eq '::1' -or
+    $normalizedTarget -eq '.' -or
     $normalizedTarget -ieq $env:COMPUTERNAME
 
 if ($isLocal) {

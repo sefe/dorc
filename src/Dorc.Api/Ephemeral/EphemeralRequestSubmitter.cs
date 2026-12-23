@@ -318,6 +318,15 @@ namespace Dorc.Api.Ephemeral
                 submission.EnvironmentName,
                 submission.Project.ProjectName,
                 nonCatalogComponentId);
+            if (priorRequest is null &&
+                submission.Components.Any(c => c.ComponentType == ComponentType.PowerShell))
+            {
+                priorRequest = _requestsPersistentSource.FindLatestNonDestroyPowerShellProvisionRequest(
+                    submission.EnvironmentName,
+                    submission.Project.ProjectName,
+                    submission.EnvironmentId > 0 ? submission.EnvironmentId : null);
+            }
+
             if (priorRequest is not null)
             {
                 _requestsPersistentSource.BackfillRequestBuildMetadata(

@@ -31,6 +31,8 @@ namespace Dorc.Monitor.RequestProcessors
         private readonly IConfigurationSettings? _configurationSettings;
         private readonly IComponentsPersistentSource _componentsPersistentSource;
         private readonly IEphemeralLifecycleFinalizer _ephemeralLifecycleFinalizer;
+        private readonly IServersPersistentSource? _serversPersistentSource;
+        private readonly IDatabasesPersistentSource? _databasesPersistentSource;
 
         public PendingRequestProcessor(
             ILoggerFactory loggerFactory,
@@ -46,7 +48,9 @@ namespace Dorc.Monitor.RequestProcessors
             IGitHubArtifactDownloader gitHubArtifactDownloader,
             IEphemeralLifecycleFinalizer ephemeralLifecycleFinalizer,
             IConfigurationSettings? configurationSettings = null,
-            IComponentsPersistentSource? componentsPersistentSource = null)
+            IComponentsPersistentSource? componentsPersistentSource = null,
+            IServersPersistentSource? serversPersistentSource = null,
+            IDatabasesPersistentSource? databasesPersistentSource = null)
         {
             ArgumentNullException.ThrowIfNull(ephemeralLifecycleFinalizer);
             _loggerFactory = loggerFactory;
@@ -56,6 +60,8 @@ namespace Dorc.Monitor.RequestProcessors
             _ephemeralLifecycleFinalizer = ephemeralLifecycleFinalizer;
             _configurationSettings = configurationSettings;
             _componentsPersistentSource = componentsPersistentSource!;
+            _serversPersistentSource = serversPersistentSource;
+            _databasesPersistentSource = databasesPersistentSource;
             this.logger = _loggerFactory.CreateLogger<PendingRequestProcessor>();
 
             this.componentProcessor = componentProcessor;
@@ -187,16 +193,20 @@ namespace Dorc.Monitor.RequestProcessors
 
                         var deploymentRequestStatus = DeploymentRequestStatus.Completed;
                         isDestroyRequest = IsDestroyRequest(requestDetail, environment);
-                        if (isDestroyRequest && (!environment.IsEphemeral || environment.EnvironmentIsProd || requestToExecute.Request.IsProd))
+                        if (isDestroyRequest &&
+                            (!environment.IsEphemeral ||
+                             environment.EnvironmentIsProd ||
+                             requestToExecute.Request.IsProd ||
+                             EphemeralEnvironmentPolicy.IsBlockedProductionTier(environment.EnvironmentTier)))
                         {
-                            logger.LogError("Terraform Destroy is only permitted on non-production ephemeral environments.");
+                            logger.LogError("Destroy is only permitted on non-production ephemeral environments.");
                             CancelPendingDeploymentResults(requestToExecute.Request.Id, DeploymentRequestStatus.Failed);
                             var failedTime = DateTimeOffset.Now;
                             requestsPersistentSource.SetRequestCompletionStatus(
                                 requestToExecute.Request.Id,
                                 DeploymentRequestStatus.Failed,
                                 failedTime,
-                                "Terraform Destroy is only permitted on non-production ephemeral environments.");
+                                "Destroy is only permitted on non-production ephemeral environments.");
                             requestToExecute.Request.Status = DeploymentRequestStatus.Failed.ToString();
                             requestToExecute.Request.CompletedTime = failedTime;
                             return;
@@ -240,7 +250,22 @@ namespace Dorc.Monitor.RequestProcessors
 
                         if (!orderedNonSkippedComponents.Any())
                         {
-                            logger.LogWarning($"No non-skipped components are found for the request with id '{requestToExecute.Request.Id}'.");
+                            var hasPlannedDestroyComponents = isDestroyRequest && requestDetail.Components is { Count: > 0 };
+                            string? completionMessage = null;
+                            if (hasPlannedDestroyComponents)
+                            {
+                                deploymentRequestStatus = DeploymentRequestStatus.Failed;
+                                completionMessage = "Destroy request planned components could not be resolved for execution.";
+                                logger.LogError(
+                                    "Destroy request {RequestId} planned {PlannedCount} component(s), but 0 non-skipped components were resolved; failing closed.",
+                                    requestToExecute.Request.Id,
+                                    requestDetail.Components.Count);
+                                CancelPendingDeploymentResults(requestToExecute.Request.Id, DeploymentRequestStatus.Failed);
+                            }
+                            else
+                            {
+                                logger.LogWarning($"No non-skipped components are found for the request with id '{requestToExecute.Request.Id}'.");
+                            }
 
                             var completedTime = DateTimeOffset.Now;
 
@@ -249,7 +274,8 @@ namespace Dorc.Monitor.RequestProcessors
                             requestsPersistentSource.SetRequestCompletionStatus(
                                 requestToExecute.Request.Id,
                                 deploymentRequestStatus,
-                                completedTime);
+                                completedTime,
+                                completionMessage);
                             requestToExecute.Request.Status = deploymentRequestStatus.ToString();
                             requestToExecute.Request.CompletedTime = completedTime;
 
@@ -291,12 +317,27 @@ namespace Dorc.Monitor.RequestProcessors
 
                         var orderedEnabledNonSkippedComponents = orderedNonSkippedComponents
                             .Where(component => isDestroyRequest
-                                ? component.ComponentType == ComponentType.Terraform
-                                : component.IsEnabled);
+                                ? IsDestroyExecutableComponentType(component.ComponentType)
+                                : component.IsEnabled)
+                            .ToList();
 
                         if (!orderedEnabledNonSkippedComponents.Any())
                         {
-                            logger.LogWarning($"No enabled non-skipped components are found for the request with id '{requestToExecute.Request.Id}'.");
+                            string? completionMessage = null;
+                            if (isDestroyRequest)
+                            {
+                                deploymentRequestStatus = DeploymentRequestStatus.Failed;
+                                completionMessage = "Destroy request had planned components, but none were executable for teardown.";
+                                logger.LogError(
+                                    "Destroy request {RequestId} had {PlannedCount} planned component(s), but filtering left 0 executable components; failing closed.",
+                                    requestToExecute.Request.Id,
+                                    orderedNonSkippedComponents.Count);
+                                CancelPendingDeploymentResults(requestToExecute.Request.Id, DeploymentRequestStatus.Failed);
+                            }
+                            else
+                            {
+                                logger.LogWarning($"No enabled non-skipped components are found for the request with id '{requestToExecute.Request.Id}'.");
+                            }
 
                             var completedTime = DateTimeOffset.Now;
 
@@ -305,7 +346,8 @@ namespace Dorc.Monitor.RequestProcessors
                             requestsPersistentSource.SetRequestCompletionStatus(
                                 requestToExecute.Request.Id,
                                 deploymentRequestStatus,
-                                completedTime);
+                                completedTime,
+                                completionMessage);
                             requestToExecute.Request.Status = deploymentRequestStatus.ToString();
                             requestToExecute.Request.CompletedTime = completedTime;
 
@@ -328,6 +370,7 @@ namespace Dorc.Monitor.RequestProcessors
                         if (environment.IsEphemeral)
                         {
                             ComponentProcessor.ApplyEphemeralPropertyInvariants(commonProperties);
+                            ApplyAuthoritativeInheritedSharedHostNames(commonProperties, environment);
                         }
                         if (isDestroyRequest)
                         {
@@ -363,7 +406,7 @@ namespace Dorc.Monitor.RequestProcessors
                                 var deploymentResult = deploymentResults[componentId];
 
                                 if (isDestroyRequest &&
-                                    enabledNonSkippedComponent.ComponentType == ComponentType.Terraform &&
+                                    IsDestroyExecutableComponentType(enabledNonSkippedComponent.ComponentType) &&
                                     deploymentResult.Status == DeploymentResultStatus.Disabled.ToString())
                                 {
                                     requestsPersistentSource.UpdateResultStatus(deploymentResult, DeploymentResultStatus.Pending);
@@ -776,6 +819,34 @@ namespace Dorc.Monitor.RequestProcessors
             });
 
             return commonProperties;
+        }
+
+        private static bool IsDestroyExecutableComponentType(ComponentType componentType) =>
+            componentType == ComponentType.Terraform ||
+            componentType == ComponentType.PowerShell;
+
+        private void ApplyAuthoritativeInheritedSharedHostNames(
+            IDictionary<string, VariableValue> commonProperties,
+            EnvironmentApiModel environment)
+        {
+            commonProperties.TryGetValue(
+                TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                out var existingValue);
+
+            var mergedHosts = EphemeralInheritedHostResolver.ResolveMergedHostList(
+                environment,
+                _serversPersistentSource,
+                _databasesPersistentSource,
+                Convert.ToString(existingValue?.Value));
+
+            if (!string.IsNullOrWhiteSpace(mergedHosts))
+            {
+                commonProperties[TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName] = new VariableValue
+                {
+                    Value = mergedHosts,
+                    Type = typeof(string)
+                };
+            }
         }
 
         internal static bool IsComponentScopedPropertyOverride(

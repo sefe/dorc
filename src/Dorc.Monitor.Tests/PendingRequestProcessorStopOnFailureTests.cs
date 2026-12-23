@@ -1308,11 +1308,11 @@ namespace Dorc.Monitor.Tests
             };
             mockEnvironmentsPersistentSource.GetEnvironment(Arg.Any<string>()).Returns(env);
 
-            // Even with StopOnFailure = false, destroy request MUST stop on first component failure and filter out non-Terraform components!
+            // Even with StopOnFailure = false, destroy request MUST stop on first component failure (reverse order: kafka -> psComp -> postgres)
             var kafka = new ComponentApiModel { ComponentId = 1, ComponentName = "Infra-Kafka", IsEnabled = true, StopOnFailure = false, ComponentType = ComponentType.Terraform };
             var postgres = new ComponentApiModel { ComponentId = 2, ComponentName = "Infra-Postgres", IsEnabled = true, StopOnFailure = false, ComponentType = ComponentType.Terraform };
             var psComp = new ComponentApiModel { ComponentId = 3, ComponentName = "Ps-Hook", IsEnabled = true, StopOnFailure = false, ComponentType = ComponentType.PowerShell };
-            SetupOrderedComponents(new List<ComponentApiModel> { postgres, kafka, psComp });
+            SetupOrderedComponents(new List<ComponentApiModel> { postgres, psComp, kafka });
 
             // Infra-Kafka fails during destroy
             mockComponentProcessor.DeployComponentAsync(
@@ -1322,7 +1322,7 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
                 .Returns(false);
 
-            var dto = CreateRequest(new List<ComponentApiModel> { postgres, kafka, psComp });
+            var dto = CreateRequest(new List<ComponentApiModel> { postgres, psComp, kafka });
             dto.Details.Properties = new List<PropertyPair>
             {
                 new("TerraformOperation", "Destroy"),
@@ -1331,7 +1331,7 @@ namespace Dorc.Monitor.Tests
 
             await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
 
-            // Infra-Postgres and Ps-Hook were never deployed because Kafka failed first during destroy (and Ps-Hook is non-Terraform)
+            // Infra-Postgres and Ps-Hook were never deployed because Kafka failed first during reverse-order destroy
             await mockComponentProcessor.DidNotReceive().DeployComponentAsync(
                 postgres, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
@@ -2902,6 +2902,241 @@ namespace Dorc.Monitor.Tests
                 Arg.Any<string>(),
                 Arg.Any<DateTime?>());
             Assert.AreNotEqual(EphemeralEnvironmentStates.ProvisionFailed, ephEnv.EphemeralState);
+        }
+
+        [TestMethod]
+        public async Task Execute_EphemeralDestroyRequest_DispatchesPowerShellComponentAndMergesAuthoritativeSharedHosts()
+        {
+            mockPropertyEvaluator.Evaluate(Arg.Any<Func<string, VariableValue?>>(), Arg.Any<string>())
+                .Returns(ci => new VariableValue { Value = ci.ArgAt<string>(1), Type = typeof(string) });
+
+            var serversSource = Substitute.For<IServersPersistentSource>();
+            serversSource.GetServersForEnvId(5).Returns(new[]
+            {
+                new ServerApiModel { ServerId = 1, Name = "vm-base-01.corp" }
+            });
+            var databasesSource = Substitute.For<IDatabasesPersistentSource>();
+            databasesSource.GetDatabasesForEnvId(5).Returns(new[]
+            {
+                new DatabaseApiModel { Id = 2, Name = "AppDb", ServerName = "sql-base-01.corp" }
+            });
+
+            var lifecycleFinalizer = new EphemeralLifecycleFinalizer(
+                Substitute.For<ILogger<EphemeralLifecycleFinalizer>>(),
+                mockEnvironmentsPersistentSource,
+                mockManageProjectsPersistentSource,
+                mockRequestsPersistentSource,
+                new DeploymentRequestDetailSerializer(),
+                new Dorc.Core.Terraform.EphemeralRequestActivityReader(mockRequestsPersistentSource));
+
+            var processorWithHosts = new PendingRequestProcessor(
+                mockLoggerFactory,
+                mockComponentProcessor,
+                mockVariableScopeOptionsResolver,
+                mockRequestsPersistentSource,
+                mockPropertyValuesPersistentSource,
+                mockEnvironmentsPersistentSource,
+                mockConfigValuesPersistentSource,
+                mockPropertyEvaluator,
+                mockEventsPublisher,
+                mockNotificationSink,
+                mockGitHubArtifactDownloader,
+                lifecycleFinalizer,
+                componentsPersistentSource: mockComponentsPersistentSource,
+                serversPersistentSource: serversSource,
+                databasesPersistentSource: databasesSource);
+
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 901,
+                EnvironmentName = "eph-ps-destroy",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EnvironmentTier = "qa",
+                ParentId = 5,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("eph-ps-destroy").Returns(ephEnv);
+            mockEnvironmentsPersistentSource.DeleteEnvironmentInternal(901).Returns(true);
+
+            var psComponent = new ComponentApiModel
+            {
+                ComponentId = 910,
+                ComponentName = "PS-Teardown",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = false
+            };
+            var disabledResult = new DeploymentResultApiModel
+            {
+                Id = 9100,
+                ComponentId = 910,
+                RequestId = 100,
+                Status = DeploymentResultStatus.Disabled.ToString()
+            };
+            mockRequestsPersistentSource.GetSubmittedComponents(100).Returns(new List<ComponentApiModel> { psComponent });
+            mockRequestsPersistentSource.GetDeploymentResultsForRequest(100).Returns(new List<DeploymentResultApiModel> { disabledResult });
+
+            IDictionary<string, VariableValue>? capturedProps = null;
+            mockComponentProcessor.DeployComponentAsync(
+                psComponent,
+                disabledResult,
+                100,
+                false,
+                901,
+                false,
+                "eph-ps-destroy",
+                "C:\\Scripts",
+                Arg.Do<IDictionary<string, VariableValue>>(p => capturedProps = new Dictionary<string, VariableValue>(p)),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            var dto = new RequestToProcessDto(
+                new DeploymentRequestApiModel
+                {
+                    Id = 100,
+                    EnvironmentName = "eph-ps-destroy",
+                    IsProd = false,
+                    BuildNumber = "2.0.0",
+                    RequestDetails = "<details>"
+                },
+                new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-ps-destroy",
+                    Components = new List<string> { "PS-Teardown" },
+                    BuildDetail = new BuildDetail { DropLocation = "C:\\Drop" },
+                    Properties = new List<PropertyPair>
+                    {
+                        new(TerraformDestroyOperationConstants.EphemeralOperationPropertyName, TerraformDestroyOperationConstants.EphemeralOperationDestroyValue),
+                        new(TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName, "extra-shared.corp"),
+                        new("VmPrefix", "eph-901")
+                    }
+                });
+
+            await processorWithHosts.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
+
+            mockRequestsPersistentSource.Received(1).UpdateResultStatus(
+                disabledResult,
+                Arg.Is<DeploymentResultStatus>(s => s.Value == DeploymentResultStatus.Pending.Value));
+            await mockComponentProcessor.Received(1).DeployComponentAsync(
+                psComponent,
+                disabledResult,
+                100,
+                false,
+                901,
+                false,
+                "eph-ps-destroy",
+                "C:\\Scripts",
+                Arg.Any<IDictionary<string, VariableValue>>(),
+                Arg.Any<CancellationToken>());
+            Assert.IsNotNull(capturedProps);
+            Assert.AreEqual("eph-901", capturedProps["VmPrefix"].Value);
+            Assert.AreEqual(
+                "extra-shared.corp,sql-base-01.corp,vm-base-01.corp",
+                capturedProps[TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName].Value);
+            Assert.AreEqual(DeploymentRequestStatus.Completed.ToString(), dto.Request.Status);
+        }
+
+        [TestMethod]
+        public async Task Execute_EphemeralDestroyRequest_WhenPlannedComponentsYieldZeroExecutable_FailsClosedWithoutDeletingMetadata()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 902,
+                EnvironmentName = "eph-ps-fail-closed",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EnvironmentTier = "qa",
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("eph-ps-fail-closed").Returns(ephEnv);
+
+            var unknownTypeComponent = new ComponentApiModel
+            {
+                ComponentId = 920,
+                ComponentName = "Unsupported-Comp",
+                ComponentType = (ComponentType)99,
+                IsEnabled = true
+            };
+            SetupOrderedComponents(new List<ComponentApiModel> { unknownTypeComponent });
+
+            var dto = new RequestToProcessDto(
+                new DeploymentRequestApiModel
+                {
+                    Id = 100,
+                    EnvironmentName = "eph-ps-fail-closed",
+                    IsProd = false,
+                    BuildNumber = "2.0.0",
+                    RequestDetails = "<details>"
+                },
+                new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-ps-fail-closed",
+                    Components = new List<string> { "Unsupported-Comp" },
+                    BuildDetail = new BuildDetail { DropLocation = "C:\\Drop" },
+                    Properties = new List<PropertyPair>
+                    {
+                        new(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.DestroyValue),
+                        new(TerraformDestroyOperationConstants.DeleteEnvironmentOnSuccessPropertyName, "true")
+                    }
+                });
+
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
+
+            Assert.AreEqual(DeploymentRequestStatus.Failed.ToString(), dto.Request.Status);
+            mockEnvironmentsPersistentSource.DidNotReceive().DeleteEnvironmentInternal(902);
+            mockEnvironmentsPersistentSource.Received().UpdateEphemeralState(902, EphemeralEnvironmentStates.TeardownFailed);
+            await mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
+                default!, default!, default, default, default, default, default!, default!, default!, default);
+        }
+
+        [TestMethod]
+        public async Task Execute_EphemeralDestroyRequest_OnBlockedProductionTier_FailsClosedWithoutDispatching()
+        {
+            var ephEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 903,
+                EnvironmentName = "eph-prod-tier",
+                IsEphemeral = true,
+                EnvironmentIsProd = false,
+                EnvironmentTier = "prod",
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            };
+            mockEnvironmentsPersistentSource.GetEnvironment("eph-prod-tier").Returns(ephEnv);
+
+            var psComponent = new ComponentApiModel
+            {
+                ComponentId = 930,
+                ComponentName = "PS-Teardown",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            SetupOrderedComponents(new List<ComponentApiModel> { psComponent });
+
+            var dto = new RequestToProcessDto(
+                new DeploymentRequestApiModel
+                {
+                    Id = 100,
+                    EnvironmentName = "eph-prod-tier",
+                    IsProd = false,
+                    BuildNumber = "2.0.0",
+                    RequestDetails = "<details>"
+                },
+                new DeploymentRequestDetail
+                {
+                    EnvironmentName = "eph-prod-tier",
+                    Components = new List<string> { "PS-Teardown" },
+                    BuildDetail = new BuildDetail { DropLocation = "C:\\Drop" },
+                    Properties = new List<PropertyPair>
+                    {
+                        new(TerraformDestroyOperationConstants.EphemeralOperationPropertyName, TerraformDestroyOperationConstants.EphemeralOperationDestroyValue)
+                    }
+                });
+
+            await sut.ExecuteAsync(dto, CancellationToken.None, mockLoggerFactory);
+
+            Assert.AreEqual(DeploymentRequestStatus.Failed.ToString(), dto.Request.Status);
+            await mockComponentProcessor.DidNotReceiveWithAnyArgs().DeployComponentAsync(
+                default!, default!, default, default, default, default, default!, default!, default!, default);
         }
     }
 }

@@ -2,7 +2,6 @@ using Dorc.ApiModel;
 using Dorc.Core;
 using Dorc.Core.Interfaces;
 using Dorc.Core.Terraform;
-using Dorc.Monitor.RequestProcessors;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -36,13 +35,17 @@ namespace Dorc.Monitor
         private readonly IEnvironmentTemplatesPersistentSource _environmentTemplatesPersistentSource;
         private readonly IDeploymentRequestDetailSerializer _serializer;
         private readonly IEphemeralTeardownPlanner _teardownPlanner;
+        private readonly IServersPersistentSource? _serversPersistentSource;
+        private readonly IDatabasesPersistentSource? _databasesPersistentSource;
 
         public EphemeralDestroyBatchSubmitter(
             ILogger<EphemeralDestroyBatchSubmitter> logger,
             IRequestsPersistentSource requestsPersistentSource,
             IEnvironmentTemplatesPersistentSource environmentTemplatesPersistentSource,
             IDeploymentRequestDetailSerializer requestDetailSerializer,
-            IEphemeralTeardownPlanner teardownPlanner)
+            IEphemeralTeardownPlanner teardownPlanner,
+            IServersPersistentSource? serversPersistentSource = null,
+            IDatabasesPersistentSource? databasesPersistentSource = null)
         {
             ArgumentNullException.ThrowIfNull(logger);
             ArgumentNullException.ThrowIfNull(requestsPersistentSource);
@@ -55,6 +58,8 @@ namespace Dorc.Monitor
             _environmentTemplatesPersistentSource = environmentTemplatesPersistentSource;
             _serializer = requestDetailSerializer;
             _teardownPlanner = teardownPlanner;
+            _serversPersistentSource = serversPersistentSource;
+            _databasesPersistentSource = databasesPersistentSource;
         }
 
         public EphemeralTeardownPlan ResolveTeardownPlan(EnvironmentApiModel environment)
@@ -232,22 +237,16 @@ namespace Dorc.Monitor
                 .Select(p => new PropertyPair(p.PropertyName, p.PropertyValue) { IsSensitive = p.IsSensitive })
                 .ToList();
 
-            var nonCatalogComponent = batch.Components.FirstOrDefault(
-                c => c.ComponentType == ComponentType.PowerShell ||
-                     c.TerraformSourceType != TerraformSourceType.Catalog);
-            var priorRequest = nonCatalogComponent is not null
-                ? _requestsPersistentSource.GetLatestAppliedRequestForEnvironment(
-                    environment.EnvironmentName,
-                    batch.Project.ProjectName,
-                    nonCatalogComponent.ComponentId)
-                : null;
-            if (priorRequest is null &&
-                batch.Components.Any(c => c.ComponentType == ComponentType.PowerShell))
+            var hasPowerShellComponents = batch.Components.Any(c => c.ComponentType == ComponentType.PowerShell);
+            var priorRequest = ResolvePriorProvisionRequest(environment, batch, hasPowerShellComponents);
+            var priorRequestDetail = TryDeserializeRequestDetail(priorRequest);
+
+            if (hasPowerShellComponents)
             {
-                priorRequest = FindLatestNonDestroyPowerShellProvisionRequest(
-                    environment.EnvironmentName,
-                    batch.Project.ProjectName);
+                AppendMissingUnscopedPowerShellOverrides(destroyProperties, priorRequestDetail);
             }
+
+            UpsertAuthoritativeInheritedSharedHostNames(destroyProperties, environment, priorRequestDetail);
 
             var destroyBuildNumber = !string.IsNullOrWhiteSpace(priorRequest?.BuildNumber)
                 ? priorRequest.BuildNumber
@@ -268,51 +267,113 @@ namespace Dorc.Monitor
             };
         }
 
-        private DeploymentRequestApiModel? FindLatestNonDestroyPowerShellProvisionRequest(
-            string environmentName,
-            string projectName)
+        private DeploymentRequestApiModel? ResolvePriorProvisionRequest(
+            EnvironmentApiModel environment,
+            EphemeralTeardownBatch batch,
+            bool hasPowerShellComponents)
         {
-            var priorRequests = _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
-                environmentName,
-                new[]
-                {
-                    DeploymentRequestStatus.Completed,
-                    DeploymentRequestStatus.Failed,
-                    DeploymentRequestStatus.Running,
-                    DeploymentRequestStatus.WaitingConfirmation
-                },
-                nonProdOnly: true);
+            var nonCatalogComponent = batch.Components.FirstOrDefault(
+                c => c.ComponentType == ComponentType.PowerShell ||
+                     c.TerraformSourceType != TerraformSourceType.Catalog);
+            var priorRequest = nonCatalogComponent is not null
+                ? _requestsPersistentSource.GetLatestAppliedRequestForEnvironment(
+                    environment.EnvironmentName,
+                    batch.Project.ProjectName,
+                    nonCatalogComponent.ComponentId)
+                : null;
 
-            if (priorRequests is null)
+            if (priorRequest is null && hasPowerShellComponents)
+            {
+                priorRequest = _requestsPersistentSource.FindLatestNonDestroyPowerShellProvisionRequest(
+                    environment.EnvironmentName,
+                    batch.Project.ProjectName,
+                    environment.EnvironmentId > 0 ? environment.EnvironmentId : null);
+            }
+
+            return priorRequest;
+        }
+
+        private DeploymentRequestDetail? TryDeserializeRequestDetail(DeploymentRequestApiModel? request)
+        {
+            if (string.IsNullOrWhiteSpace(request?.RequestDetails))
             {
                 return null;
             }
 
-            return priorRequests
-                .Where(r =>
-                    (string.IsNullOrWhiteSpace(projectName) ||
-                     string.Equals(r.Project, projectName, StringComparison.OrdinalIgnoreCase)) &&
-                    (!string.IsNullOrWhiteSpace(r.DropLocation) || !string.IsNullOrWhiteSpace(r.BuildUri)) &&
-                    !IsDestroyRequest(r))
-                .OrderByDescending(r => r.Id)
-                .FirstOrDefault();
-        }
-
-        private bool IsDestroyRequest(DeploymentRequestApiModel request)
-        {
-            if (string.IsNullOrWhiteSpace(request.RequestDetails))
-            {
-                return false;
-            }
-
             try
             {
-                var detail = _serializer.Deserialize(request.RequestDetails);
-                return PendingRequestProcessor.IsDestroyRequest(detail);
+                return _serializer.Deserialize(request.RequestDetails);
             }
             catch (Exception)
             {
-                return false;
+                return null;
+            }
+        }
+
+        private static void AppendMissingUnscopedPowerShellOverrides(
+            List<PropertyPair> destroyProperties,
+            DeploymentRequestDetail? priorRequestDetail)
+        {
+            if (priorRequestDetail?.Properties is null || priorRequestDetail.Properties.Count == 0)
+            {
+                return;
+            }
+
+            var existingNames = new HashSet<string>(
+                destroyProperties.Select(p => p.Name),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (var prop in priorRequestDetail.Properties)
+            {
+                if (string.IsNullOrWhiteSpace(prop.Name) ||
+                    prop.Name.Contains(':', StringComparison.Ordinal) ||
+                    TerraformDestroyOperationConstants.IsReservedLifecycleProperty(prop.Name) ||
+                    !existingNames.Add(prop.Name))
+                {
+                    continue;
+                }
+
+                destroyProperties.Add(new PropertyPair(prop.Name, prop.Value) { IsSensitive = prop.IsSensitive });
+            }
+        }
+
+        private void UpsertAuthoritativeInheritedSharedHostNames(
+            List<PropertyPair> destroyProperties,
+            EnvironmentApiModel environment,
+            DeploymentRequestDetail? priorRequestDetail)
+        {
+            var existingInDestroy = destroyProperties
+                .FirstOrDefault(p => string.Equals(
+                    p.Name,
+                    TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                    StringComparison.OrdinalIgnoreCase));
+            var existingInPrior = priorRequestDetail?.Properties?
+                .FirstOrDefault(p => string.Equals(
+                    p.Name,
+                    TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                    StringComparison.OrdinalIgnoreCase));
+
+            var mergedHosts = EphemeralInheritedHostResolver.ResolveMergedHostList(
+                environment,
+                _serversPersistentSource,
+                _databasesPersistentSource,
+                existingInDestroy?.Value,
+                existingInPrior?.Value);
+
+            if (string.IsNullOrWhiteSpace(mergedHosts))
+            {
+                return;
+            }
+
+            if (existingInDestroy is not null)
+            {
+                existingInDestroy.Value = mergedHosts;
+            }
+            else
+            {
+                destroyProperties.Add(new PropertyPair(
+                    TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                    mergedHosts));
             }
         }
     }
