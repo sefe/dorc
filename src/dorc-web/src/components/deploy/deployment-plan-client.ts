@@ -246,7 +246,9 @@ function buildApiHeaders(): Record<string, string> {
   };
   const token = dorcApiConfiguration.accessToken?.('');
   if (token) {
-    headers.Authorization = `Bearer ${token}`;
+    headers.Authorization = /^Bearer\s+/i.test(token)
+      ? token
+      : `Bearer ${token}`;
   }
   return headers;
 }

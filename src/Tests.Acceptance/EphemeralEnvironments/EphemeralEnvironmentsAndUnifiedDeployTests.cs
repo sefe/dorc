@@ -92,10 +92,13 @@ namespace Tests.Acceptance.EphemeralEnvironments
 
                         // Wait for policies/controls inside the ephemeral panel to populate
                         const controlDeadline = Date.now() + 15000;
-                        while (controlDeadline > Date.now() && !pageDeploy.shadowRoot.querySelector('#provision-ephemeral-btn')) {
+                        while (
+                            controlDeadline > Date.now() &&
+                            (!pageDeploy.shadowRoot.querySelector('#provision-ephemeral-btn') ||
+                                !pageDeploy.shadowRoot.querySelector('#ephemeral-policy'))
+                        ) {
                             await new Promise(r => setTimeout(r, 150));
                         }
-                        await new Promise(r => setTimeout(r, 400));
 
                         const hasTier = !!pageDeploy.shadowRoot.querySelector('#ephemeral-tier');
                         const hasTtl = !!pageDeploy.shadowRoot.querySelector('#ephemeral-ttl');

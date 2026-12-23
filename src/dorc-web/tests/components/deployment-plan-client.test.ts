@@ -185,6 +185,15 @@ describe('deployment-plan-client', () => {
       (fetchSpy.mock.calls[0]?.[1]?.headers as Record<string, string>)
         .Authorization
     ).toBe('Bearer fn-token');
+
+    vi.spyOn(dorcApiConfiguration, 'accessToken', 'get').mockReturnValue(
+      () => 'Bearer already-prefixed-token'
+    );
+    await fetchProjectDeploymentCatalog(10);
+    expect(
+      (fetchSpy.mock.calls[1]?.[1]?.headers as Record<string, string>)
+        .Authorization
+    ).toBe('Bearer already-prefixed-token');
   });
 
   it('executes deployment plan and surfaces HTTP errors', async () => {
