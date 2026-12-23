@@ -842,7 +842,7 @@ export class PageProjectBlueprints extends PageElement {
             ? html`
                 <div class="empty-state">
                   <vaadin-icon
-                    icon="dorc:bundles"
+                    icon="dorc:blueprints"
                     style="width: 32px; height: 32px; color: var(--dorc-link-color);"
                   ></vaadin-icon>
                   <h3>No Ephemeral Blueprints Configured Yet</h3>

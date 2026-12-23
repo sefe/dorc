@@ -217,7 +217,7 @@ export class ProjectWorkspaceNav extends LitElement {
         ${this.renderTab(
           'blueprints',
           'Blueprints',
-          'dorc:config-options',
+          'dorc:blueprints',
           encodedName ? `/project-envs/${encodedName}/blueprints` : undefined
         )}
         ${this.renderTab(
