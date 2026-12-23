@@ -156,12 +156,7 @@ export class EnvControlCenter extends PageEnvBase {
           <vaadin-button
             title="${
               this.environment?.IsEphemeral &&
-              this.environment?.EphemeralState?.toLowerCase() !== 'torndown' &&
-              !(
-                this.isAdmin &&
-                this.environment?.EphemeralState?.toLowerCase() ===
-                  'teardownfailed'
-              )
+              this.environment?.EphemeralState?.toLowerCase() !== 'torndown'
                 ? 'Active ephemeral environments must be torn down via Tear Down Now before deletion'
                 : 'Delete Environment & Properties'
             }"
@@ -169,13 +164,7 @@ export class EnvControlCenter extends PageEnvBase {
             ?disabled="${
               Boolean(
                 this.environment?.IsEphemeral &&
-                this.environment?.EphemeralState?.toLowerCase() !==
-                  'torndown' &&
-                !(
-                  this.isAdmin &&
-                  this.environment?.EphemeralState?.toLowerCase() ===
-                    'teardownfailed'
-                )
+                this.environment?.EphemeralState?.toLowerCase() !== 'torndown'
               ) ||
               !(
                 this.isAdmin ||
@@ -192,12 +181,7 @@ export class EnvControlCenter extends PageEnvBase {
           >
           ${
             this.environment?.IsEphemeral &&
-            this.environment?.EphemeralState?.toLowerCase() !== 'torndown' &&
-            !(
-              this.isAdmin &&
-              this.environment?.EphemeralState?.toLowerCase() ===
-                'teardownfailed'
-            )
+            this.environment?.EphemeralState?.toLowerCase() !== 'torndown'
               ? html`<div
                   class="ephemeral-delete-hint"
                   style="font-size: 0.78rem; color: var(--dorc-text-secondary); margin: 2px 0 6px;"

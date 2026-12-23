@@ -137,7 +137,11 @@ internal static class TerraformCatalogRequestSnapshot
             {
                 captured[kvp.Key] = stringValue;
             }
-            else if (kvp.Value?.Value is bool or int or long or double or decimal)
+            else if (kvp.Value?.Value is bool boolValue)
+            {
+                captured[kvp.Key] = boolValue ? "true" : "false";
+            }
+            else if (kvp.Value?.Value is int or long or double or decimal)
             {
                 captured[kvp.Key] = Convert.ToString(kvp.Value.Value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
             }

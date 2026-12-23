@@ -387,8 +387,7 @@ namespace Dorc.Api.Ephemeral
                 ? _parameterResolver.GetTargetComponents(projectId, template.TeardownComponentIds, allowFallbackWhenEmpty: false)
                 : new List<ComponentApiModel>();
 
-            var buildError = ValidateNonCatalogBuildRequirements(
-                request, provisionComponents, validationComponents, teardownComponents);
+            var buildError = ValidateNonCatalogBuildRequirements(request, validationComponents);
             if (buildError is not null)
             {
                 return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
@@ -428,9 +427,7 @@ namespace Dorc.Api.Ephemeral
 
         private static string? ValidateNonCatalogBuildRequirements(
             EphemeralEnvironmentProvisionRequestApiModel request,
-            IReadOnlyList<ComponentApiModel> provisionComponents,
-            IReadOnlyList<ComponentApiModel> validationComponents,
-            IReadOnlyList<ComponentApiModel> teardownComponents)
+            IReadOnlyList<ComponentApiModel> validationComponents)
         {
             if (!string.IsNullOrWhiteSpace(request.BuildUrl) &&
                 request.BuildUrl.Trim().StartsWith(BuildDetails.CatalogSentinel, StringComparison.OrdinalIgnoreCase))
@@ -445,19 +442,11 @@ namespace Dorc.Api.Ephemeral
                 return null;
             }
 
-            if (provisionComponents.Any(c => c.ComponentType == ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)))
-            {
-                return "BuildUrl or BuildNum is required when provisioning components include non-catalog PowerShell components.";
-            }
-
-            if (validationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)))
+            if (validationComponents.Any(c =>
+                    c.ComponentType != ComponentType.PowerShell &&
+                    !EphemeralParameterResolver.IsCatalogTerraformComponent(c)))
             {
                 return "BuildUrl or BuildNum is required when validation components include non-catalog components.";
-            }
-
-            if (teardownComponents.Any(c => c.ComponentType == ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)))
-            {
-                return "BuildUrl or BuildNum is required when teardown components include non-catalog PowerShell components.";
             }
 
             return null;

@@ -65,7 +65,7 @@ public static class ProjectTerraformBackends
         }
         foreach (var receipt in context.TerraformDeploymentReceipts.Where(r =>
                      (r.ProjectId == project.Id || (r.ProjectId == null && r.ProjectName == project.Name)) &&
-                     r.TemplateName != null).Select(r => new { r.EnvironmentId, r.EnvironmentName }).Distinct().ToList())
+                     (r.TemplateName != null || (r.StateStorageAccount != null && r.StateContainerName != null))).Select(r => new { r.EnvironmentId, r.EnvironmentName }).Distinct().ToList())
         {
             var id = receipt.EnvironmentId ??
                 context.Environments.Where(e => e.Name == receipt.EnvironmentName).Select(e => (int?)e.Id).SingleOrDefault() ?? 0;
@@ -89,7 +89,8 @@ public static class ProjectTerraformBackends
 
             var receipts = context.TerraformDeploymentReceipts.Where(r =>
                 (r.ProjectId == project.Id || (r.ProjectId == null && r.ProjectName == project.Name)) &&
-                r.TemplateName != null && (r.EnvironmentId == environment.Id || r.EnvironmentName == environment.Name))
+                (r.TemplateName != null || (r.StateStorageAccount != null && r.StateContainerName != null)) &&
+                (r.EnvironmentId == environment.Id || r.EnvironmentName == environment.Name))
                 .Select(r => new { r.StateStorageAccount, r.StateContainerName }).Distinct().ToList();
             if (receipts.Any(r => next == null || r.StateStorageAccount != next.StorageAccount ||
                                   r.StateContainerName != next.ContainerName))

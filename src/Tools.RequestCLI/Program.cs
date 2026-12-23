@@ -62,7 +62,10 @@ namespace Tools.RequestCLI
         }
 
         internal static Func<IConfigurationRoot, Action<string>, IEphemeralEnvironmentCliClient> EphemeralClientFactory { get; set; } =
-            (config, output) => new EphemeralEnvironmentCliClient(CreateAuthenticatedHttpClient(config), output);
+            (config, output) => new EphemeralEnvironmentCliClient(
+                CreateAuthenticatedHttpClient(config),
+                output,
+                rawOutput: Console.WriteLine);
 
         internal static Func<bool> IsUserInteractive { get; set; } = () => Environment.UserInteractive;
         internal static Action ReadKeyAction { get; set; } = () => Console.ReadKey();
@@ -74,16 +77,18 @@ namespace Tools.RequestCLI
 
             var config = ConfigurationFactory();
 
-            Output("=== Execution started ===");
-
             if (EphemeralCliArgs.IsEphemeralCommand(args))
             {
                 try
                 {
                     var ephemeralArgs = new EphemeralCliArgs(args);
-                    var ephemeralClient = EphemeralClientFactory(config, Output);
+                    var isRawStdoutExport = ephemeralArgs.Verb == EphemeralCliVerb.BlueprintExport &&
+                                            string.IsNullOrWhiteSpace(ephemeralArgs.FilePath);
+                    Action<string> progressOutput = isRawStdoutExport ? ErrorOutput : Output;
+                    progressOutput("=== Execution started ===");
+                    var ephemeralClient = EphemeralClientFactory(config, progressOutput);
                     status = await ephemeralClient.ExecuteAsync(ephemeralArgs);
-                    Output("=== Execution finished ===");
+                    progressOutput("=== Execution finished ===");
                     return status;
                 }
                 catch (Exception e)
@@ -92,6 +97,8 @@ namespace Tools.RequestCLI
                     return 1;
                 }
             }
+
+            Output("=== Execution started ===");
 
             try
             {

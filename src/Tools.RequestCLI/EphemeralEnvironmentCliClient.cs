@@ -49,6 +49,7 @@ namespace Tools.RequestCLI
 
         private readonly HttpClient _httpClient;
         private readonly Action<string> _output;
+        private readonly Action<string> _rawOutput;
         private readonly TimeSpan _pollInterval;
         private readonly Func<DateTimeOffset> _timeProvider;
 
@@ -56,10 +57,12 @@ namespace Tools.RequestCLI
             HttpClient httpClient,
             Action<string>? output = null,
             TimeSpan? pollInterval = null,
-            Func<DateTimeOffset>? timeProvider = null)
+            Func<DateTimeOffset>? timeProvider = null,
+            Action<string>? rawOutput = null)
         {
             _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
             _output = output ?? (_ => { });
+            _rawOutput = rawOutput ?? _output;
             _pollInterval = pollInterval ?? TimeSpan.FromSeconds(5);
             _timeProvider = timeProvider ?? (() => MonotonicOrigin.Add(Stopwatch.GetElapsedTime(MonotonicOriginTimestamp)));
         }
@@ -194,7 +197,7 @@ namespace Tools.RequestCLI
             }
             else
             {
-                _output(json);
+                _rawOutput(json);
             }
 
             return 0;

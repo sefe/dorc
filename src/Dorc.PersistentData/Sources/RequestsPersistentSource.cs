@@ -164,9 +164,7 @@ namespace Dorc.PersistentData.Sources
                 .AsNoTracking()
                 .Where(r => r.Environment == environmentName
                     && !r.IsProd
-                    && r.RequestDetails != null
-                    && r.RequestDetails.Contains(trimmedName)
-                    && r.RequestDetails.Contains(trimmedValue));
+                    && r.RequestDetails != null);
 
             if (excludeFailedAndCancelled)
             {
@@ -889,9 +887,7 @@ namespace Dorc.PersistentData.Sources
                 .Where(r => r.Environment == environmentName
                     && !r.IsProd
                     && r.Status == completedStatus
-                    && r.RequestDetails != null
-                    && r.RequestDetails.Contains(trimmedCorrelationId)
-                    && r.RequestDetails.Contains(TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName))
+                    && r.RequestDetails != null)
                 .Select(r => new { r.Id, r.RequestDetails })
                 .ToList();
 

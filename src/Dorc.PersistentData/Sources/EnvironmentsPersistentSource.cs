@@ -1022,8 +1022,7 @@ WHERE [Id] IN (SELECT [Id] FROM @DeletedPropertyValues);";
 
                         var candidateDetails = context.DeploymentRequests
                             .Where(r => r.Environment == environment.Name &&
-                                        r.RequestDetails != null &&
-                                        r.RequestDetails.Contains(TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName))
+                                        r.RequestDetails != null)
                             .Select(r => r.RequestDetails)
                             .ToList();
                         if (candidateDetails.Any(details =>

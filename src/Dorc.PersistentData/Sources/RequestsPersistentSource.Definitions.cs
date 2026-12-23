@@ -147,6 +147,51 @@ public partial class RequestsPersistentSource
                 .Take(MaxUnboundedHistoricalDefinitionRows + 1)
                 .ToList();
 
+        if (context.Database.IsSqlServer())
+        {
+            var archivedCandidates = context.Database.SqlQuery<ArchivedPriorDefinitionRow>(
+                $"""
+                SELECT d.[ComponentId],
+                       d.[ComponentName],
+                       d.[DeploymentRequestId],
+                       CAST(r.[RequestDetails] AS NVARCHAR(MAX)) AS [RequestDetails]
+                FROM [deploy].[DeploymentRequestDefinition] d
+                INNER JOIN [archive].[DeploymentRequest] r ON r.[Id] = d.[DeploymentRequestId]
+                WHERE r.[Environment] = {request.Environment}
+                  AND r.[Project] = {request.Project}
+                  AND d.[IsSkipped] = 0
+                  AND d.[DefinitionJson] IS NOT NULL
+                  AND d.[DefinitionJson] <> ''
+                  AND (r.[Status] IS NULL
+                       OR r.[Status] <> 'Cancelled'
+                       OR EXISTS (SELECT 1 FROM [deploy].[TerraformDeploymentReceipt] rec
+                                  WHERE rec.[DeploymentRequestId] = d.[DeploymentRequestId]
+                                    AND rec.[ComponentId] = d.[ComponentId]
+                                    AND rec.[Operation] <> 'Destroy')
+                       OR EXISTS (SELECT 1 FROM [deploy].[DeploymentResult] res
+                                  WHERE res.[DeploymentRequestId] = d.[DeploymentRequestId]
+                                    AND res.[ComponentId] = d.[ComponentId]))
+                """)
+                .ToList()
+                .Select(a => new PriorDefinitionCandidate(a.ComponentId, a.ComponentName, a.DeploymentRequestId, a.RequestDetails));
+
+            if (hasExplicitFilter)
+            {
+                archivedCandidates = archivedCandidates.Where(c =>
+                    (explicitDestroyIds.Count > 0 && explicitDestroyIds.Contains(c.ComponentId)) ||
+                    (selected.Count > 0 && selected.Contains(c.ComponentName)));
+            }
+
+            rawCandidates = rawCandidates
+                .Concat(archivedCandidates)
+                .OrderByDescending(x => x.DeploymentRequestId)
+                .ToList();
+            if (!hasExplicitFilter && rawCandidates.Count > MaxUnboundedHistoricalDefinitionRows + 1)
+            {
+                rawCandidates = rawCandidates.Take(MaxUnboundedHistoricalDefinitionRows + 1).ToList();
+            }
+        }
+
         var destroyByRequestId = new Dictionary<int, bool>();
         bool IsDestroyCandidate(PriorDefinitionCandidate candidate)
         {
@@ -211,6 +256,14 @@ public partial class RequestsPersistentSource
     }
 
     private sealed record PriorDefinitionCandidate(int ComponentId, string ComponentName, int DeploymentRequestId, string? RequestDetails);
+
+    private sealed class ArchivedPriorDefinitionRow
+    {
+        public int ComponentId { get; set; }
+        public string ComponentName { get; set; } = string.Empty;
+        public int DeploymentRequestId { get; set; }
+        public string? RequestDetails { get; set; }
+    }
 
     private static List<PriorDefinitionCandidate> LoadExplicitPriorCandidates(
         IQueryable<PriorDefinitionCandidate> baseQuery,

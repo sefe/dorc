@@ -192,15 +192,24 @@ namespace Dorc.Api.Ephemeral
             return resolvedBuildNum;
         }
 
+        private static bool IsArtifactlessComponent(ComponentApiModel component) =>
+            EphemeralParameterResolver.IsCatalogTerraformComponent(component) ||
+            component.ComponentType == ComponentType.PowerShell;
+
         private static RequestDto BuildRequestDto(
             EphemeralComponentSubmission submission,
             List<RequestProperty> requestProperties,
             bool allCatalog)
         {
-            var effectiveAllCatalog = allCatalog && !submission.HasNonCatalogLifecycleComponents;
+            var allArtifactless = allCatalog || submission.Components.All(IsArtifactlessComponent);
+            var effectiveArtifactless = allArtifactless && !submission.HasNonCatalogLifecycleComponents;
+            var hasExplicitBuild = !string.IsNullOrWhiteSpace(submission.BuildUrl) ||
+                                   !string.IsNullOrWhiteSpace(submission.BuildNum);
             var resolvedBuildUrl = !string.IsNullOrWhiteSpace(submission.BuildUrl)
                 ? submission.BuildUrl.Trim().ReplaceLineEndings(string.Empty)
-                : ((effectiveAllCatalog || submission.IsDestroy) ? CatalogSentinels.CatalogSchemePrefix : string.Empty);
+                : ((!hasExplicitBuild && (effectiveArtifactless || submission.IsDestroy))
+                    ? CatalogSentinels.CatalogSchemePrefix
+                    : string.Empty);
 
             var extractedVstsBuildUri = TryExtractVstsBuildUri(resolvedBuildUrl);
             var resolvedVstsUrl = ResolveVstsUrl(submission, resolvedBuildUrl, extractedVstsBuildUri);

@@ -377,12 +377,58 @@ public partial class RequestsPersistentSource
                 r.Status
             };
 
+        var activeRows = query.ToList();
+        var combinedRows = activeRows;
+
+        if (context.Database.IsSqlServer())
+        {
+            var archivedQuery = context.Database.SqlQuery<ArchivedProvisionedDefinitionRow>(
+                $"""
+                SELECT d.[DeploymentRequestId],
+                       d.[Ordinal],
+                       d.[ProjectId],
+                       d.[ComponentId],
+                       r.[Project],
+                       CAST(r.[RequestDetails] AS NVARCHAR(MAX)) AS [RequestDetails],
+                       d.[ProjectJson],
+                       d.[DefinitionJson],
+                       r.[Status]
+                FROM [deploy].[DeploymentRequestDefinition] d
+                INNER JOIN [archive].[DeploymentRequest] r ON r.[Id] = d.[DeploymentRequestId]
+                WHERE r.[Environment] = {envName}
+                  AND d.[IsSkipped] = 0
+                """).ToList();
+
+            var archivedRows = archivedQuery
+                .Where(x => (!NonExecutedRequestStatuses.Contains(x.Status)
+                             || receiptBackedRequestIds.Contains(x.DeploymentRequestId))
+                            && (!componentIdFilter.HasValue || x.ComponentId == componentIdFilter.Value))
+                .Select(x => new
+                {
+                    Row = new ProvisionedDefinitionRow(
+                        x.DeploymentRequestId,
+                        x.Ordinal,
+                        x.ProjectId,
+                        x.ComponentId,
+                        x.Project,
+                        x.RequestDetails,
+                        x.ProjectJson,
+                        x.DefinitionJson),
+                    x.Status
+                })
+                .ToList();
+
+            if (archivedRows.Count > 0)
+            {
+                combinedRows = activeRows.Concat(archivedRows).ToList();
+            }
+        }
+
         var ordered = newestFirst
-            ? query.OrderByDescending(x => x.Row.DeploymentRequestId).ThenBy(x => x.Row.Ordinal)
-            : query.OrderBy(x => x.Row.DeploymentRequestId).ThenBy(x => x.Row.Ordinal);
+            ? combinedRows.OrderByDescending(x => x.Row.DeploymentRequestId).ThenBy(x => x.Row.Ordinal)
+            : combinedRows.OrderBy(x => x.Row.DeploymentRequestId).ThenBy(x => x.Row.Ordinal);
 
         return ordered
-            .ToList()
             .Where(item =>
                 (!NonExecutedRequestStatuses.Contains(item.Status)
                     || (receiptBackedKeys.Contains((item.Row.DeploymentRequestId, item.Row.ComponentId))
@@ -390,6 +436,19 @@ public partial class RequestsPersistentSource
                 && IsProvisionRequestForEnvironment(item.Row.RequestDetails, environmentId))
             .Select(item => item.Row)
             .ToList();
+    }
+
+    private sealed class ArchivedProvisionedDefinitionRow
+    {
+        public int DeploymentRequestId { get; set; }
+        public int Ordinal { get; set; }
+        public int ProjectId { get; set; }
+        public int ComponentId { get; set; }
+        public string? Project { get; set; }
+        public string? RequestDetails { get; set; }
+        public string? ProjectJson { get; set; }
+        public string? DefinitionJson { get; set; }
+        public string? Status { get; set; }
     }
 
     private static bool IsProvisionRequestForEnvironment(string? requestDetails, int environmentId)

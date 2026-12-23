@@ -30,7 +30,7 @@ export interface BlueprintMatrixTier {
 }
 
 export const BLUEPRINT_MATRIX_TIERS: readonly BlueprintMatrixTier[] = [
-  { key: 'ephemeral', label: 'Ephemeral (PR)' },
+  { key: 'ephemeral', label: 'Ephemeral' },
   { key: 'xx', label: 'Temporary (xx)' },
   { key: 'dv', label: 'Dev (dv)' },
   { key: 'in', label: 'Integration (in)' },
@@ -55,7 +55,7 @@ export interface TierProfileBadgeMeta {
 export const TIER_PROFILES_META: Record<string, TierProfileBadgeMeta> = {
   ephemeral: {
     code: 'ephemeral',
-    label: 'Ephemeral PR',
+    label: 'Ephemeral',
     isolationSummary:
       'Shared Host Services (create_service = false, shared Aiven PG/CH, traveler-unstable-dev Kafka 1p/1h, 400 RU/s / Basic SKU)'
   },
@@ -127,7 +127,7 @@ export interface WizardTierCardInfo {
 export const WIZARD_TIER_CARDS: WizardTierCardInfo[] = [
   {
     tier: 'ephemeral',
-    title: 'Ephemeral PR (ephemeral)',
+    title: 'Ephemeral (ephemeral)',
     strategyBadge: 'Shared Host Services',
     strategyType: 'shared',
     summary:

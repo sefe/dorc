@@ -1506,16 +1506,20 @@ namespace Dorc.Api.Tests.Controllers
 
             var controller = CreateController(_roles);
 
-            // Missing BuildUrl and BuildNum must be rejected for non-catalog PowerShell provisioning components
-            var missingBuildBad = await controller.Provision(
+            // Omitting BuildUrl and BuildNum is allowed for script-backed PowerShell provisioning components and routes via catalog://
+            var noBuildOk = await controller.Provision(
                 new EphemeralEnvironmentProvisionRequestApiModel
                 {
                     ProjectId = 10,
                     TemplateId = 61,
                     EnvironmentName = "eph-ps-nobuild"
                 },
-                CancellationToken.None) as BadRequestObjectResult;
-            Assert.IsNotNull(missingBuildBad);
+                CancellationToken.None) as OkObjectResult;
+            Assert.IsNotNull(noBuildOk);
+            Assert.IsNotNull(capturedProvision);
+            Assert.AreEqual(CatalogSentinels.CatalogSchemePrefix, capturedProvision.BuildUrl);
+            Assert.AreEqual(string.Empty, capturedProvision.BuildNum);
+            capturedProvision = null;
 
             // Valid PowerShell-only provision succeeds, stamps DOrcEphemeralOperation=provision, and forwards overrides
             var ok = await controller.Provision(
@@ -1992,15 +1996,19 @@ namespace Dorc.Api.Tests.Controllers
 
             var controller = CreateController(_roles);
 
-            var missingBuild = await controller.Provision(
+            var noBuildOk = await controller.Provision(
                 new EphemeralEnvironmentProvisionRequestApiModel
                 {
                     ProjectId = 10,
                     TemplateId = 65,
                     EnvironmentName = "eph-mixed-nobuild"
                 },
-                CancellationToken.None) as BadRequestObjectResult;
-            Assert.IsNotNull(missingBuild);
+                CancellationToken.None) as OkObjectResult;
+            Assert.IsNotNull(noBuildOk);
+            Assert.IsNotNull(captured);
+            Assert.AreEqual(CatalogSentinels.CatalogSchemePrefix, captured.BuildUrl);
+            Assert.AreEqual(string.Empty, captured.BuildNum);
+            captured = null;
 
             var ok = await controller.Provision(
                 new EphemeralEnvironmentProvisionRequestApiModel

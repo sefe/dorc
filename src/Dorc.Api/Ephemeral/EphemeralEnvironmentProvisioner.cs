@@ -267,8 +267,8 @@ namespace Dorc.Api.Ephemeral
                         plan.Request.BuildUrl,
                         plan.Request.BuildText,
                         HasNonCatalogLifecycleComponents:
-                            plan.ValidationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ||
-                            (plan.TeardownComponents?.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ?? false)),
+                            plan.ValidationComponents.Any(c => c.ComponentType != ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ||
+                            (plan.TeardownComponents?.Any(c => c.ComponentType != ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) ?? false)),
                     user,
                     cancellationToken);
                 response.ProvisionRequestIds.Add(requestId);

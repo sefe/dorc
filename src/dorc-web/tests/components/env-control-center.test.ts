@@ -158,10 +158,10 @@ describe('EnvControlCenter delete status', () => {
       EphemeralState: 'TeardownFailed'
     };
     await el.updateComplete;
-    expect(deleteButton!.hasAttribute('disabled')).to.equal(false);
-    expect(el.shadowRoot!.querySelector('.ephemeral-delete-hint')).to.equal(
-      null
-    );
+    expect(deleteButton!.hasAttribute('disabled')).to.equal(true);
+    expect(
+      el.shadowRoot!.querySelector('.ephemeral-delete-hint')?.textContent
+    ).to.include('Tear Down Now');
 
     (el as unknown as { environment: unknown }).environment = {
       EnvironmentName: 'traveler-ephemeral-eph-1234',
