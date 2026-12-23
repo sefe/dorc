@@ -246,6 +246,7 @@ namespace Dorc.PersistentData.Contexts
                 entity.Property(x => x.MaxTtlMinutes).HasDefaultValue(1440);
                 entity.Property(x => x.ProvisionComponentIdsJson).IsRequired().HasDefaultValue("[]");
                 entity.Property(x => x.ValidationComponentIdsJson).IsRequired().HasDefaultValue("[]");
+                entity.Property(x => x.TeardownComponentIdsJson).IsRequired().HasDefaultValue("[]");
                 entity.Property(x => x.CreatedBy).HasMaxLength(128);
                 entity.HasIndex(x => new { x.ProjectId, x.Name }).IsUnique();
                 entity.HasOne(x => x.Project)

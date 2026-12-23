@@ -77,6 +77,11 @@ export interface EnvironmentTemplateApiModel {
      */
     ValidationComponentIds?: Array<number> | null;
     /**
+     * @type {Array<number>}
+     * @memberof EnvironmentTemplateApiModel
+     */
+    TeardownComponentIds?: Array<number> | null;
+    /**
      * @type {string}
      * @memberof EnvironmentTemplateApiModel
      */

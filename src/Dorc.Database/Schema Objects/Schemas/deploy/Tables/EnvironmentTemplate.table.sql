@@ -9,6 +9,7 @@ CREATE TABLE [deploy].[EnvironmentTemplate] (
     [MaxTtlMinutes]                INT            NOT NULL CONSTRAINT [DF_EnvironmentTemplate_MaxTtlMinutes] DEFAULT (1440),
     [ProvisionComponentIdsJson]    NVARCHAR (MAX) NOT NULL CONSTRAINT [DF_EnvironmentTemplate_ProvisionComponents] DEFAULT ('[]'),
     [ValidationComponentIdsJson]   NVARCHAR (MAX) NOT NULL CONSTRAINT [DF_EnvironmentTemplate_ValidationComponents] DEFAULT ('[]'),
+    [TeardownComponentIdsJson]     NVARCHAR (MAX) NOT NULL CONSTRAINT [DF_EnvironmentTemplate_TeardownComponents] DEFAULT ('[]'),
     [TierParameterOverridesJson]   NVARCHAR (MAX) NULL,
     [CreatedBy]                    NVARCHAR (128) NULL,
     [CreatedAtUtc]                 DATETIME2 (7)  NOT NULL CONSTRAINT [DF_EnvironmentTemplate_CreatedAtUtc] DEFAULT (SYSUTCDATETIME()),

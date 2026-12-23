@@ -5,7 +5,9 @@ using Dorc.Core.Interfaces;
 using Dorc.Monitor.RunnerProcess;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
+using Dorc.Terraform.Catalog;
 using Microsoft.Extensions.Logging;
+using System.Globalization;
 using System.Text;
 
 namespace Dorc.Monitor
@@ -66,9 +68,90 @@ namespace Dorc.Monitor
                 {
                     return true;
                 }
+
+                if (commonProperties.TryGetValue(TerraformDestroyOperationConstants.EphemeralOperationPropertyName, out var ephemeralOperationValue) &&
+                    string.Equals(
+                        Convert.ToString(ephemeralOperationValue.Value),
+                        TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
             }
 
             return false;
+        }
+
+        internal static void ApplyEphemeralLifecycleContext(
+            IDictionary<string, VariableValue>? properties,
+            EnvironmentApiModel? targetEnvironment,
+            string environmentName,
+            bool isDestroy,
+            IEnvironmentsPersistentSource? environmentsPersistentSource)
+        {
+            if (properties is null || targetEnvironment is null)
+            {
+                return;
+            }
+
+            var effectiveEnvironmentName = !string.IsNullOrWhiteSpace(environmentName)
+                ? environmentName
+                : targetEnvironment.EnvironmentName ?? string.Empty;
+
+            properties[TerraformDestroyOperationConstants.EphemeralOperationPropertyName] = new VariableValue
+            {
+                Value = isDestroy
+                    ? TerraformDestroyOperationConstants.EphemeralOperationDestroyValue
+                    : TerraformDestroyOperationConstants.EphemeralOperationProvisionValue,
+                Type = typeof(string)
+            };
+
+            properties[TerraformDestroyOperationConstants.EphemeralEnvironmentNamePropertyName] = new VariableValue
+            {
+                Value = effectiveEnvironmentName,
+                Type = typeof(string)
+            };
+
+            properties[TerraformDestroyOperationConstants.EphemeralEnvironmentSlugPropertyName] = new VariableValue
+            {
+                Value = CatalogInputSuggestions.NormaliseEnvironmentName(effectiveEnvironmentName),
+                Type = typeof(string)
+            };
+
+            properties[TerraformDestroyOperationConstants.EphemeralEnvironmentTierPropertyName] = new VariableValue
+            {
+                Value = string.IsNullOrWhiteSpace(targetEnvironment.EnvironmentTier)
+                    ? "ephemeral"
+                    : targetEnvironment.EnvironmentTier,
+                Type = typeof(string)
+            };
+
+            if (targetEnvironment.ExpiresAtUtc.HasValue)
+            {
+                properties[TerraformDestroyOperationConstants.EphemeralExpiresAtUtcPropertyName] = new VariableValue
+                {
+                    Value = targetEnvironment.ExpiresAtUtc.Value.ToString("O", CultureInfo.InvariantCulture),
+                    Type = typeof(string)
+                };
+            }
+
+            var baseEnvironmentName = targetEnvironment.ParentEnvironment?.EnvironmentName;
+            if (string.IsNullOrWhiteSpace(baseEnvironmentName) &&
+                targetEnvironment.ParentId.HasValue &&
+                environmentsPersistentSource != null)
+            {
+                var baseEnvironment = environmentsPersistentSource.GetEnvironment(targetEnvironment.ParentId.Value);
+                baseEnvironmentName = baseEnvironment?.EnvironmentName;
+            }
+
+            if (!string.IsNullOrWhiteSpace(baseEnvironmentName))
+            {
+                properties[TerraformDestroyOperationConstants.EphemeralBaseEnvironmentNamePropertyName] = new VariableValue
+                {
+                    Value = baseEnvironmentName,
+                    Type = typeof(string)
+                };
+            }
         }
 
         internal static void ApplyEphemeralPropertyInvariants(IDictionary<string, VariableValue>? properties)
@@ -133,7 +216,9 @@ namespace Dorc.Monitor
                     $"Component '{component.ComponentName}' cannot be dispatched in status '{deploymentResult.Status}'.");
 
             EnvironmentApiModel? targetEnvironment = null;
-            if (component.ComponentType == ComponentType.Terraform && environmentsPersistentSource != null)
+            var isEphemeralAwareComponent = component.ComponentType == ComponentType.Terraform ||
+                                            component.ComponentType == ComponentType.PowerShell;
+            if (isEphemeralAwareComponent && environmentsPersistentSource != null)
             {
                 targetEnvironment = environmentId > 0
                     ? environmentsPersistentSource.GetEnvironment(environmentId)
@@ -142,10 +227,12 @@ namespace Dorc.Monitor
             }
 
             var isDestroy = IsDestroyOperation(commonProperties, targetEnvironment);
-            if (component.ComponentType == ComponentType.Terraform && isDestroy &&
+            if (isEphemeralAwareComponent && isDestroy &&
                 (targetEnvironment is null || !targetEnvironment.IsEphemeral || targetEnvironment.EnvironmentIsProd))
             {
-                _logger.LogError("Terraform Destroy is only permitted on non-production ephemeral environments.");
+                _logger.LogError(
+                    "{ComponentType} Destroy is only permitted on non-production ephemeral environments.",
+                    component.ComponentType);
                 requestsPersistentSource.UpdateResultStatus(deploymentResult, DeploymentResultStatus.Failed);
                 return false;
             }
@@ -160,6 +247,12 @@ namespace Dorc.Monitor
                 }
 
                 ApplyEphemeralPropertyInvariants(commonProperties);
+                ApplyEphemeralLifecycleContext(
+                    commonProperties,
+                    targetEnvironment,
+                    environmentName,
+                    isDestroy,
+                    environmentsPersistentSource);
             }
 
             var isConfirmedStatus = deploymentResult.Status == DeploymentResultStatus.Confirmed.ToString();

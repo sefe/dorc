@@ -29,6 +29,14 @@ namespace Dorc.ApiModel
         public const string ValidationParentAttemptKeyPropertyName = "DOrcValidationParentAttemptKey";
         public const string TeardownPolicyPropertyName = "TeardownPolicy";
         public const string TeardownPolicyKeepRecordValue = "KeepRecord";
+        public const string EphemeralOperationPropertyName = "DOrcEphemeralOperation";
+        public const string EphemeralOperationProvisionValue = "provision";
+        public const string EphemeralOperationDestroyValue = "destroy";
+        public const string EphemeralEnvironmentNamePropertyName = "DOrcEphemeralEnvironmentName";
+        public const string EphemeralEnvironmentSlugPropertyName = "DOrcEphemeralEnvironmentSlug";
+        public const string EphemeralEnvironmentTierPropertyName = "DOrcEphemeralEnvironmentTier";
+        public const string EphemeralBaseEnvironmentNamePropertyName = "DOrcEphemeralBaseEnvironmentName";
+        public const string EphemeralExpiresAtUtcPropertyName = "DOrcEphemeralExpiresAtUtc";
 
         private static readonly HashSet<string> ReservedLifecyclePropertySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -52,7 +60,13 @@ namespace Dorc.ApiModel
             RunValidationRequestPropertyName,
             InheritedSharedHostNamesPropertyName,
             ValidationParentRequestIdPropertyName,
-            ValidationParentAttemptKeyPropertyName
+            ValidationParentAttemptKeyPropertyName,
+            EphemeralOperationPropertyName,
+            EphemeralEnvironmentNamePropertyName,
+            EphemeralEnvironmentSlugPropertyName,
+            EphemeralEnvironmentTierPropertyName,
+            EphemeralBaseEnvironmentNamePropertyName,
+            EphemeralExpiresAtUtcPropertyName
         };
 
         public static readonly IReadOnlyCollection<string> ReservedLifecycleProperties = ReservedLifecyclePropertySet;
@@ -245,6 +259,7 @@ namespace Dorc.ApiModel
         public int MaxTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.MaxTtlMinutes;
         public List<string> ProvisionComponentNames { get; set; } = new List<string>();
         public List<string> ValidationComponentNames { get; set; } = new List<string>();
+        public List<string> TeardownComponentNames { get; set; } = new List<string>();
         public Dictionary<string, string> GlobalParameterOverrides { get; set; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, Dictionary<string, string>> TierParameterOverrides { get; set; } = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
     }

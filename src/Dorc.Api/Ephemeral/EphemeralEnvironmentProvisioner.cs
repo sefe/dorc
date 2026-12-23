@@ -325,10 +325,16 @@ namespace Dorc.Api.Ephemeral
                     PropertyValue = plan.ValidationComponents.Count > 0
                         ? EphemeralEnvironmentStates.Testing
                         : EphemeralEnvironmentStates.Ready
+                },
+                new()
+                {
+                    PropertyName = TerraformDestroyOperationConstants.EphemeralOperationPropertyName,
+                    PropertyValue = TerraformDestroyOperationConstants.EphemeralOperationProvisionValue
                 }
             };
 
             AppendInheritedSharedHostNamesProperty(props, plan.InheritedSharedHostNames);
+            AppendPowerShellOverrideProperties(props, plan);
 
             if (plan.ValidationComponents.Count > 0)
             {
@@ -384,6 +390,62 @@ namespace Dorc.Api.Ephemeral
                 PropertyName = TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
                 PropertyValue = string.Join(",", distinctHosts)
             });
+        }
+
+        private static void AppendPowerShellOverrideProperties(
+            List<RequestProperty> props,
+            EphemeralProvisionPlan plan)
+        {
+            if (!plan.ProvisionComponents.Any(c => c.ComponentType == ComponentType.PowerShell))
+            {
+                return;
+            }
+
+            IEnumerable<KeyValuePair<string, string?>>? overrides = plan.MergedOverrides;
+            if (overrides is null && plan.Request.ParameterOverrides is { Count: > 0 })
+            {
+                overrides = plan.Request.ParameterOverrides.Select(kvp => new KeyValuePair<string, string?>(kvp.Key, kvp.Value));
+            }
+
+            if (overrides is null)
+            {
+                return;
+            }
+
+            var existingPropNames = props
+                .Where(p => !string.IsNullOrWhiteSpace(p.PropertyName))
+                .Select(p => p.PropertyName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var kvp in overrides)
+            {
+                if (string.IsNullOrWhiteSpace(kvp.Key) || kvp.Value is null)
+                {
+                    continue;
+                }
+
+                var trimmedKey = kvp.Key.Trim();
+                if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(trimmedKey) ||
+                    EphemeralParameterResolver.IsLikelySensitiveParameterName(trimmedKey))
+                {
+                    continue;
+                }
+
+                var isCatalogTerraformParam = plan.CatalogInputs.Any(input =>
+                    input.Manifest.Parameters.Any(p =>
+                        EphemeralParameterResolver.DoesOverrideKeyTargetParameter(trimmedKey, input.Component.ComponentName, p.Name)));
+                if (isCatalogTerraformParam || !existingPropNames.Add(trimmedKey))
+                {
+                    continue;
+                }
+
+                props.Add(new RequestProperty
+                {
+                    PropertyName = trimmedKey,
+                    PropertyValue = kvp.Value,
+                    IsSensitive = false
+                });
+            }
         }
 
         private bool TryTransitionFromProvisioning(EnvironmentApiModel environment, string targetState)

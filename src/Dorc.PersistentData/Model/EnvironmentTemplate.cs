@@ -12,6 +12,7 @@ namespace Dorc.PersistentData.Model
         public int MaxTtlMinutes { get; set; } = 1440;
         public string ProvisionComponentIdsJson { get; set; } = "[]";
         public string ValidationComponentIdsJson { get; set; } = "[]";
+        public string TeardownComponentIdsJson { get; set; } = "[]";
         public string? TierParameterOverridesJson { get; set; }
         public string? CreatedBy { get; set; }
         public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;

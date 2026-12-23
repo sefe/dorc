@@ -5,8 +5,10 @@ using Dorc.Core.Interfaces;
 using Dorc.Monitor.RunnerProcess;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
+using Dorc.Terraform.Catalog;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using System.Globalization;
 
 namespace Dorc.Monitor.Tests
 {
@@ -895,6 +897,261 @@ namespace Dorc.Monitor.Tests
             requests.Received().UpdateResultStatus(
                 result,
                 Arg.Is<DeploymentResultStatus>(s => s.Value == DeploymentResultStatus.Cancelled.Value));
+        }
+
+        [TestMethod]
+        public async Task PowerShellEphemeralProvision_StampsLifecycleContractAndDispatchesScript()
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.GetSubmittedScript(31, 501).Returns(new ScriptApiModel { Path = "provision.ps1", NonProdOnly = false });
+
+            var expiresAtUtc = new DateTime(2027, 3, 15, 14, 30, 0, DateTimeKind.Utc);
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment(20).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "Eph PR 42",
+                EnvironmentIsProd = false,
+                IsEphemeral = true,
+                EnvironmentTier = "qa",
+                ParentId = 5,
+                ExpiresAtUtc = expiresAtUtc
+            });
+            environments.GetEnvironment(5).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 5,
+                EnvironmentName = "Base QA Env",
+                EnvironmentIsProd = false,
+                IsEphemeral = false
+            });
+
+            IDictionary<string, VariableValue>? dispatchedProperties = null;
+            var scripts = Substitute.For<IScriptDispatcher>();
+            scripts.Dispatch(
+                Arg.Any<string>(),
+                Arg.Any<ScriptApiModel>(),
+                Arg.Do<IDictionary<string, VariableValue>>(props => dispatchedProperties = new Dictionary<string, VariableValue>(props)),
+                Arg.Any<int>(),
+                Arg.Any<int>(),
+                Arg.Any<bool>(),
+                Arg.Any<string>(),
+                Arg.Any<System.Text.StringBuilder>(),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            var events = Substitute.For<IDeploymentEventsPublisher>();
+            events.PublishResultStatusChangedAsync(Arg.Any<DeploymentResultEventData>()).Returns(Task.CompletedTask);
+
+            var processor = new ComponentProcessor(
+                scripts,
+                Substitute.For<ITerraformDispatcher>(),
+                requests,
+                Substitute.For<IComponentsPersistentSource>(),
+                events,
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<ComponentProcessor>>(),
+                environments);
+
+            var result = new DeploymentResultApiModel
+            {
+                Id = 301,
+                RequestId = 31,
+                ComponentId = 501,
+                Status = DeploymentResultStatus.Pending.ToString()
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 501,
+                ComponentName = "PS-Provision",
+                ComponentType = ComponentType.PowerShell
+            };
+
+            var success = await processor.DeployComponentAsync(
+                component, result, 31, false, 20, false, "Eph PR 42", "C:\\Scripts",
+                new Dictionary<string, VariableValue>(), CancellationToken.None);
+
+            Assert.IsTrue(success);
+            Assert.IsNotNull(dispatchedProperties);
+            Assert.AreEqual("true", dispatchedProperties[ComponentProcessor.EphemeralPropertyName].Value);
+            Assert.AreEqual(
+                TerraformDestroyOperationConstants.EphemeralOperationProvisionValue,
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralOperationPropertyName].Value);
+            Assert.AreEqual(
+                "Eph PR 42",
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralEnvironmentNamePropertyName].Value);
+            Assert.AreEqual(
+                CatalogInputSuggestions.NormaliseEnvironmentName("Eph PR 42"),
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralEnvironmentSlugPropertyName].Value);
+            Assert.AreEqual(
+                "qa",
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralEnvironmentTierPropertyName].Value);
+            Assert.AreEqual(
+                "Base QA Env",
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralBaseEnvironmentNamePropertyName].Value);
+            Assert.AreEqual(
+                expiresAtUtc.ToString("O", CultureInfo.InvariantCulture),
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralExpiresAtUtcPropertyName].Value);
+            scripts.Received(1).Dispatch(
+                "C:\\Scripts",
+                Arg.Any<ScriptApiModel>(),
+                Arg.Any<IDictionary<string, VariableValue>>(),
+                31,
+                301,
+                false,
+                "Eph PR 42",
+                Arg.Any<System.Text.StringBuilder>(),
+                Arg.Any<CancellationToken>());
+        }
+
+        [TestMethod]
+        public async Task PowerShellEphemeralDestroy_StampsDestroyOperationAndDispatchesScript()
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            requests.GetSubmittedScript(32, 502).Returns(new ScriptApiModel { Path = "teardown.ps1", NonProdOnly = false });
+
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment(21).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 21,
+                EnvironmentName = "eph-pr-21",
+                EnvironmentIsProd = false,
+                IsEphemeral = true
+            });
+
+            IDictionary<string, VariableValue>? dispatchedProperties = null;
+            var scripts = Substitute.For<IScriptDispatcher>();
+            scripts.Dispatch(
+                Arg.Any<string>(),
+                Arg.Any<ScriptApiModel>(),
+                Arg.Do<IDictionary<string, VariableValue>>(props => dispatchedProperties = new Dictionary<string, VariableValue>(props)),
+                Arg.Any<int>(),
+                Arg.Any<int>(),
+                Arg.Any<bool>(),
+                Arg.Any<string>(),
+                Arg.Any<System.Text.StringBuilder>(),
+                Arg.Any<CancellationToken>())
+                .Returns(true);
+
+            var events = Substitute.For<IDeploymentEventsPublisher>();
+            events.PublishResultStatusChangedAsync(Arg.Any<DeploymentResultEventData>()).Returns(Task.CompletedTask);
+
+            var processor = new ComponentProcessor(
+                scripts,
+                Substitute.For<ITerraformDispatcher>(),
+                requests,
+                Substitute.For<IComponentsPersistentSource>(),
+                events,
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<ComponentProcessor>>(),
+                environments);
+
+            var result = new DeploymentResultApiModel
+            {
+                Id = 302,
+                RequestId = 32,
+                ComponentId = 502,
+                Status = DeploymentResultStatus.Pending.ToString()
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 502,
+                ComponentName = "PS-Destroy",
+                ComponentType = ComponentType.PowerShell
+            };
+            var props = new Dictionary<string, VariableValue>
+            {
+                [TerraformDestroyOperationConstants.EphemeralOperationPropertyName] = new()
+                {
+                    Value = TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                    Type = typeof(string)
+                }
+            };
+
+            var success = await processor.DeployComponentAsync(
+                component, result, 32, false, 21, false, "eph-pr-21", "C:\\Scripts",
+                props, CancellationToken.None);
+
+            Assert.IsTrue(success);
+            Assert.IsNotNull(dispatchedProperties);
+            Assert.AreEqual(
+                TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralOperationPropertyName].Value);
+            Assert.AreEqual(
+                "ephemeral",
+                dispatchedProperties[TerraformDestroyOperationConstants.EphemeralEnvironmentTierPropertyName].Value);
+            scripts.Received(1).Dispatch(
+                "C:\\Scripts",
+                Arg.Any<ScriptApiModel>(),
+                Arg.Any<IDictionary<string, VariableValue>>(),
+                32,
+                302,
+                false,
+                "eph-pr-21",
+                Arg.Any<System.Text.StringBuilder>(),
+                Arg.Any<CancellationToken>());
+        }
+
+        [TestMethod]
+        [DataRow(false, false, DisplayName = "Non-ephemeral environment")]
+        [DataRow(true, true, DisplayName = "Production ephemeral environment")]
+        [DataRow(false, true, DisplayName = "Production non-ephemeral environment")]
+        public async Task PowerShellDestroy_OnNonEphemeralOrProductionEnvironment_FailsClosedWithoutDispatching(
+            bool isEphemeral,
+            bool isProd)
+        {
+            var requests = Substitute.For<IRequestsPersistentSource>();
+            var environments = Substitute.For<IEnvironmentsPersistentSource>();
+            environments.GetEnvironment(22).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 22,
+                EnvironmentName = "protected-env",
+                IsEphemeral = isEphemeral,
+                EnvironmentIsProd = isProd
+            });
+
+            var scripts = Substitute.For<IScriptDispatcher>();
+            var processor = new ComponentProcessor(
+                scripts,
+                Substitute.For<ITerraformDispatcher>(),
+                requests,
+                Substitute.For<IComponentsPersistentSource>(),
+                Substitute.For<IDeploymentEventsPublisher>(),
+                Substitute.For<IConfigValuesPersistentSource>(),
+                Substitute.For<ILogger<ComponentProcessor>>(),
+                environments);
+
+            var result = new DeploymentResultApiModel
+            {
+                Id = 303,
+                RequestId = 33,
+                ComponentId = 503,
+                Status = DeploymentResultStatus.Pending.ToString()
+            };
+            var component = new ComponentApiModel
+            {
+                ComponentId = 503,
+                ComponentName = "PS-Destroy-Guarded",
+                ComponentType = ComponentType.PowerShell
+            };
+            var props = new Dictionary<string, VariableValue>
+            {
+                [TerraformDestroyOperationConstants.EphemeralOperationPropertyName] = new()
+                {
+                    Value = TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                    Type = typeof(string)
+                }
+            };
+
+            var success = await processor.DeployComponentAsync(
+                component, result, 33, isProd, 22, isProd, "protected-env", "C:\\Scripts",
+                props, CancellationToken.None);
+
+            Assert.IsFalse(success);
+            requests.Received(1).UpdateResultStatus(
+                result,
+                Arg.Is<DeploymentResultStatus>(s => s == DeploymentResultStatus.Failed));
+            scripts.DidNotReceiveWithAnyArgs().Dispatch(
+                default!, default!, default!, default, default, default, default!, default!, default);
         }
     }
 }

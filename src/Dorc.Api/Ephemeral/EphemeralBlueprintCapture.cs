@@ -158,6 +158,7 @@ namespace Dorc.Api.Ephemeral
             var warnings = new List<string>();
             var referencedIds = (template.ProvisionComponentIds ?? Array.Empty<int>())
                 .Concat(template.ValidationComponentIds ?? Array.Empty<int>())
+                .Concat(template.TeardownComponentIds ?? Array.Empty<int>())
                 .Distinct();
 
             foreach (var compId in referencedIds)

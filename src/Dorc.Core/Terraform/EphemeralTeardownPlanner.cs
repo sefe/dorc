@@ -29,11 +29,11 @@ namespace Dorc.Core.Terraform
             ArgumentNullException.ThrowIfNull(environment);
 
             var allComponents = CollectCandidateComponents(environment, template);
-            var leafTerraformComponents = allComponents
-                .Where(entry => IsLeafTerraformComponent(entry.Component))
+            var leafTeardownComponents = allComponents
+                .Where(entry => IsLeafTeardownComponent(entry.Component))
                 .ToList();
             var byId = allComponents
-                .Where(entry => entry.Component.ComponentType == ComponentType.Terraform && entry.Component.ComponentId.HasValue)
+                .Where(entry => IsSupportedTeardownComponentType(entry.Component) && entry.Component.ComponentId.HasValue)
                 .ToLookup(entry => entry.Component.ComponentId!.Value);
 
             var durableOrderedIds = _requestsPersistentSource.GetProvisionedComponentIdsForEnvironment(environment.EnvironmentId)
@@ -45,16 +45,35 @@ namespace Dorc.Core.Terraform
 
             var isUnprovisioned = IsUnprovisioned(environment, durableOrderedIds);
             var orderedCandidateIds = BuildOrderedCandidateIds(
-                environment, template, durableOrderedIds, byId, leafTerraformComponents, isUnprovisioned, includeInventoryAndStatusFallback);
+                environment, template, durableOrderedIds, byId, leafTeardownComponents, isUnprovisioned, includeInventoryAndStatusFallback);
+
+            if (template?.TeardownComponentIds is { Count: > 0 })
+            {
+                if (isUnprovisioned)
+                {
+                    return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), false);
+                }
+
+                if (!TryBuildExplicitTeardownSequence(
+                        environment.EnvironmentId, template, durableOrderedIds, orderedCandidateIds, byId,
+                        leafTeardownComponents, isUnprovisioned, out var explicitExecutionOrder))
+                {
+                    return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), true);
+                }
+
+                var explicitBatches = BuildOrderedBatches(environment.EnvironmentName, explicitExecutionOrder);
+                return new EphemeralTeardownPlan(explicitBatches, false);
+            }
 
             if (!TrySelectComponents(
                     environment.EnvironmentId, template, durableOrderedIds, orderedCandidateIds, byId,
-                    leafTerraformComponents, isUnprovisioned, out var selected))
+                    leafTeardownComponents, isUnprovisioned, out var selected))
             {
                 return new EphemeralTeardownPlan(Array.Empty<EphemeralTeardownBatch>(), true);
             }
 
-            var batches = BuildReverseOrderBatches(environment.EnvironmentName, selected);
+            selected.Reverse();
+            var batches = BuildOrderedBatches(environment.EnvironmentName, selected);
             return new EphemeralTeardownPlan(batches, false);
         }
 
@@ -104,6 +123,11 @@ namespace Dorc.Core.Terraform
             {
                 PropertyName = TerraformDestroyOperationConstants.IsDestroyPropertyName,
                 PropertyValue = "true"
+            });
+            destroyProperties.Add(new RequestProperty
+            {
+                PropertyName = TerraformDestroyOperationConstants.EphemeralOperationPropertyName,
+                PropertyValue = TerraformDestroyOperationConstants.EphemeralOperationDestroyValue
             });
             destroyProperties.Add(new RequestProperty
             {
@@ -307,7 +331,7 @@ namespace Dorc.Core.Terraform
             ProjectApiModel project,
             ComponentApiModel component)
         {
-            if (!component.ComponentId.HasValue || component.ComponentType != ComponentType.Terraform)
+            if (!component.ComponentId.HasValue || !IsSupportedTeardownComponentType(component))
             {
                 allComponents.Add((project, component));
                 return;
@@ -488,16 +512,75 @@ namespace Dorc.Core.Terraform
             }
         }
 
-        private List<EphemeralTeardownBatch> BuildReverseOrderBatches(
+        private bool TryBuildExplicitTeardownSequence(
+            int environmentId,
+            EnvironmentTemplateApiModel template,
+            IReadOnlyList<int> durableOrderedIds,
+            IEnumerable<int> orderedCandidateIds,
+            ILookup<int, (ProjectApiModel Project, ComponentApiModel Component)> byId,
+            List<(ProjectApiModel Project, ComponentApiModel Component)> leafTeardownComponents,
+            bool isUnprovisioned,
+            out List<(ProjectApiModel Project, ComponentApiModel Component)> executionOrder)
+        {
+            executionOrder = new List<(ProjectApiModel Project, ComponentApiModel Component)>();
+            var selectedPairs = new HashSet<(int ProjectId, int ComponentId)>();
+            var explicitTeardownIds = new HashSet<int>();
+
+            foreach (var id in template.TeardownComponentIds)
+            {
+                var leafCandidates = byId[id]
+                    .Where(entry => IsLeafTeardownComponent(entry.Component))
+                    .ToList();
+                if (leafCandidates.Count == 0)
+                {
+                    continue;
+                }
+
+                if (!TryResolveEntriesForComponent(environmentId, id, template, leafCandidates, out var resolvedEntries))
+                {
+                    return false;
+                }
+
+                explicitTeardownIds.Add(id);
+                AppendSelectedEntries(executionOrder, selectedPairs, resolvedEntries, id, takeSingleOccurrence: false);
+            }
+
+            if (!TrySelectComponents(
+                    environmentId, template, durableOrderedIds, orderedCandidateIds, byId,
+                    leafTeardownComponents, isUnprovisioned, out var provisionedSelected))
+            {
+                return false;
+            }
+
+            for (var i = provisionedSelected.Count - 1; i >= 0; i--)
+            {
+                var entry = provisionedSelected[i];
+                if (entry.Component.ComponentType != ComponentType.Terraform || !entry.Component.ComponentId.HasValue)
+                {
+                    continue;
+                }
+
+                var componentId = entry.Component.ComponentId.Value;
+                if (explicitTeardownIds.Contains(componentId) || !selectedPairs.Add((entry.Project.ProjectId, componentId)))
+                {
+                    continue;
+                }
+
+                executionOrder.Add(entry);
+            }
+
+            return true;
+        }
+
+        private List<EphemeralTeardownBatch> BuildOrderedBatches(
             string environmentName,
-            List<(ProjectApiModel Project, ComponentApiModel Component)> selected)
+            List<(ProjectApiModel Project, ComponentApiModel Component)> executionOrdered)
         {
             var batches = new List<(ProjectApiModel Project, List<ComponentApiModel> Components)>();
             string? currentBatchBuildIdentity = null;
 
-            for (var i = selected.Count - 1; i >= 0; i--)
+            foreach (var entry in executionOrdered)
             {
-                var entry = selected[i];
                 var entryBuildIdentity = ResolveDestroyBuildIdentity(environmentName, entry.Project.ProjectName, entry.Component);
                 if (CanMergeIntoLastBatch(batches, entry.Project.ProjectId, currentBatchBuildIdentity, entryBuildIdentity))
                 {
@@ -535,7 +618,8 @@ namespace Dorc.Core.Terraform
             string projectName,
             ComponentApiModel component)
         {
-            if (component.TerraformSourceType == TerraformSourceType.Catalog)
+            if (component.ComponentType == ComponentType.Terraform &&
+                component.TerraformSourceType == TerraformSourceType.Catalog)
             {
                 return null;
             }
@@ -564,9 +648,15 @@ namespace Dorc.Core.Terraform
             }
         }
 
-        private static bool IsLeafTerraformComponent(ComponentApiModel component)
+        private static bool IsSupportedTeardownComponentType(ComponentApiModel component)
         {
             return component.ComponentType == ComponentType.Terraform
+                || component.ComponentType == ComponentType.PowerShell;
+        }
+
+        private static bool IsLeafTeardownComponent(ComponentApiModel component)
+        {
+            return IsSupportedTeardownComponentType(component)
                 && (component.Children is null || !component.Children.Any());
         }
     }

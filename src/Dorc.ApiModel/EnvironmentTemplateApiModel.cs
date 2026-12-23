@@ -17,6 +17,7 @@ namespace Dorc.ApiModel
         public int MaxTtlMinutes { get; set; } = EphemeralEnvironmentPolicy.MaxTtlMinutes;
         public IList<int> ProvisionComponentIds { get; set; } = new List<int>();
         public IList<int> ValidationComponentIds { get; set; } = new List<int>();
+        public IList<int> TeardownComponentIds { get; set; } = new List<int>();
         public string TierParameterOverridesJson { get; set; }
         public string CreatedBy { get; set; }
         public DateTime CreatedAtUtc { get; set; }

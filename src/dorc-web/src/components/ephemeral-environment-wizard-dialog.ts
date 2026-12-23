@@ -782,6 +782,22 @@ export class EphemeralEnvironmentWizardDialog extends LitElement {
                               .length
                           }
                         </span>
+                        ${
+                          (this.selectedTemplate.TeardownComponentIds || [])
+                            .length > 0
+                            ? html`
+                                <span class="blueprint-meta-chip">
+                                  Teardown Components:
+                                  ${
+                                    (
+                                      this.selectedTemplate
+                                        .TeardownComponentIds || []
+                                    ).length
+                                  }
+                                </span>
+                              `
+                            : nothing
+                        }
                         <span class="blueprint-meta-chip">
                           TTL Cap:
                           ${this.selectedTemplate.MaxTtlMinutes || 1440}m

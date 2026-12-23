@@ -66,7 +66,7 @@ public partial class RequestsPersistentSource
             ?? throw new InvalidOperationException("The request project no longer exists.");
         var current = DeploymentDefinitions.Read(context, project.Id);
         var graph = DeploymentDefinitions.Flatten(current.Components)
-            .Where(c => !isDestroy || c.ComponentType == ComponentType.Terraform)
+            .Where(c => !isDestroy || c.ComponentType == ComponentType.Terraform || c.ComponentType == ComponentType.PowerShell)
             .ToList();
         if (selected.Count == 0 || selected.Any(name =>
                 !graph.Any(c => c.ComponentName.Equals(name, StringComparison.OrdinalIgnoreCase)) &&
@@ -200,7 +200,7 @@ public partial class RequestsPersistentSource
                 }
 
                 var component = JsonSerializer.Deserialize<ComponentApiModel>(definition.DefinitionJson);
-                if (component?.ComponentType == ComponentType.Terraform)
+                if (component?.ComponentType == ComponentType.Terraform || component?.ComponentType == ComponentType.PowerShell)
                 {
                     result[definition.ComponentId] = definition;
                 }

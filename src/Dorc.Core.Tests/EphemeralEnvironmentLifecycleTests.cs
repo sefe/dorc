@@ -269,6 +269,7 @@ namespace Dorc.Core.Tests
             Assert.IsNotNull(templateEntity);
             Assert.AreEqual("EnvironmentTemplate", templateEntity.GetTableName());
             Assert.AreEqual("deploy", templateEntity.GetSchema());
+            Assert.IsNotNull(templateEntity.FindProperty(nameof(EnvironmentTemplate.TeardownComponentIdsJson)));
 
             var envEntity = model.FindEntityType(typeof(Environment));
             Assert.IsNotNull(envEntity);
@@ -2175,18 +2176,6 @@ namespace Dorc.Core.Tests
                 new()
                 {
                     DeploymentRequestId = 503,
-                    Ordinal = -1,
-                    ProjectId = 1,
-                    ComponentId = 7,
-                    ComponentName = "DeletedTerraformComp",
-                    DefinitionRevisionId = Guid.NewGuid(),
-                    DefinitionRevision = "rev-ps",
-                    ProjectJson = projJson,
-                    DefinitionJson = psDefJson
-                },
-                new()
-                {
-                    DeploymentRequestId = 503,
                     Ordinal = 0,
                     ProjectId = 1,
                     ComponentId = 7,
@@ -2213,8 +2202,9 @@ namespace Dorc.Core.Tests
             context.DeploymentRequestDefinitions.Returns(requestDefsSet);
 
             var pinnedDefs = sut.GetProvisionedComponentDefinitionsForEnvironment(50);
-            Assert.AreEqual(1, pinnedDefs.Count);
+            Assert.HasCount(2, pinnedDefs);
             Assert.AreEqual("DeletedTerraformComp", pinnedDefs[0].Component.ComponentName);
+            Assert.AreEqual("PsComp", pinnedDefs[1].Component.ComponentName);
 
             receipts.Add(new TerraformDeploymentReceipt
             {
@@ -3458,6 +3448,139 @@ namespace Dorc.Core.Tests
             Assert.AreEqual(EphemeralEnvironmentStates.TearingDown, env.EphemeralState);
             Assert.AreEqual(EphemeralTeardownSentinels.RetainMetadataExpiryUtc, env.ExpiresAtUtc);
             Assert.AreEqual(nowUtc, env.LastUpdate);
+        }
+
+        [TestMethod]
+        public void EphemeralLifecycleConstants_AllNewDOrcEphemeralProperties_AreRegisteredAsReserved()
+        {
+            var newPropertyConstants = new[]
+            {
+                TerraformDestroyOperationConstants.EphemeralOperationPropertyName,
+                TerraformDestroyOperationConstants.EphemeralEnvironmentNamePropertyName,
+                TerraformDestroyOperationConstants.EphemeralEnvironmentSlugPropertyName,
+                TerraformDestroyOperationConstants.EphemeralEnvironmentTierPropertyName,
+                TerraformDestroyOperationConstants.EphemeralBaseEnvironmentNamePropertyName,
+                TerraformDestroyOperationConstants.EphemeralExpiresAtUtcPropertyName
+            };
+
+            foreach (var constant in newPropertyConstants)
+            {
+                Assert.Contains(constant, TerraformDestroyOperationConstants.ReservedLifecycleProperties);
+                Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty(constant));
+                Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty($"SqlComp:{constant}"));
+            }
+        }
+
+        [TestMethod]
+        public void EnvironmentTemplatesPersistentSource_TeardownComponentIds_RoundTripsOnCreateAndUpdate()
+        {
+            var projects = new List<Project> { new() { Id = 1, Name = "OnPremProj" } };
+            var environments = new List<Environment>();
+            var templates = new List<EnvironmentTemplate>();
+
+            var projectsSet = CreateMockDbSet(projects);
+            var environmentsSet = CreateMockDbSet(environments);
+            var templatesSet = CreateMockDbSet(templates);
+
+            var context = Substitute.For<IDeploymentContext>();
+            context.Projects.Returns(projectsSet);
+            context.Environments.Returns(environmentsSet);
+            context.EnvironmentTemplates.Returns(templatesSet);
+
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+
+            var sut = new EnvironmentTemplatesPersistentSource(factory);
+
+            var created = sut.CreateTemplate(new EnvironmentTemplateApiModel
+            {
+                ProjectId = 1,
+                Name = "OnPrem-SQL-VM-Argo",
+                DefaultTier = "ephemeral",
+                DefaultTtlMinutes = 120,
+                MaxTtlMinutes = 480,
+                ProvisionComponentIds = new List<int> { 101, 102, 103 },
+                ValidationComponentIds = new List<int> { 104 },
+                TeardownComponentIds = new List<int> { 203, 202, 201 }
+            }, "alice");
+
+            CollectionAssert.AreEqual(new[] { 203, 202, 201 }, created.TeardownComponentIds.ToArray());
+
+            created.TeardownComponentIds = new List<int> { 201, 202 };
+            var updated = sut.UpdateTemplate(created, "bob");
+            CollectionAssert.AreEqual(new[] { 201, 202 }, updated.TeardownComponentIds.ToArray());
+
+            var blueprintDef = new EnvironmentBlueprintDefinitionApiModel
+            {
+                TeardownComponentNames = new List<string> { "Remove-EphemeralArgoCdApp", "Drop-EphemeralSqlDb" }
+            };
+            CollectionAssert.AreEqual(
+                new[] { "Remove-EphemeralArgoCdApp", "Drop-EphemeralSqlDb" },
+                blueprintDef.TeardownComponentNames);
+        }
+
+        [TestMethod]
+        public void GetProvisionedPowerShellComponents_IncludesProvisionedAndExcludesDestroyAndValidationOnlyRequests()
+        {
+            var env = new Environment { Id = 700, Name = "eph-ps-700", IsEphemeral = true, EphemeralState = EphemeralEnvironmentStates.Ready };
+            var projJson = System.Text.Json.JsonSerializer.Serialize(new ProjectApiModel { ProjectId = 1, ProjectName = "OnPremProj" });
+            static string MakePsDef(int id, string name) => System.Text.Json.JsonSerializer.Serialize(new ComponentApiModel
+            {
+                ComponentId = id,
+                ComponentName = name,
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            });
+
+            var provisionXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName}</Name><Value>700</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            var validationOnlyXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName}</Name><Value>700</Value></PropertyPair><PropertyPair><Name>{TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName}</Name><Value>1001</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+            var destroyXml = $"<DeploymentRequestDetail><Properties><PropertyPair><Name>{TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName}</Name><Value>700</Value></PropertyPair><PropertyPair><Name>{TerraformDestroyOperationConstants.EphemeralOperationPropertyName}</Name><Value>{TerraformDestroyOperationConstants.EphemeralOperationDestroyValue}</Value></PropertyPair></Properties></DeploymentRequestDetail>";
+
+            var requests = new List<DeploymentRequest>
+            {
+                new() { Id = 1001, Environment = "eph-ps-700", Project = "OnPremProj", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = provisionXml },
+                new() { Id = 1002, Environment = "eph-ps-700", Project = "OnPremProj", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = validationOnlyXml },
+                new() { Id = 1003, Environment = "eph-ps-700", Project = "OnPremProj", Status = DeploymentRequestStatus.Completed.ToString(), RequestDetails = destroyXml }
+            };
+            var definitions = new List<DeploymentRequestDefinition>
+            {
+                new() { DeploymentRequestId = 1001, Ordinal = 0, ProjectId = 1, ComponentId = 101, ComponentName = "Create-EphemeralSqlDb", ProjectJson = projJson, DefinitionJson = MakePsDef(101, "Create-EphemeralSqlDb") },
+                new() { DeploymentRequestId = 1001, Ordinal = 1, ProjectId = 1, ComponentId = 102, ComponentName = "Provision-EphemeralWindowsVm", ProjectJson = projJson, DefinitionJson = MakePsDef(102, "Provision-EphemeralWindowsVm") },
+                new() { DeploymentRequestId = 1002, Ordinal = 0, ProjectId = 1, ComponentId = 103, ComponentName = "SmokeTest-ValidationOnly", ProjectJson = projJson, DefinitionJson = MakePsDef(103, "SmokeTest-ValidationOnly") },
+                new() { DeploymentRequestId = 1003, Ordinal = 0, ProjectId = 1, ComponentId = 104, ComponentName = "Drop-EphemeralSqlDb", ProjectJson = projJson, DefinitionJson = MakePsDef(104, "Drop-EphemeralSqlDb") }
+            };
+
+            var envsSet = CreateMockDbSet(new List<Environment> { env });
+            var requestsSet = CreateMockDbSet(requests);
+            var definitionsSet = CreateMockDbSet(definitions);
+            var receiptsSet = CreateMockDbSet(new List<TerraformDeploymentReceipt>());
+            var provenanceSet = CreateMockDbSet(new List<TerraformInventoryProvenance>());
+            var resultsSet = CreateMockDbSet(new List<DeploymentResult>());
+
+            var context = Substitute.For<IDeploymentContext>();
+            context.Environments.Returns(envsSet);
+            context.DeploymentRequests.Returns(requestsSet);
+            context.DeploymentRequestDefinitions.Returns(definitionsSet);
+            context.TerraformDeploymentReceipts.Returns(receiptsSet);
+            context.TerraformInventoryProvenance.Returns(provenanceSet);
+            context.DeploymentResults.Returns(resultsSet);
+
+            var factory = Substitute.For<IDeploymentContextFactory>();
+            factory.GetContext().Returns(_ => context);
+
+            var sut = new RequestsPersistentSource(factory, Substitute.For<IClaimsPrincipalReader>());
+
+            var provisionedIds = sut.GetProvisionedComponentIdsForEnvironment(700);
+            CollectionAssert.AreEqual(new[] { 101, 102 }, provisionedIds.ToArray());
+
+            var provisionedProjects = sut.GetProvisionedProjectsForComponent(700, 101);
+            CollectionAssert.AreEqual(new[] { "OnPremProj" }, provisionedProjects.ToArray());
+
+            var provisionedDefs = sut.GetProvisionedComponentDefinitionsForEnvironment(700);
+            Assert.HasCount(2, provisionedDefs);
+            CollectionAssert.AreEqual(
+                new[] { 101, 102 },
+                provisionedDefs.Select(d => d.Component.ComponentId).ToArray());
         }
     }
 }

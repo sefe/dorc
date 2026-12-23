@@ -67,6 +67,11 @@ export interface EnvironmentBlueprintDefinitionApiModel {
      */
     ValidationComponentNames?: Array<string> | null;
     /**
+     * @type {Array<string>}
+     * @memberof EnvironmentBlueprintDefinitionApiModel
+     */
+    TeardownComponentNames?: Array<string> | null;
+    /**
      * @type {{ [key: string]: string | null; }}
      * @memberof EnvironmentBlueprintDefinitionApiModel
      */

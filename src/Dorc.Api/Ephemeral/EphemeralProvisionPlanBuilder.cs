@@ -27,7 +27,8 @@ namespace Dorc.Api.Ephemeral
         List<ComponentApiModel> ProvisionComponents,
         List<ComponentApiModel> ValidationComponents,
         List<PreparedCatalogInput> CatalogInputs,
-        IReadOnlyCollection<string> InheritedSharedHostNames);
+        IReadOnlyCollection<string> InheritedSharedHostNames,
+        IReadOnlyDictionary<string, string?>? MergedOverrides = null);
 
     public interface IEphemeralProvisionPlanBuilder
     {
@@ -290,7 +291,8 @@ namespace Dorc.Api.Ephemeral
             var (provisionComponents, validationComponents) = componentsOutcome.Value;
             var activeComponents = provisionComponents
                 .Concat(validationComponents)
-                .DistinctBy(c => c.ComponentId ?? -1);
+                .DistinctBy(c => c.ComponentId ?? -1)
+                .ToList();
             var inheritedSharedHostNames = _parameterResolver.CollectInheritedSharedHostNames(
                 baseEnvironmentId,
                 _parameterResolver.GetProjectComponentsById(project.ProjectId).Values,
@@ -311,16 +313,34 @@ namespace Dorc.Api.Ephemeral
                     catalogInputsOutcome.Kind, ErrorMessage: catalogInputsOutcome.ErrorMessage);
             }
 
+            var hasPowerShellComponents = activeComponents.Any(c => c.ComponentType == ComponentType.PowerShell);
             var unmatchedError = await ValidateUnmatchedOverridesAsync(
-                request, project.ProjectId, template, overridesOutcome.Value!.MergedOverrides, catalogInputsOutcome.Value!, cancellationToken);
+                request,
+                project.ProjectId,
+                template,
+                overridesOutcome.Value!.MergedOverrides,
+                catalogInputsOutcome.Value!,
+                hasPowerShellComponents,
+                inheritedSharedHostNames,
+                cancellationToken);
             if (unmatchedError is not null)
             {
                 return EphemeralOutcome<EphemeralProvisionPlan>.BadRequest(unmatchedError);
             }
 
             return EphemeralOutcome<EphemeralProvisionPlan>.Ok(new EphemeralProvisionPlan(
-                request, project, template, envName, resolvedTier, baseEnvironmentId, ttlMinutes,
-                provisionComponents, validationComponents, catalogInputsOutcome.Value!, inheritedSharedHostNames));
+                request,
+                project,
+                template,
+                envName,
+                resolvedTier,
+                baseEnvironmentId,
+                ttlMinutes,
+                provisionComponents,
+                validationComponents,
+                catalogInputsOutcome.Value!,
+                inheritedSharedHostNames,
+                overridesOutcome.Value!.MergedOverrides));
         }
 
         private string? CheckEnvironmentNameConflict(string envName)
@@ -356,6 +376,13 @@ namespace Dorc.Api.Ephemeral
                     "One or more template validation components no longer exist or are disabled in this project.");
             }
 
+            if (template?.TeardownComponentIds is { Count: > 0 } &&
+                !_parameterResolver.AreAllTemplateComponentsValidAndEnabled(projectId, template.TeardownComponentIds))
+            {
+                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
+                    "One or more template teardown components no longer exist or are disabled in this project.");
+            }
+
             var provisionComponents = _parameterResolver.GetTargetComponents(
                 projectId, template?.ProvisionComponentIds, allowFallbackWhenEmpty: template is null);
             var validationComponents = request.RunValidationComponents && template?.ValidationComponentIds is { Count: > 0 }
@@ -367,6 +394,14 @@ namespace Dorc.Api.Ephemeral
             {
                 return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
                     "BuildUrl must not use the reserved catalog scheme.");
+            }
+
+            if (provisionComponents.Any(c => c.ComponentType == ComponentType.PowerShell && !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) &&
+                string.IsNullOrWhiteSpace(request.BuildUrl) &&
+                string.IsNullOrWhiteSpace(request.BuildNum))
+            {
+                return EphemeralOutcome<(List<ComponentApiModel>, List<ComponentApiModel>)>.BadRequest(
+                    "BuildUrl or BuildNum is required when provisioning components include non-catalog PowerShell components.");
             }
 
             if (validationComponents.Any(c => !EphemeralParameterResolver.IsCatalogTerraformComponent(c)) &&
@@ -387,6 +422,8 @@ namespace Dorc.Api.Ephemeral
             EnvironmentTemplateApiModel? template,
             Dictionary<string, string?> mergedOverrides,
             List<PreparedCatalogInput> prepared,
+            bool hasPowerShellComponents,
+            IReadOnlyCollection<string> inheritedSharedHostNames,
             CancellationToken cancellationToken)
         {
             var allCatalogComponents = prepared.Select(x => (x.Component, x.Manifest)).ToList();
@@ -404,6 +441,14 @@ namespace Dorc.Api.Ephemeral
                         allCatalogComponents.Add((valComponent, valManifest));
                     }
                 }
+            }
+
+            if (hasPowerShellComponents)
+            {
+                return EphemeralParameterResolver.ValidatePowerShellOverrides(
+                    mergedOverrides,
+                    allCatalogComponents,
+                    inheritedSharedHostNames);
             }
 
             var unknown = EphemeralParameterResolver.FindUnmatchedOverrideKey(

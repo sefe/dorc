@@ -82,6 +82,7 @@ namespace Dorc.PersistentData.Sources
                 MaxTtlMinutes = model.MaxTtlMinutes,
                 ProvisionComponentIdsJson = SerializeComponentIds(model.ProvisionComponentIds),
                 ValidationComponentIdsJson = SerializeComponentIds(model.ValidationComponentIds),
+                TeardownComponentIdsJson = SerializeComponentIds(model.TeardownComponentIds),
                 TierParameterOverridesJson = model.TierParameterOverridesJson,
                 CreatedBy = !string.IsNullOrWhiteSpace(username) ? username : model.CreatedBy,
                 CreatedAtUtc = nowUtc,
@@ -121,6 +122,7 @@ namespace Dorc.PersistentData.Sources
             entity.MaxTtlMinutes = model.MaxTtlMinutes;
             entity.ProvisionComponentIdsJson = SerializeComponentIds(model.ProvisionComponentIds);
             entity.ValidationComponentIdsJson = SerializeComponentIds(model.ValidationComponentIds);
+            entity.TeardownComponentIdsJson = SerializeComponentIds(model.TeardownComponentIds);
             entity.TierParameterOverridesJson = model.TierParameterOverridesJson;
             entity.UpdatedAtUtc = DateTime.UtcNow;
 
@@ -398,6 +400,8 @@ namespace Dorc.PersistentData.Sources
                     entity.ProvisionComponentIdsJson, entity.Id, entity.Name, nameof(entity.ProvisionComponentIdsJson)),
                 ValidationComponentIds = DeserializeComponentIds(
                     entity.ValidationComponentIdsJson, entity.Id, entity.Name, nameof(entity.ValidationComponentIdsJson)),
+                TeardownComponentIds = DeserializeComponentIds(
+                    entity.TeardownComponentIdsJson, entity.Id, entity.Name, nameof(entity.TeardownComponentIdsJson)),
                 TierParameterOverridesJson = entity.TierParameterOverridesJson!,
                 CreatedBy = entity.CreatedBy!,
                 CreatedAtUtc = entity.CreatedAtUtc,

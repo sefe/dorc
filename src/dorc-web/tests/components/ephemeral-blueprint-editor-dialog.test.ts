@@ -349,4 +349,96 @@ describe('EphemeralBlueprintEditorDialog & Tier Policy', () => {
     await settle(50);
     expect(mocks.updateTemplate.mock.calls.length).to.equal(0);
   });
+
+  it('round-trips optional TeardownComponentIds across edit, toggle, portable preview, and save for PowerShell and Terraform components', async () => {
+    const hybridSchemaContext: EnvironmentBlueprintSchemaContextApiModel = {
+      ProjectId: 10,
+      ProjectName: 'Traveler',
+      Components: [
+        {
+          ComponentId: 1,
+          ComponentName: 'Aiven-Postgres',
+          ComponentType: 'Terraform',
+          IsCatalogTerraform: true,
+          IsEnabled: true,
+          TerraformTemplateName: 'aiven-postgresql',
+          Parameters: []
+        },
+        {
+          ComponentId: 2,
+          ComponentName: 'OnPrem-SqlDb-Teardown',
+          ComponentType: 'PowerShell',
+          IsCatalogTerraform: false,
+          IsEnabled: true,
+          Parameters: []
+        },
+        {
+          ComponentId: 3,
+          ComponentName: 'ArgoCD-GitOps-App',
+          ComponentType: 'PowerShell',
+          IsCatalogTerraform: false,
+          IsEnabled: true,
+          Parameters: []
+        }
+      ]
+    };
+    mocks.getSchemaContext.mockReturnValue(of(hybridSchemaContext));
+
+    const hybridTemplate: EnvironmentTemplateApiModel = {
+      Id: 55,
+      ProjectId: 10,
+      ProjectName: 'Traveler',
+      Name: 'Hybrid On-Prem Blueprint',
+      BaseEnvironmentId: 101,
+      DefaultTier: 'ephemeral',
+      DefaultTtlMinutes: 240,
+      MaxTtlMinutes: 1440,
+      ProvisionComponentIds: [1, 2, 3],
+      ValidationComponentIds: [],
+      TeardownComponentIds: [3],
+      TierParameterOverridesJson: '{}'
+    };
+
+    mocks.updateTemplate.mockImplementation(
+      (req: { environmentTemplateApiModel: EnvironmentTemplateApiModel }) =>
+        of(req.environmentTemplateApiModel)
+    );
+
+    const el = await fixture<EphemeralBlueprintEditorDialog>(html`
+      <ephemeral-blueprint-editor-dialog></ephemeral-blueprint-editor-dialog>
+    `);
+
+    el.openEdit({
+      projectId: 10,
+      projectName: 'Traveler',
+      template: hybridTemplate,
+      nonProdEnvironments: [
+        { EnvironmentId: 101, EnvironmentName: 'Traveler-Dev' }
+      ]
+    });
+    await settle(50);
+
+    const internal = el as unknown as {
+      toggleTeardownComponent: (compId: number, checked: boolean) => void;
+      buildPortablePreviewObject: () => Record<string, unknown>;
+      saveBlueprint: () => void;
+    };
+
+    internal.toggleTeardownComponent(2, true);
+    await el.updateComplete;
+
+    const preview = internal.buildPortablePreviewObject();
+    expect(preview.TeardownComponentNames).to.deep.equal([
+      'ArgoCD-GitOps-App',
+      'OnPrem-SqlDb-Teardown'
+    ]);
+
+    internal.saveBlueprint();
+    await settle(50);
+
+    expect(mocks.updateTemplate.mock.calls.length).to.equal(1);
+    const sentPayload = mocks.updateTemplate.mock.calls[0][0]
+      .environmentTemplateApiModel as EnvironmentTemplateApiModel;
+    expect(sentPayload.TeardownComponentIds).to.deep.equal([3, 2]);
+  });
 });

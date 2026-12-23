@@ -253,6 +253,7 @@ namespace Dorc.Api.Ephemeral
                 MaxTtlMinutes = existing.MaxTtlMinutes,
                 ProvisionComponentIds = existing.ProvisionComponentIds?.ToList() ?? new List<int>(),
                 ValidationComponentIds = existing.ValidationComponentIds?.ToList() ?? new List<int>(),
+                TeardownComponentIds = existing.TeardownComponentIds?.ToList() ?? new List<int>(),
                 TierParameterOverridesJson = existing.TierParameterOverridesJson
             };
 
@@ -271,8 +272,14 @@ namespace Dorc.Api.Ephemeral
                 return EphemeralParameterResolver.SensitiveOverrideRejectedMessage;
             }
 
+            if (model.TeardownComponentIds is { Count: > 0 })
+            {
+                model.TeardownComponentIds = model.TeardownComponentIds.Distinct().ToList();
+            }
+
             var requestedIds = (model.ProvisionComponentIds ?? Array.Empty<int>())
                 .Concat(model.ValidationComponentIds ?? Array.Empty<int>())
+                .Concat(model.TeardownComponentIds ?? Array.Empty<int>())
                 .Distinct()
                 .ToList();
             if (requestedIds.Count == 0 && overrideKeys.Count == 0)
@@ -349,12 +356,15 @@ namespace Dorc.Api.Ephemeral
             ClaimsPrincipal user,
             CancellationToken cancellationToken)
         {
-            var componentsToInspect = model.ProvisionComponentIds is { Count: > 0 }
+            var componentsToInspect = (model.ProvisionComponentIds is { Count: > 0 }
                 ? model.ProvisionComponentIds
                     .Concat(model.ValidationComponentIds ?? Array.Empty<int>())
                     .Distinct()
                     .Select(id => projectComponents[id])
-                : projectComponents.Values;
+                : projectComponents.Values).ToList();
+
+            var hasPowerShellComponents = componentsToInspect.Any(
+                c => c.ComponentType == ComponentType.PowerShell && c.IsEnabled != false);
 
             var resolvedCatalogComponents = new List<(ComponentApiModel Component, TerraformTemplateManifest Manifest)>();
             foreach (var component in componentsToInspect.Where(EphemeralParameterResolver.IsCatalogTerraformComponent))
@@ -375,16 +385,20 @@ namespace Dorc.Api.Ephemeral
                 resolvedCatalogComponents.Add((component, manifest));
             }
 
-            var unknownOverride = EphemeralParameterResolver.FindUnmatchedOverrideKey(
-                null,
-                overrideKeys.ToDictionary(k => k, _ => (string?)string.Empty, StringComparer.OrdinalIgnoreCase),
-                resolvedCatalogComponents);
-            if (unknownOverride is not null)
+            if (!hasPowerShellComponents)
             {
-                return $"Parameter override '{unknownOverride}' does not match any target component parameter.";
+                var unknownOverride = EphemeralParameterResolver.FindUnmatchedOverrideKey(
+                    null,
+                    overrideKeys.ToDictionary(k => k, _ => (string?)string.Empty, StringComparer.OrdinalIgnoreCase),
+                    resolvedCatalogComponents);
+                if (unknownOverride is not null)
+                {
+                    return $"Parameter override '{unknownOverride}' does not match any target component parameter.";
+                }
             }
 
-            return ValidateBlueprintParameterValuesAcrossTiers(project, model, projectComponents.Values, resolvedCatalogComponents, user);
+            return ValidateBlueprintParameterValuesAcrossTiers(
+                project, model, projectComponents.Values, resolvedCatalogComponents, hasPowerShellComponents, user);
         }
 
         private string? ValidateBlueprintParameterValuesAcrossTiers(
@@ -392,6 +406,7 @@ namespace Dorc.Api.Ephemeral
             EnvironmentTemplateApiModel model,
             IEnumerable<ComponentApiModel> projectComponents,
             List<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents,
+            bool hasPowerShellComponents,
             ClaimsPrincipal user)
         {
             var tiersToValidate = EphemeralParameterResolver.ExtractOverrideTierNames(model.TierParameterOverridesJson);
@@ -405,6 +420,16 @@ namespace Dorc.Api.Ephemeral
             foreach (var tier in tiersToValidate)
             {
                 var merged = EphemeralParameterResolver.MergeParameterOverrides(model.TierParameterOverridesJson, null, tier);
+                if (hasPowerShellComponents)
+                {
+                    var powerShellError = EphemeralParameterResolver.ValidatePowerShellOverrides(
+                        merged, resolvedCatalogComponents, inheritedSharedHosts);
+                    if (powerShellError is not null)
+                    {
+                        return powerShellError;
+                    }
+                }
+
                 foreach (var (component, manifest) in resolvedCatalogComponents)
                 {
                     var baseInputs = _parameterResolver.GetBaseEnvironmentParameterValues(

@@ -368,6 +368,42 @@ public partial class RequestsPersistentSource
             AddOccurrence(item.ComponentId, project);
         }
 
+        if (HasQueryableSet(context.Environments)
+            && HasQueryableSet(context.DeploymentRequestDefinitions)
+            && HasQueryableSet(context.DeploymentRequests))
+        {
+            var envName = context.Environments.AsNoTracking()
+                .Where(e => e.Id == environmentId)
+                .Select(e => e.Name)
+                .SingleOrDefault();
+            if (!string.IsNullOrWhiteSpace(envName))
+            {
+                var definitionRows = (
+                    from d in context.DeploymentRequestDefinitions.AsNoTracking()
+                    join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
+                    where r.Environment == envName && !d.IsSkipped && r.Status != "Cancelled"
+                    orderby d.DeploymentRequestId, d.Ordinal
+                    select new { d.ComponentId, r.Project, r.RequestDetails, d.DefinitionJson })
+                    .ToList();
+
+                foreach (var row in definitionRows)
+                {
+                    var expectedEnvId = TryGetExpectedEphemeralEnvironmentId(row.RequestDetails);
+                    if (expectedEnvId.HasValue && expectedEnvId.Value != environmentId)
+                        continue;
+
+                    if (IsDestroyRequestXml(row.RequestDetails) || IsValidationOnlyRequestXml(row.RequestDetails))
+                        continue;
+
+                    var component = System.Text.Json.JsonSerializer.Deserialize<ComponentApiModel>(row.DefinitionJson);
+                    if (component?.ComponentType == ComponentType.PowerShell)
+                    {
+                        AddOccurrence(row.ComponentId, row.Project);
+                    }
+                }
+            }
+        }
+
         return orderedIds;
     }
 
@@ -416,6 +452,44 @@ public partial class RequestsPersistentSource
             }
         }
 
+        if (HasQueryableSet(context.Environments)
+            && HasQueryableSet(context.DeploymentRequestDefinitions)
+            && HasQueryableSet(context.DeploymentRequests))
+        {
+            var envName = context.Environments.AsNoTracking()
+                .Where(e => e.Id == environmentId)
+                .Select(e => e.Name)
+                .SingleOrDefault();
+            if (!string.IsNullOrWhiteSpace(envName))
+            {
+                var definitionRows = (
+                    from d in context.DeploymentRequestDefinitions.AsNoTracking()
+                    join r in context.DeploymentRequests.AsNoTracking() on d.DeploymentRequestId equals r.Id
+                    where r.Environment == envName && d.ComponentId == componentId && !d.IsSkipped && r.Status != "Cancelled"
+                    orderby d.DeploymentRequestId, d.Ordinal
+                    select new { r.Project, r.RequestDetails, d.DefinitionJson })
+                    .ToList();
+
+                foreach (var row in definitionRows)
+                {
+                    var expectedEnvId = TryGetExpectedEphemeralEnvironmentId(row.RequestDetails);
+                    if (expectedEnvId.HasValue && expectedEnvId.Value != environmentId)
+                        continue;
+
+                    if (IsDestroyRequestXml(row.RequestDetails) || IsValidationOnlyRequestXml(row.RequestDetails))
+                        continue;
+
+                    var component = System.Text.Json.JsonSerializer.Deserialize<ComponentApiModel>(row.DefinitionJson);
+                    if (component?.ComponentType == ComponentType.PowerShell
+                        && !string.IsNullOrWhiteSpace(row.Project)
+                        && seen.Add(row.Project))
+                    {
+                        projects.Add(row.Project);
+                    }
+                }
+            }
+        }
+
         return projects;
     }
 
@@ -444,11 +518,12 @@ public partial class RequestsPersistentSource
         var seen = new HashSet<(int ProjectId, int ComponentId)>();
         foreach (var row in rows)
         {
-            if (IsDestroyRequestXml(row.RequestDetails))
+            if (IsDestroyRequestXml(row.RequestDetails) || IsValidationOnlyRequestXml(row.RequestDetails))
                 continue;
 
             var component = System.Text.Json.JsonSerializer.Deserialize<ComponentApiModel>(row.DefinitionJson)!;
-            if (component.ComponentType == ComponentType.Terraform && seen.Add((row.ProjectId, row.ComponentId)))
+            if ((component.ComponentType == ComponentType.Terraform || component.ComponentType == ComponentType.PowerShell)
+                && seen.Add((row.ProjectId, row.ComponentId)))
             {
                 var project = System.Text.Json.JsonSerializer.Deserialize<ProjectApiModel>(row.ProjectJson)!;
                 results.Add((project, component));
@@ -919,11 +994,31 @@ public partial class RequestsPersistentSource
         return doc.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
     }
 
+    private static bool HasQueryableSet<T>(DbSet<T>? set) where T : class
+    {
+        if (set is not IQueryable<T> queryable)
+        {
+            return false;
+        }
+
+        try
+        {
+            return queryable.Provider is not null;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     public static bool HasLifecycleTargetStatePropertyXml(string? requestDetailsXml) =>
         TerraformRequestXmlInspector.HasLifecycleTargetStatePropertyXml(requestDetailsXml ?? string.Empty);
 
     public static bool IsDeferredValidationProvisioningRequestXml(string? requestDetailsXml) =>
         TerraformRequestXmlInspector.IsDeferredValidationProvisioningRequestXml(requestDetailsXml ?? string.Empty);
+
+    public static bool IsValidationOnlyRequestXml(string? requestDetailsXml) =>
+        TerraformRequestXmlInspector.IsValidationOnlyRequestXml(requestDetailsXml ?? string.Empty);
 
     public static bool IsDestroyRequestXml(string? requestDetailsXml) =>
         TerraformRequestXmlInspector.IsDestroyRequestXml(requestDetailsXml ?? string.Empty);

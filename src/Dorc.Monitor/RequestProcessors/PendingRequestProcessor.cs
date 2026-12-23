@@ -336,6 +336,11 @@ namespace Dorc.Monitor.RequestProcessors
                                 Value = ComponentProcessor.DestroyOperationValue,
                                 Type = typeof(string)
                             };
+                            commonProperties[TerraformDestroyOperationConstants.EphemeralOperationPropertyName] = new VariableValue
+                            {
+                                Value = TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                                Type = typeof(string)
+                            };
                         }
 
                         foreach (var enabledNonSkippedComponent in orderedEnabledNonSkippedComponents)
@@ -803,12 +808,17 @@ namespace Dorc.Monitor.RequestProcessors
 
             foreach (var propertyPair in properties)
             {
-                var isInheritedSharedHosts = string.Equals(
-                    propertyPair.Name,
-                    TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
-                    StringComparison.OrdinalIgnoreCase);
+                var isForwardedLifecycleProperty =
+                    string.Equals(
+                        propertyPair.Name,
+                        TerraformDestroyOperationConstants.InheritedSharedHostNamesPropertyName,
+                        StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(
+                        propertyPair.Name,
+                        TerraformDestroyOperationConstants.EphemeralOperationPropertyName,
+                        StringComparison.OrdinalIgnoreCase);
 
-                if ((!isInheritedSharedHosts && TerraformDestroyOperationConstants.IsReservedLifecycleProperty(propertyPair.Name)) ||
+                if ((!isForwardedLifecycleProperty && TerraformDestroyOperationConstants.IsReservedLifecycleProperty(propertyPair.Name)) ||
                     string.Equals(propertyPair.Name, TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName, StringComparison.OrdinalIgnoreCase) ||
                     IsComponentScopedPropertyOverride(propertyPair.Name, componentNames))
                 {
@@ -969,6 +979,13 @@ namespace Dorc.Monitor.RequestProcessors
                 if (requestDetail.Properties.Any(p =>
                         string.Equals(p.Name, ComponentProcessor.IsDestroyPropertyName, StringComparison.OrdinalIgnoreCase) &&
                         string.Equals(p.Value, "true", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+
+                if (requestDetail.Properties.Any(p =>
+                        string.Equals(p.Name, TerraformDestroyOperationConstants.EphemeralOperationPropertyName, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(p.Value, TerraformDestroyOperationConstants.EphemeralOperationDestroyValue, StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
                 }

@@ -1459,5 +1459,325 @@ namespace Dorc.Api.Tests.Controllers
             _projects.Received(1).GetComponentsForProject(10);
             _requests.DidNotReceiveWithAnyArgs().SubmitRequest(default!);
         }
+
+        [TestMethod]
+        public async Task Provision_PowerShellOnlyBlueprintWithTeardownComponents_StampsOperationAndForwardsOverrides()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "LegacyApp" };
+            var components = new[]
+            {
+                new ComponentApiModel { ComponentId = 201, ComponentName = "Provision-SqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 202, ComponentName = "Provision-WinVm", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 203, ComponentName = "Sync-ArgoCdApp", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 301, ComponentName = "Drop-SqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 302, ComponentName = "Destroy-WinVm", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 303, ComponentName = "Remove-ArgoCdApp", ComponentType = ComponentType.PowerShell, IsEnabled = true }
+            };
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 61,
+                ProjectId = 10,
+                Name = "PS Full Stack Blueprint",
+                DefaultTier = "ephemeral",
+                DefaultTtlMinutes = 240,
+                MaxTtlMinutes = 1440,
+                ProvisionComponentIds = new List<int> { 201, 202, 203 },
+                TeardownComponentIds = new List<int> { 303, 302, 301 }
+            };
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(components);
+            _security.CanModifyProject(_user, "LegacyApp").Returns(true);
+            _templates.GetTemplateById(61).Returns(template);
+            _environments.GetEphemeralEnvironments(user: null).Returns(Array.Empty<EnvironmentApiModel>());
+            _environments.CreateEnvironment(Arg.Any<EnvironmentApiModel>(), _user).Returns(ci =>
+            {
+                var created = ci.Arg<EnvironmentApiModel>();
+                created.EnvironmentId = 161;
+                return created;
+            });
+
+            RequestDto? capturedProvision = null;
+            _requestService.CreateRequestAsync(
+                    Arg.Do<RequestDto>(dto => capturedProvision = dto),
+                    _user,
+                    Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 16101, Status = "Pending" });
+
+            var controller = CreateController(_roles);
+
+            // Missing BuildUrl and BuildNum must be rejected for non-catalog PowerShell provisioning components
+            var missingBuildBad = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    TemplateId = 61,
+                    EnvironmentName = "eph-ps-nobuild"
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(missingBuildBad);
+
+            // Valid PowerShell-only provision succeeds, stamps DOrcEphemeralOperation=provision, and forwards overrides
+            var ok = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    TemplateId = 61,
+                    EnvironmentName = "eph-ps-pr42",
+                    BuildNum = "20261222.1",
+                    ParameterOverrides = new Dictionary<string, string>
+                    {
+                        ["SqlDatabaseName"] = "eph_pr42_db",
+                        ["ArgoCdAppSlug"] = "legacy-pr42"
+                    }
+                },
+                CancellationToken.None) as OkObjectResult;
+            Assert.IsNotNull(ok);
+            Assert.IsNotNull(capturedProvision);
+
+            var opProp = capturedProvision.RequestProperties.SingleOrDefault(
+                p => p.PropertyName == TerraformDestroyOperationConstants.EphemeralOperationPropertyName);
+            Assert.IsNotNull(opProp);
+            Assert.AreEqual(TerraformDestroyOperationConstants.EphemeralOperationProvisionValue, opProp.PropertyValue);
+
+            var sqlDbProp = capturedProvision.RequestProperties.SingleOrDefault(p => p.PropertyName == "SqlDatabaseName");
+            Assert.IsNotNull(sqlDbProp);
+            Assert.AreEqual("eph_pr42_db", sqlDbProp.PropertyValue);
+            Assert.IsFalse(sqlDbProp.IsSensitive);
+
+            var argoProp = capturedProvision.RequestProperties.SingleOrDefault(p => p.PropertyName == "ArgoCdAppSlug");
+            Assert.IsNotNull(argoProp);
+            Assert.AreEqual("legacy-pr42", argoProp.PropertyValue);
+            Assert.IsFalse(argoProp.IsSensitive);
+
+            // Disabled teardown component in template must be rejected at provision time
+            components[5].IsEnabled = false;
+            var disabledTeardownBad = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    TemplateId = 61,
+                    EnvironmentName = "eph-ps-disabled-td",
+                    BuildNum = "20261222.1"
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(disabledTeardownBad);
+        }
+
+        [TestMethod]
+        public async Task Provision_PowerShellOverrideTargetingInheritedSharedHost_ReturnsBadRequest()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "LegacyApp" };
+            var vmComp = new ComponentApiModel
+            {
+                ComponentId = 202,
+                ComponentName = "Provision-WinVm",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            var baseEnv = new EnvironmentApiModel
+            {
+                EnvironmentId = 20,
+                EnvironmentName = "Legacy-Dev",
+                IsEphemeral = false,
+                EnvironmentIsProd = false
+            };
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 62,
+                ProjectId = 10,
+                Name = "PS VM Blueprint",
+                BaseEnvironmentId = 20,
+                DefaultTier = "ephemeral",
+                DefaultTtlMinutes = 240,
+                MaxTtlMinutes = 1440,
+                ProvisionComponentIds = new List<int> { 202 }
+            };
+
+            var propertyValues = Substitute.For<IPropertyValuesPersistentSource>();
+            propertyValues.GetGlobalProperties(null).Returns(Array.Empty<PropertyValueDto>());
+            propertyValues.GetEnvironmentProperties("Legacy-Dev", null).Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Property = new PropertyApiModel { Name = "VmHostName", Secure = false },
+                    Value = "vm-base-shared-01"
+                }
+            });
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(new[] { vmComp });
+            _security.CanModifyProject(_user, "LegacyApp").Returns(true);
+            _templates.GetTemplateById(62).Returns(template);
+            _environments.GetEnvironment(20, _user).Returns(baseEnv);
+            _security.CanModifyEnvironment(_user, "Legacy-Dev").Returns(true);
+            _security.IsEnvironmentOwnerOrAdmin(_user, "Legacy-Dev").Returns(true);
+            _environments.GetEphemeralEnvironments(user: null).Returns(Array.Empty<EnvironmentApiModel>());
+
+            var controller = CreateController(_roles, propertyValuesPersistentSource: propertyValues);
+
+            var badRequest = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    TemplateId = 62,
+                    EnvironmentName = "eph-ps-shared-vm",
+                    BuildNum = "20261222.2",
+                    ParameterOverrides = new Dictionary<string, string>
+                    {
+                        ["VmHostName"] = "  VM-BASE-SHARED-01  "
+                    }
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+
+            Assert.IsNotNull(badRequest);
+            StringAssert.Contains(badRequest.Value?.ToString() ?? string.Empty, "VM-BASE-SHARED-01");
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
+        }
+
+        [TestMethod]
+        [DataRow("DOrcEphemeralOperation", "destroy")]
+        [DataRow("SqlAdminPassword", "SuperSecret123!")]
+        public async Task Provision_PowerShellOverrideWithReservedOrSensitiveKey_ReturnsBadRequest(
+            string overrideKey,
+            string overrideValue)
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "LegacyApp" };
+            var sqlComp = new ComponentApiModel
+            {
+                ComponentId = 201,
+                ComponentName = "Provision-SqlDb",
+                ComponentType = ComponentType.PowerShell,
+                IsEnabled = true
+            };
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 63,
+                ProjectId = 10,
+                Name = "PS SQL Blueprint",
+                DefaultTier = "ephemeral",
+                DefaultTtlMinutes = 240,
+                MaxTtlMinutes = 1440,
+                ProvisionComponentIds = new List<int> { 201 }
+            };
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(new[] { sqlComp });
+            _security.CanModifyProject(_user, "LegacyApp").Returns(true);
+            _templates.GetTemplateById(63).Returns(template);
+            _environments.GetEphemeralEnvironments(user: null).Returns(Array.Empty<EnvironmentApiModel>());
+
+            var controller = CreateController(_roles);
+
+            var badRequest = await controller.Provision(
+                new EphemeralEnvironmentProvisionRequestApiModel
+                {
+                    ProjectId = 10,
+                    TemplateId = 63,
+                    EnvironmentName = "eph-ps-rejected",
+                    BuildNum = "20261222.3",
+                    ParameterOverrides = new Dictionary<string, string>
+                    {
+                        [overrideKey] = overrideValue
+                    }
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+
+            Assert.IsNotNull(badRequest);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
+        }
+
+        [TestMethod]
+        public async Task BlueprintPortability_ExportAndImport_RoundTripsTeardownComponentIdsAndNames()
+        {
+            var project = new ProjectApiModel { ProjectId = 10, ProjectName = "LegacyApp" };
+            var components = new[]
+            {
+                new ComponentApiModel { ComponentId = 201, ComponentName = "Provision-SqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 202, ComponentName = "Provision-WinVm", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 301, ComponentName = "Drop-SqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true },
+                new ComponentApiModel { ComponentId = 302, ComponentName = "Destroy-WinVm", ComponentType = ComponentType.PowerShell, IsEnabled = true }
+            };
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 64,
+                ProjectId = 10,
+                ProjectName = "LegacyApp",
+                Name = "PS RoundTrip Blueprint",
+                DefaultTier = "ephemeral",
+                DefaultTtlMinutes = 240,
+                MaxTtlMinutes = 1440,
+                ProvisionComponentIds = new List<int> { 201, 202 },
+                TeardownComponentIds = new List<int> { 302, 301 }
+            };
+
+            _projects.GetProject(10).Returns(project);
+            _projects.GetComponentsForProject(10).Returns(components);
+            _security.CanModifyProject(_user, "LegacyApp").Returns(true);
+            _templates.GetTemplateById(64).Returns(template);
+            _templates.CreateTemplate(Arg.Any<EnvironmentTemplateApiModel>(), Arg.Any<string>())
+                .Returns(ci => ci.Arg<EnvironmentTemplateApiModel>());
+
+            var controller = CreateController(_roles);
+
+            // CreateTemplate validates unknown TeardownComponentIds and deduplicates valid ones
+            var unknownTdBad = await controller.CreateTemplate(
+                new EnvironmentTemplateApiModel
+                {
+                    ProjectId = 10,
+                    Name = "BadTeardownTpl",
+                    ProvisionComponentIds = new List<int> { 201 },
+                    TeardownComponentIds = new List<int> { 999 }
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(unknownTdBad);
+
+            var createOk = await controller.CreateTemplate(
+                new EnvironmentTemplateApiModel
+                {
+                    ProjectId = 10,
+                    Name = "NormalizedTeardownTpl",
+                    ProvisionComponentIds = new List<int> { 201 },
+                    TeardownComponentIds = new List<int> { 302, 301, 302 }
+                },
+                CancellationToken.None) as OkObjectResult;
+            Assert.IsNotNull(createOk);
+            var createdModel = createOk.Value as EnvironmentTemplateApiModel;
+            Assert.IsNotNull(createdModel);
+            CollectionAssert.AreEqual(new[] { 302, 301 }, createdModel.TeardownComponentIds.ToArray());
+
+            // Export -> Import round-trip preserves TeardownComponentNames and TeardownComponentIds
+            var exportOk = controller.ExportTemplate(64) as OkObjectResult;
+            Assert.IsNotNull(exportOk);
+            var exported = exportOk.Value as EnvironmentBlueprintDefinitionApiModel;
+            Assert.IsNotNull(exported);
+            CollectionAssert.AreEqual(new[] { "Provision-SqlDb", "Provision-WinVm" }, exported.ProvisionComponentNames);
+            CollectionAssert.AreEqual(new[] { "Destroy-WinVm", "Drop-SqlDb" }, exported.TeardownComponentNames);
+
+            _templates.GetTemplatesForProject(10).Returns(Array.Empty<EnvironmentTemplateApiModel>());
+            var importOk = await controller.ImportTemplates(
+                new EnvironmentBlueprintImportRequestApiModel
+                {
+                    ProjectId = 10,
+                    Blueprints = new List<EnvironmentBlueprintDefinitionApiModel> { exported }
+                },
+                CancellationToken.None) as OkObjectResult;
+            Assert.IsNotNull(importOk);
+            var imported = importOk.Value as EnvironmentBlueprintImportResponseApiModel;
+            Assert.IsNotNull(imported);
+            Assert.HasCount(1, imported.ImportedTemplates);
+            CollectionAssert.AreEqual(new[] { 302, 301 }, imported.ImportedTemplates[0].TeardownComponentIds.ToArray());
+
+            // Unknown TeardownComponentNames must be rejected on import
+            exported.TeardownComponentNames.Add("Missing-Teardown-Comp");
+            var unknownImportBad = await controller.ImportTemplates(
+                new EnvironmentBlueprintImportRequestApiModel
+                {
+                    ProjectId = 10,
+                    Blueprints = new List<EnvironmentBlueprintDefinitionApiModel> { exported }
+                },
+                CancellationToken.None) as BadRequestObjectResult;
+            Assert.IsNotNull(unknownImportBad);
+        }
     }
 }

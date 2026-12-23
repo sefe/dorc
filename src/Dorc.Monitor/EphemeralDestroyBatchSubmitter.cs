@@ -2,6 +2,7 @@ using Dorc.ApiModel;
 using Dorc.Core;
 using Dorc.Core.Interfaces;
 using Dorc.Core.Terraform;
+using Dorc.Monitor.RequestProcessors;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -232,13 +233,22 @@ namespace Dorc.Monitor
                 .ToList();
 
             var nonCatalogComponent = batch.Components.FirstOrDefault(
-                c => c.TerraformSourceType != TerraformSourceType.Catalog);
+                c => c.ComponentType == ComponentType.PowerShell ||
+                     c.TerraformSourceType != TerraformSourceType.Catalog);
             var priorRequest = nonCatalogComponent is not null
                 ? _requestsPersistentSource.GetLatestAppliedRequestForEnvironment(
                     environment.EnvironmentName,
                     batch.Project.ProjectName,
                     nonCatalogComponent.ComponentId)
                 : null;
+            if (priorRequest is null &&
+                batch.Components.Any(c => c.ComponentType == ComponentType.PowerShell))
+            {
+                priorRequest = FindLatestNonDestroyPowerShellProvisionRequest(
+                    environment.EnvironmentName,
+                    batch.Project.ProjectName);
+            }
+
             var destroyBuildNumber = !string.IsNullOrWhiteSpace(priorRequest?.BuildNumber)
                 ? priorRequest.BuildNumber
                 : "ephemeral-ttl-destroy";
@@ -256,6 +266,54 @@ namespace Dorc.Monitor
                 Components = batch.Components.Select(c => c.ComponentName).ToList(),
                 Properties = destroyProperties
             };
+        }
+
+        private DeploymentRequestApiModel? FindLatestNonDestroyPowerShellProvisionRequest(
+            string environmentName,
+            string projectName)
+        {
+            var priorRequests = _requestsPersistentSource.GetRequestsForEnvironmentWithStatuses(
+                environmentName,
+                new[]
+                {
+                    DeploymentRequestStatus.Completed,
+                    DeploymentRequestStatus.Failed,
+                    DeploymentRequestStatus.Running,
+                    DeploymentRequestStatus.WaitingConfirmation
+                },
+                nonProdOnly: true);
+
+            if (priorRequests is null)
+            {
+                return null;
+            }
+
+            return priorRequests
+                .Where(r =>
+                    (string.IsNullOrWhiteSpace(projectName) ||
+                     string.Equals(r.Project, projectName, StringComparison.OrdinalIgnoreCase)) &&
+                    (!string.IsNullOrWhiteSpace(r.DropLocation) || !string.IsNullOrWhiteSpace(r.BuildUri)) &&
+                    !IsDestroyRequest(r))
+                .OrderByDescending(r => r.Id)
+                .FirstOrDefault();
+        }
+
+        private bool IsDestroyRequest(DeploymentRequestApiModel request)
+        {
+            if (string.IsNullOrWhiteSpace(request.RequestDetails))
+            {
+                return false;
+            }
+
+            try
+            {
+                var detail = _serializer.Deserialize(request.RequestDetails);
+                return PendingRequestProcessor.IsDestroyRequest(detail);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
     }
 }

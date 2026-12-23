@@ -46,6 +46,7 @@ const initialTemplates: EnvironmentTemplateApiModel[] = [
     MaxTtlMinutes: 1440,
     ProvisionComponentIds: [1],
     ValidationComponentIds: [],
+    TeardownComponentIds: [2],
     TierParameterOverridesJson: JSON.stringify({
       global_region: 'westeurope',
       ephemeral: { create_service: 'false' }
@@ -71,7 +72,10 @@ const refreshedTemplates: EnvironmentTemplateApiModel[] = [
 const sampleSchema: EnvironmentBlueprintSchemaContextApiModel = {
   ProjectId: 10,
   ProjectName: 'Traveler',
-  Components: [{ ComponentId: 1, ComponentName: 'Aiven-Postgres' }],
+  Components: [
+    { ComponentId: 1, ComponentName: 'Aiven-Postgres' },
+    { ComponentId: 2, ComponentName: 'OnPrem-SqlDb-Teardown' }
+  ],
   TemplateHealth: [{ TemplateId: 1, IsHealthy: true, Warnings: [] }]
 };
 
@@ -100,6 +104,10 @@ describe('PageProjectBlueprints', () => {
     expect(mocks.getSchemaContext.mock.calls.length).to.equal(1);
     expect(pageEl.shadowRoot!.textContent).to.contain('Initial Blueprint');
     expect(pageEl.shadowRoot!.textContent).to.contain('2 Tier');
+    expect(pageEl.shadowRoot!.textContent).to.contain(
+      'Explicit Teardown Components'
+    );
+    expect(pageEl.shadowRoot!.textContent).to.contain('OnPrem-SqlDb-Teardown');
 
     // Simulate editor dialog saving a new blueprint and emitting 'blueprint-saved'
     mocks.getTemplates.mockReturnValueOnce(of(refreshedTemplates));

@@ -860,10 +860,7 @@ export class PageProjectBlueprints extends PageElement {
                       theme="primary"
                       @click=${this.openCreateBlueprint}
                     >
-                      <vaadin-icon
-                        icon="dorc:plus"
-                        slot="prefix"
-                      ></vaadin-icon>
+                      <vaadin-icon icon="dorc:plus" slot="prefix"></vaadin-icon>
                       New Blueprint
                     </vaadin-button>
                     <vaadin-button @click=${this.openCaptureDialog}>
@@ -894,6 +891,7 @@ export class PageProjectBlueprints extends PageElement {
                     const warnings = health?.Warnings || [];
                     const provIds = tpl.ProvisionComponentIds || [];
                     const valIds = tpl.ValidationComponentIds || [];
+                    const teardownIds = tpl.TeardownComponentIds || [];
                     const overrideCount = this.countTierOverrides(
                       tpl.TierParameterOverridesJson
                     );
@@ -1009,6 +1007,28 @@ export class PageProjectBlueprints extends PageElement {
                                     </span>
                                     <div class="comp-pills">
                                       ${valIds.map(
+                                        id => html`
+                                          <span class="comp-pill">
+                                            ${this.getComponentName(id)}
+                                          </span>
+                                        `
+                                      )}
+                                    </div>
+                                  `
+                                : nothing
+                            }
+                            ${
+                              teardownIds.length > 0
+                                ? html`
+                                    <span
+                                      class="comp-group-label"
+                                      style="margin-top: 4px;"
+                                    >
+                                      Explicit Teardown Components
+                                      (${teardownIds.length})
+                                    </span>
+                                    <div class="comp-pills">
+                                      ${teardownIds.map(
                                         id => html`
                                           <span class="comp-pill">
                                             ${this.getComponentName(id)}

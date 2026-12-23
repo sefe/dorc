@@ -16,7 +16,9 @@ namespace Dorc.ApiModel
                 if ((string.Equals(pair.Key, TerraformDestroyOperationConstants.PropertyName, StringComparison.OrdinalIgnoreCase)
                      && string.Equals(pair.Value, TerraformDestroyOperationConstants.DestroyValue, StringComparison.OrdinalIgnoreCase))
                     || (string.Equals(pair.Key, TerraformDestroyOperationConstants.IsDestroyPropertyName, StringComparison.OrdinalIgnoreCase)
-                        && string.Equals(pair.Value, "true", StringComparison.OrdinalIgnoreCase)))
+                        && string.Equals(pair.Value, "true", StringComparison.OrdinalIgnoreCase))
+                    || (string.Equals(pair.Key, TerraformDestroyOperationConstants.EphemeralOperationPropertyName, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(pair.Value, TerraformDestroyOperationConstants.EphemeralOperationDestroyValue, StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
                 }
@@ -72,6 +74,23 @@ namespace Dorc.ApiModel
                 if (string.Equals(pair.Key, TerraformDestroyOperationConstants.DeferredValidationComponentsPropertyName, StringComparison.OrdinalIgnoreCase)
                     || (string.Equals(pair.Key, TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, StringComparison.OrdinalIgnoreCase)
                         && string.Equals(pair.Value, EphemeralEnvironmentStates.Testing, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool IsValidationOnlyRequestXml(string requestDetailsXml)
+        {
+            var properties = TryReadRequestProperties(requestDetailsXml);
+            for (var i = 0; i < properties.Count; i++)
+            {
+                var pair = properties[i];
+                if (string.Equals(pair.Key, TerraformDestroyOperationConstants.ValidationParentRequestIdPropertyName, StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(pair.Key, TerraformDestroyOperationConstants.RunValidationRequestPropertyName, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(pair.Value, "true", StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
                 }

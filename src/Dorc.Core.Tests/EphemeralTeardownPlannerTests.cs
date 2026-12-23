@@ -476,5 +476,137 @@ namespace Dorc.Core.Tests
             StringAssert.Contains(updatedXml[20], "<Name>DOrcSiblingDestroyRequestIds</Name><Value>10,30</Value>");
             Assert.IsFalse(updatedXml.ContainsKey(30));
         }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_PurePowerShellTemplateWithExplicitTeardownIds_PreservesDeclaredOrderAndEmitsEphemeralDestroyOperation()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "OnPremStack" };
+            var provisionSql = new ComponentApiModel { ComponentId = 101, ComponentName = "Create-EphemeralSqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var provisionVm = new ComponentApiModel { ComponentId = 102, ComponentName = "Provision-EphemeralWindowsVm", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var provisionArgo = new ComponentApiModel { ComponentId = 103, ComponentName = "Sync-EphemeralArgoCdApp", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var removeArgo = new ComponentApiModel { ComponentId = 201, ComponentName = "Remove-EphemeralArgoCdApp", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var decommissionVm = new ComponentApiModel { ComponentId = 202, ComponentName = "Decommission-EphemeralWindowsVm", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var dropSql = new ComponentApiModel { ComponentId = 203, ComponentName = "Drop-EphemeralSqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 10,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 101, 102, 103 },
+                TeardownComponentIds = new List<int> { 201, 202, 203 }
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 60,
+                EnvironmentName = "eph-onprem-60",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+            };
+
+            _projectsSource.GetProject(1).Returns(proj);
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { provisionSql, provisionVm, provisionArgo, removeArgo, decommissionVm, dropSql });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(60).Returns(new[] { 101, 102, 103 });
+
+            var plan = _planner.ResolveTeardownPlan(env, template);
+
+            Assert.IsFalse(plan.HasUnresolvedDurableComponents);
+            Assert.HasCount(1, plan.ProjectBatches);
+            CollectionAssert.AreEqual(
+                new[] { 201, 202, 203 },
+                plan.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+
+            var props = EphemeralTeardownPlanner.BuildDestroyBatchProperties(
+                environmentId: 60,
+                batch: plan.ProjectBatches[0],
+                provisionedRequestProperties: null,
+                totalBatchCount: 1,
+                deleteEnvironmentOnSuccess: true,
+                batchCorrelationId: null);
+            Assert.AreEqual(
+                TerraformDestroyOperationConstants.EphemeralOperationDestroyValue,
+                props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.EphemeralOperationPropertyName).PropertyValue);
+            Assert.AreEqual(
+                TerraformDestroyOperationConstants.DestroyValue,
+                props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.PropertyName).PropertyValue);
+            Assert.AreEqual(
+                "true",
+                props.Single(p => p.PropertyName == TerraformDestroyOperationConstants.IsDestroyPropertyName).PropertyValue);
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_PurePowerShellTemplateWithoutExplicitTeardownIds_PlansProvisionedComponentsInReverseOrder()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "OnPremStack" };
+            var sqlComp = new ComponentApiModel { ComponentId = 101, ComponentName = "EphemeralSqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var vmComp = new ComponentApiModel { ComponentId = 102, ComponentName = "EphemeralWindowsVm", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var argoComp = new ComponentApiModel { ComponentId = 103, ComponentName = "EphemeralArgoCdApp", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 11,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 101, 102, 103 },
+                TeardownComponentIds = new List<int>()
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 61,
+                EnvironmentName = "eph-onprem-61",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+            };
+
+            _projectsSource.GetProject(1).Returns(proj);
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { sqlComp, vmComp, argoComp });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(61).Returns(new[] { 101, 102, 103 });
+
+            var plan = _planner.ResolveTeardownPlan(env, template);
+
+            Assert.IsFalse(plan.HasUnresolvedDurableComponents);
+            Assert.HasCount(1, plan.ProjectBatches);
+            CollectionAssert.AreEqual(
+                new[] { 103, 102, 101 },
+                plan.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+        }
+
+        [TestMethod]
+        public void ResolveTeardownPlan_HybridPowerShellAndTerraformWithExplicitTeardownIds_RunsExplicitFirstThenRemainingTerraformInReverseOrder()
+        {
+            var proj = new ProjectApiModel { ProjectId = 1, ProjectName = "HybridStack" };
+            var tfVnet = new ComponentApiModel { ComponentId = 301, ComponentName = "Tf-Vnet", ComponentType = ComponentType.Terraform, TerraformSourceType = TerraformSourceType.Catalog, IsEnabled = true };
+            var tfSubnet = new ComponentApiModel { ComponentId = 302, ComponentName = "Tf-Subnet", ComponentType = ComponentType.Terraform, TerraformSourceType = TerraformSourceType.Catalog, IsEnabled = true };
+            var psSql = new ComponentApiModel { ComponentId = 303, ComponentName = "Create-EphemeralSqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var psVm = new ComponentApiModel { ComponentId = 304, ComponentName = "Provision-EphemeralWindowsVm", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var removeArgo = new ComponentApiModel { ComponentId = 401, ComponentName = "Remove-EphemeralArgoCdApp", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var decommissionVm = new ComponentApiModel { ComponentId = 402, ComponentName = "Decommission-EphemeralWindowsVm", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+            var dropSql = new ComponentApiModel { ComponentId = 403, ComponentName = "Drop-EphemeralSqlDb", ComponentType = ComponentType.PowerShell, IsEnabled = true };
+
+            var template = new EnvironmentTemplateApiModel
+            {
+                Id = 12,
+                ProjectId = 1,
+                ProvisionComponentIds = new List<int> { 301, 302, 303, 304 },
+                TeardownComponentIds = new List<int> { 401, 402, 403 }
+            };
+            var env = new EnvironmentApiModel
+            {
+                EnvironmentId = 62,
+                EnvironmentName = "eph-hybrid-62",
+                EphemeralState = EphemeralEnvironmentStates.Ready,
+                ExpiresAtUtc = DateTime.UtcNow.AddHours(2)
+            };
+
+            _projectsSource.GetProject(1).Returns(proj);
+            _projectsSource.GetComponentsForProject(1).Returns(new[] { tfVnet, tfSubnet, psSql, psVm, removeArgo, decommissionVm, dropSql });
+            _requestsSource.GetProvisionedComponentIdsForEnvironment(62).Returns(new[] { 301, 302, 303, 304 });
+
+            var plan = _planner.ResolveTeardownPlan(env, template);
+
+            Assert.IsFalse(plan.HasUnresolvedDurableComponents);
+            Assert.HasCount(1, plan.ProjectBatches);
+            CollectionAssert.AreEqual(
+                new[] { 401, 402, 403, 302, 301 },
+                plan.ProjectBatches[0].Components.Select(c => c.ComponentId).ToArray());
+        }
     }
 }

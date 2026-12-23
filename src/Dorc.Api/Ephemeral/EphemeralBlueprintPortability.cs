@@ -76,7 +76,8 @@ namespace Dorc.Api.Ephemeral
                 DefaultTtlMinutes = template.DefaultTtlMinutes,
                 MaxTtlMinutes = template.MaxTtlMinutes,
                 ProvisionComponentNames = ResolveComponentNames(template.ProvisionComponentIds, componentById),
-                ValidationComponentNames = ResolveComponentNames(template.ValidationComponentIds, componentById)
+                ValidationComponentNames = ResolveComponentNames(template.ValidationComponentIds, componentById),
+                TeardownComponentNames = ResolveComponentNames(template.TeardownComponentIds, componentById)
             };
 
             var parseError = TryPopulateBlueprintOverridesFromJson(template, definition);
@@ -234,7 +235,8 @@ namespace Dorc.Api.Ephemeral
             }
 
             if (!TryResolveNamedComponents(project.ProjectName, "Provision", def.ProvisionComponentNames, componentByName, out var provisionIds, out var compError) ||
-                !TryResolveNamedComponents(project.ProjectName, "Validation", def.ValidationComponentNames, componentByName, out var validationIds, out compError))
+                !TryResolveNamedComponents(project.ProjectName, "Validation", def.ValidationComponentNames, componentByName, out var validationIds, out compError) ||
+                !TryResolveNamedComponents(project.ProjectName, "Teardown", def.TeardownComponentNames, componentByName, out var teardownIds, out compError))
             {
                 return EphemeralOutcome<EnvironmentTemplateApiModel>.BadRequest(compError!);
             }
@@ -254,6 +256,7 @@ namespace Dorc.Api.Ephemeral
                 MaxTtlMinutes = maxTtl,
                 ProvisionComponentIds = provisionIds,
                 ValidationComponentIds = validationIds,
+                TeardownComponentIds = teardownIds,
                 TierParameterOverridesJson = SerializeBlueprintOverridesToJson(def.GlobalParameterOverrides, def.TierParameterOverrides)
             };
 

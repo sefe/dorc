@@ -77,6 +77,8 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
 
   @state() private validationComponentIds: number[] = [];
 
+  @state() private teardownComponentIds: number[] = [];
+
   @state() private componentFilter = '';
 
   @state() private activeTierTab = DEFAULT_EPHEMERAL_TIER;
@@ -120,6 +122,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
     this.maxTtlMinutes = DEFAULT_MAX_TTL_MINUTES;
     this.provisionComponentIds = [];
     this.validationComponentIds = [];
+    this.teardownComponentIds = [];
     this.globalOverridesMap = {};
     this.tierOverridesMap = {
       ephemeral: { create_service: 'false' },
@@ -148,13 +151,16 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
     this.nonProdEnvironments = options.nonProdEnvironments || [];
     this.name = tpl.Name || '';
     this.description = tpl.Description || '';
-    this.defaultTier = (tpl.DefaultTier || DEFAULT_EPHEMERAL_TIER).toLowerCase();
+    this.defaultTier = (
+      tpl.DefaultTier || DEFAULT_EPHEMERAL_TIER
+    ).toLowerCase();
     this.activeTierTab = this.defaultTier;
     this.baseEnvironmentId = tpl.BaseEnvironmentId ?? null;
     this.defaultTtlMinutes = tpl.DefaultTtlMinutes ?? DEFAULT_TTL_MINUTES;
     this.maxTtlMinutes = tpl.MaxTtlMinutes ?? DEFAULT_MAX_TTL_MINUTES;
     this.provisionComponentIds = [...(tpl.ProvisionComponentIds || [])];
     this.validationComponentIds = [...(tpl.ValidationComponentIds || [])];
+    this.teardownComponentIds = [...(tpl.TeardownComponentIds || [])];
     const parsedOverrides = parseBlueprintOverridesJson(
       tpl.TierParameterOverridesJson
     );
@@ -284,6 +290,40 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
     }
   }
 
+  private toggleTeardownComponent(compId: number, checked: boolean) {
+    if (checked) {
+      if (!this.teardownComponentIds.includes(compId)) {
+        this.teardownComponentIds = [...this.teardownComponentIds, compId];
+      }
+    } else {
+      this.teardownComponentIds = this.teardownComponentIds.filter(
+        id => id !== compId
+      );
+    }
+  }
+
+  private renderComponentTypeBadge(
+    comp: EnvironmentBlueprintComponentSchemaApiModel
+  ) {
+    if (comp.IsCatalogTerraform) {
+      return html`<span class="badge badge-catalog">
+        ${comp.TerraformTemplateName || 'Catalog TF'}
+        ${
+          comp.TerraformTemplateVersion
+            ? `@${comp.TerraformTemplateVersion}`
+            : ''
+        }
+      </span>`;
+    }
+    const isTerraform =
+      (comp.ComponentType || '').toLowerCase() === 'terraform';
+    return html`<span
+      class="badge ${isTerraform ? 'badge-catalog' : 'badge-ps'}"
+    >
+      ${comp.ComponentType || 'PowerShell'}
+    </span>`;
+  }
+
   private getOverrideValueForParameter(
     compName: string | null | undefined,
     paramName: string
@@ -389,6 +429,9 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
       ValidationComponentNames: this.validationComponentIds.map(
         id => compNameById.get(id) || `Component#${id}`
       ),
+      TeardownComponentNames: this.teardownComponentIds.map(
+        id => compNameById.get(id) || `Component#${id}`
+      ),
       GlobalParameterOverrides: this.globalOverridesMap,
       TierParameterOverrides: this.tierOverridesMap
     };
@@ -421,6 +464,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
       MaxTtlMinutes: this.maxTtlMinutes,
       ProvisionComponentIds: this.provisionComponentIds,
       ValidationComponentIds: this.validationComponentIds,
+      TeardownComponentIds: this.teardownComponentIds,
       TierParameterOverridesJson: this.serializeTierOverridesJson()
     };
 
@@ -655,25 +699,28 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
 
     return html`
       <div class="editor-container">
-        ${this.overridesParseError
-          ? html`
-              <div class="overrides-parse-error-banner" role="alert">
-                <span>
-                  <strong>Corrupt Overrides JSON:</strong>
-                  ${this.overridesParseError} Saving is blocked to prevent
-                  silently overwriting existing overrides with an empty object.
-                </span>
-                <vaadin-button
-                  theme="small error tertiary"
-                  @click=${() => {
-                    this.overridesParseError = null;
-                  }}
-                >
-                  Discard &amp; Reset Overrides
-                </vaadin-button>
-              </div>
-            `
-          : nothing}
+        ${
+          this.overridesParseError
+            ? html`
+                <div class="overrides-parse-error-banner" role="alert">
+                  <span>
+                    <strong>Corrupt Overrides JSON:</strong>
+                    ${this.overridesParseError} Saving is blocked to prevent
+                    silently overwriting existing overrides with an empty
+                    object.
+                  </span>
+                  <vaadin-button
+                    theme="small error tertiary"
+                    @click=${() => {
+                      this.overridesParseError = null;
+                    }}
+                  >
+                    Discard &amp; Reset Overrides
+                  </vaadin-button>
+                </div>
+              `
+            : nothing
+        }
         <!-- Section 1: Identity & Governance -->
         <div class="section-card">
           <div class="section-header">
@@ -771,7 +818,8 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
           <div class="section-header">
             <h3 class="section-title">
               <span class="step-badge">2</span>
-              Component Topology (Provisioning &amp; Smoke Validation)
+              Component Topology (Provisioning, Validation &amp; Optional
+              Teardown)
             </h3>
             <vaadin-text-field
               theme="small"
@@ -786,7 +834,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
             </vaadin-text-field>
           </div>
 
-          <div class="form-grid-2">
+          <div class="form-grid-3">
             <div>
               <div
                 style="font-size: 0.8rem; font-weight: 600; margin-bottom: 6px;"
@@ -819,20 +867,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
                       <div
                         style="display: flex; gap: 4px; align-items: center;"
                       >
-                        ${
-                          comp.IsCatalogTerraform
-                            ? html`<span class="badge badge-catalog">
-                                ${comp.TerraformTemplateName || 'Catalog TF'}
-                                ${
-                                  comp.TerraformTemplateVersion
-                                    ? `@${comp.TerraformTemplateVersion}`
-                                    : ''
-                                }
-                              </span>`
-                            : html`<span class="badge badge-ps">
-                                ${comp.ComponentType || 'PowerShell'}
-                              </span>`
-                        }
+                        ${this.renderComponentTypeBadge(comp)}
                         ${
                           comp.IsEnabled === false
                             ? html`<span class="badge badge-warn"
@@ -876,12 +911,74 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
                         ></vaadin-checkbox>
                         <span>${comp.ComponentName}</span>
                       </label>
-                      <span class="badge badge-ps">
-                        ${comp.ComponentType || 'PowerShell'}
-                      </span>
+                      <div
+                        style="display: flex; gap: 4px; align-items: center;"
+                      >
+                        ${this.renderComponentTypeBadge(comp)}
+                        ${
+                          comp.IsEnabled === false
+                            ? html`<span class="badge badge-warn"
+                                >Disabled</span
+                              >`
+                            : nothing
+                        }
+                      </div>
                     </div>
                   `;
                 })}
+              </div>
+            </div>
+
+            <div>
+              <div
+                style="font-size: 0.8rem; font-weight: 600; margin-bottom: 6px;"
+              >
+                Explicit Teardown Components (Optional,
+                ${this.teardownComponentIds.length} selected)
+              </div>
+              <div class="components-box">
+                ${filteredComponents.map(comp => {
+                  const id = comp.ComponentId ?? 0;
+                  const checked = this.teardownComponentIds.includes(id);
+                  return html`
+                    <div class="comp-row">
+                      <label class="comp-row-left">
+                        <vaadin-checkbox
+                          ?checked=${checked}
+                          @checked-changed=${(
+                            e: CustomEvent<{ value: boolean }>
+                          ) => {
+                            if (id) {
+                              this.toggleTeardownComponent(
+                                id,
+                                Boolean(e.detail.value)
+                              );
+                            }
+                          }}
+                        ></vaadin-checkbox>
+                        <span>${comp.ComponentName}</span>
+                      </label>
+                      <div
+                        style="display: flex; gap: 4px; align-items: center;"
+                      >
+                        ${this.renderComponentTypeBadge(comp)}
+                        ${
+                          comp.IsEnabled === false
+                            ? html`<span class="badge badge-warn"
+                                >Disabled</span
+                              >`
+                            : nothing
+                        }
+                      </div>
+                    </div>
+                  `;
+                })}
+              </div>
+              <div
+                style="font-size: 0.72rem; color: var(--dorc-text-secondary); margin-top: 4px;"
+              >
+                Runs in selected order before reverse-order Terraform teardown.
+                Leave empty for automatic reverse provisioning order.
               </div>
             </div>
           </div>
@@ -1155,9 +1252,11 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
         </vaadin-button>
         <vaadin-button
           theme="primary"
-          ?disabled=${this.saving ||
-          !this.name.trim() ||
-          Boolean(this.overridesParseError)}
+          ?disabled=${
+            this.saving ||
+            !this.name.trim() ||
+            Boolean(this.overridesParseError)
+          }
           @click=${this.saveBlueprint}
         >
           <vaadin-icon icon="dorc:check" slot="prefix"></vaadin-icon>
@@ -1188,6 +1287,7 @@ export class EphemeralBlueprintEditorDialog extends LitElement {
           this.componentFilter,
           this.provisionComponentIds,
           this.validationComponentIds,
+          this.teardownComponentIds,
           this.activeComponentId,
           this.activeTierTab,
           this.globalOverridesMap,

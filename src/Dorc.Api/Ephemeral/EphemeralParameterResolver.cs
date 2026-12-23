@@ -81,6 +81,18 @@ namespace Dorc.Api.Ephemeral
             "credential"
         };
 
+        private static readonly string[] PowerShellHostParameterNameTokens =
+        {
+            "host",
+            "server",
+            "vm",
+            "computer",
+            "fqdn",
+            "endpoint",
+            "hostname",
+            "targetmachine"
+        };
+
         private static readonly HashSet<string> EnvironmentIdentityParameterNames = new(StringComparer.OrdinalIgnoreCase)
         {
             "dorc_environment", "environment", "env", "environment_name",
@@ -413,6 +425,7 @@ namespace Dorc.Api.Ephemeral
             || key.EndsWith("ServiceName", StringComparison.OrdinalIgnoreCase)
             || key.Equals("host_name", StringComparison.OrdinalIgnoreCase)
             || key.EndsWith("_host_name", StringComparison.OrdinalIgnoreCase)
+            || key.EndsWith("HostName", StringComparison.OrdinalIgnoreCase)
             || key.Equals("hostname", StringComparison.OrdinalIgnoreCase)
             || key.EndsWith("_hostname", StringComparison.OrdinalIgnoreCase)
             || key.EndsWith("_host", StringComparison.OrdinalIgnoreCase)
@@ -455,6 +468,69 @@ namespace Dorc.Api.Ephemeral
             var unqualified = colonIndex >= 0 ? parameterName[(colonIndex + 1)..] : parameterName;
             return SensitiveParameterNameTokens.Any(token =>
                 unqualified.Contains(token, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static bool IsPowerShellHostParameterName(string? parameterName)
+        {
+            if (string.IsNullOrWhiteSpace(parameterName))
+            {
+                return false;
+            }
+
+            var colonIndex = parameterName.LastIndexOf(':');
+            var unqualified = colonIndex >= 0 ? parameterName[(colonIndex + 1)..] : parameterName;
+            return PowerShellHostParameterNameTokens.Any(token =>
+                unqualified.Contains(token, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static string? ValidatePowerShellOverrides(
+            IReadOnlyDictionary<string, string?> mergedOverrides,
+            IReadOnlyList<(ComponentApiModel Component, TerraformTemplateManifest Manifest)> resolvedCatalogComponents,
+            IReadOnlyCollection<string> inheritedSharedHostNames)
+        {
+            var normalizedSharedHosts = inheritedSharedHostNames
+                .Where(h => !string.IsNullOrWhiteSpace(h))
+                .Select(h => h.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var kvp in mergedOverrides)
+            {
+                var key = kvp.Key;
+                if (string.IsNullOrWhiteSpace(key))
+                {
+                    continue;
+                }
+
+                if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(key))
+                {
+                    return $"Parameter override '{key}' is a reserved DOrc lifecycle property and cannot be overridden.";
+                }
+
+                var matchedByCatalog = resolvedCatalogComponents.Any(entry =>
+                    entry.Manifest.Parameters.Any(p => DoesOverrideKeyTargetParameter(key, entry.Component.ComponentName, p.Name)));
+                if (matchedByCatalog)
+                {
+                    continue;
+                }
+
+                if (IsLikelySensitiveParameterName(key))
+                {
+                    return SensitiveOverrideRejectedMessage;
+                }
+
+                if (normalizedSharedHosts.Count > 0 &&
+                    IsPowerShellHostParameterName(key) &&
+                    !string.IsNullOrWhiteSpace(kvp.Value))
+                {
+                    var trimmedValue = kvp.Value.Trim();
+                    if (normalizedSharedHosts.Contains(trimmedValue))
+                    {
+                        return $"Parameter override '{key}' cannot target inherited shared base-environment host '{trimmedValue}'.";
+                    }
+                }
+            }
+
+            return null;
         }
 
         public static bool DoesOverrideKeyTargetParameter(
