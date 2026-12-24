@@ -36,7 +36,7 @@ namespace Dorc.Core.VariableResolution
         private const int MaxTotalAllocatedChars = 262_144;
         private const int MaxMethodArguments = 16;
         private const int MaxSplitElements = 256;
-        private const long MaxEvaluationMilliseconds = 50;
+        private const long MaxEvaluationMilliseconds = 500;
 
         private sealed class EvaluationContext
         {
