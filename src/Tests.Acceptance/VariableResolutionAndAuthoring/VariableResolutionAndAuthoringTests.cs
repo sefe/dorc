@@ -27,6 +27,7 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
             var baseVarName = $"DOrc_Live_VarRes_Base_{suffix}";
             var dependentVarName = $"DOrc_Live_VarRes_Dep_{suffix}";
             var secretVarName = $"DOrc_Live_VarRes_Secret_{suffix}";
+            var draftAuthoringVarName = $"DOrc_Live_VarRes_Draft_{suffix}";
             var parentBaseValue = $"ParentBase_{suffix}";
             var childBaseValue = $"ChildBase_{suffix}";
             var secretCleartext = $"SuperSecret_{suffix}_NeverLeak";
@@ -36,6 +37,7 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                 AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, baseVarName, secure: false);
                 AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, dependentVarName, secure: false);
                 AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, secretVarName, secure: true);
+                AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, draftAuthoringVarName, secure: false);
 
                 AcceptanceProjectProvisioner.UpsertPropertyValue(
                     caller, baseVarName, secure: false, AcceptanceProjectProvisioner.LiveParentEnvName, parentBaseValue);
@@ -123,7 +125,7 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                     dependentVarName,
                     $"Expected Where Used tooltip/badge to reference '{dependentVarName}'. Actual: {whereUsedResult}");
 
-                // Select LiveChildEnvName in #envScope and open $x$ Token Explorer
+                // Switch to draftAuthoringVarName (no existing scope values so LiveChildEnvName is selectable in #envScope) and open $x$ Token Explorer
                 var explorerSummary = await browser.Page.EvaluateAsync<string>(
                     $$"""
                     async () => {
@@ -131,8 +133,25 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                         const root = pageVars?.shadowRoot;
                         if (!root) throw new Error('Missing <page-variables> shadowRoot');
 
+                        const varCombo = root.querySelector('vaadin-combo-box#variables');
+                        if (!varCombo) throw new Error('Missing vaadin-combo-box#variables');
+                        varCombo.value = {{JsonSerializer.Serialize(draftAuthoringVarName)}};
+                        varCombo.dispatchEvent(new CustomEvent('value-changed', {
+                            detail: { value: {{JsonSerializer.Serialize(draftAuthoringVarName)}} },
+                            bubbles: true,
+                            composed: true
+                        }));
+                        await pageVars.updateComplete;
+
                         const envCombo = root.querySelector('vaadin-combo-box#envScope');
                         if (!envCombo) throw new Error('Missing vaadin-combo-box#envScope');
+                        const envDeadline = Date.now() + 15000;
+                        while (Date.now() < envDeadline && !Array.isArray(envCombo.items)) {
+                            await new Promise(r => setTimeout(r, 100));
+                        }
+                        while (Date.now() < envDeadline && !envCombo.items.includes({{JsonSerializer.Serialize(AcceptanceProjectProvisioner.LiveChildEnvName)}})) {
+                            await new Promise(r => setTimeout(r, 100));
+                        }
                         envCombo.value = {{JsonSerializer.Serialize(AcceptanceProjectProvisioner.LiveChildEnvName)}};
                         envCombo.dispatchEvent(new CustomEvent('value-changed', {
                             detail: { value: {{JsonSerializer.Serialize(AcceptanceProjectProvisioner.LiveChildEnvName)}} },
@@ -279,7 +298,7 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
             }
             finally
             {
-                AcceptanceProjectProvisioner.DeletePropertiesBestEffort(caller, baseVarName, dependentVarName, secretVarName);
+                AcceptanceProjectProvisioner.DeletePropertiesBestEffort(caller, baseVarName, dependentVarName, secretVarName, draftAuthoringVarName);
             }
         }
 
@@ -831,12 +850,15 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
             {
                 new ComponentApiModel
                 {
+                    ComponentId = 0,
                     ComponentName = componentName,
                     ComponentType = ComponentType.PowerShell,
                     ScriptPath = scriptPathJson,
+                    IsEnabled = true,
                     NonProdOnly = true,
                     StopOnFailure = true,
-                    PSVersion = PowerShellVersion.V5_1.ToVersionString()
+                    PSVersion = PowerShellVersion.V5_1.ToVersionString(),
+                    Children = new List<ComponentApiModel>()
                 }
             };
 
