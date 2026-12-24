@@ -15,6 +15,7 @@ namespace Dorc.Monitor
         string DorcApiClientId { get; }
         string DorcApiClientSecret { get; }
         string DorcApiScope { get; }
+        string DorcApiAuthority { get; }
 
         // Concurrency settings
         /// <summary>

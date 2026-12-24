@@ -89,7 +89,7 @@ namespace Dorc.Api.Events
 
         public async Task BroadcastNewRequestAsync(DeploymentRequestEventData eventData)
         {
-            if (!Context.User.IsInRole("Admin"))
+            if (!CanBroadcast(Context.User))
             {
                 throw new HubException("Not authorized");
             }
@@ -99,7 +99,7 @@ namespace Dorc.Api.Events
 
         public async Task BroadcastRequestStatusChangedAsync(DeploymentRequestEventData eventData)
         {
-            if (!this.Context.User.IsInRole("Admin"))
+            if (!CanBroadcast(Context.User))
             {
                 throw new HubException("Not authorized");
             }
@@ -128,7 +128,7 @@ namespace Dorc.Api.Events
 
         public async Task BroadcastResultStatusChangedAsync(DeploymentResultEventData eventData)
         {
-            if (!this.Context.User.IsInRole("Admin"))
+            if (!CanBroadcast(Context.User))
             {
                 throw new HubException("Not authorized");
             }
@@ -144,6 +144,11 @@ namespace Dorc.Api.Events
                 _tracker.LeaveGroup(Context.ConnectionId, eventData.RequestId);
                 throw;
             }
+        }
+
+        private static bool CanBroadcast(System.Security.Claims.ClaimsPrincipal? user)
+        {
+            return user?.IsInRole("Admin") == true || user?.IsInRole("Dorc.Monitor.Publish") == true;
         }
     }
 }

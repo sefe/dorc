@@ -18,7 +18,19 @@ namespace Dorc.Core
         public DorcApiTokenProvider(IOAuthClientConfiguration config, HttpMessageHandler? handler = null)
         {
             _config = config;
-            _http = handler == null ? new HttpClient() : new HttpClient(handler);
+            handler ??= new HttpClientHandler();
+            DisableRedirects(handler);
+            _http = new HttpClient(handler);
+        }
+
+        private static void DisableRedirects(HttpMessageHandler handler)
+        {
+            if (handler is DelegatingHandler { InnerHandler: not null } delegatingHandler)
+                DisableRedirects(delegatingHandler.InnerHandler);
+            else if (handler is HttpClientHandler clientHandler)
+                clientHandler.AllowAutoRedirect = false;
+            else if (handler is SocketsHttpHandler socketsHandler)
+                socketsHandler.AllowAutoRedirect = false;
         }
 
         public async Task<string> GetTokenAsync()
@@ -56,7 +68,7 @@ namespace Dorc.Core
                     new KeyValuePair<string,string>("scope", _config.Scope)
                 });
 
-                using HttpResponseMessage response;
+                HttpResponseMessage response;
                 try
                 {
                     response = await _http.PostAsync(_tokenEndpoint, form);
@@ -66,6 +78,7 @@ namespace Dorc.Core
                     throw new ApplicationException($"Network error calling token endpoint '{_tokenEndpoint}'", ex);
                 }
 
+                using var responseToDispose = response;
                 if (!response.IsSuccessStatusCode)
                 {
                     var body = await response.Content.ReadAsStringAsync();
@@ -104,10 +117,11 @@ namespace Dorc.Core
             if (_tokenEndpoint is not null)
                 return;
 
-            var baseUri = new Uri(dorcBaseApiUrl, UriKind.Absolute);
+            var baseUri = new Uri(dorcBaseApiUrl.TrimEnd('/') + "/", UriKind.Absolute);
             var refDataUrl = new Uri(baseUri, "ApiConfig").ToString();
             try
             {
+                var trustedAuthority = ParseTrustedAuthority(_config.Authority);
                 using var req = new HttpRequestMessage(HttpMethod.Get, refDataUrl);
                 using var resp = await _http.SendAsync(req);
                 resp.EnsureSuccessStatusCode();
@@ -118,9 +132,13 @@ namespace Dorc.Core
                     throw new InvalidOperationException("RefData root response did not contain OAuthAuthority.");
                 }
 
-                var authority = new Uri(root.OAuthAuthority, UriKind.Absolute);
+                var discoveredAuthority = ParseTrustedAuthority(root.OAuthAuthority);
+                if (!SameOriginAndTenant(trustedAuthority, discoveredAuthority) ||
+                    !string.Equals(trustedAuthority.AbsolutePath.TrimEnd('/'), discoveredAuthority.AbsolutePath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("DOrc API OAuth authority does not match the locally configured trusted authority.");
+
                 var metadataUrl = new Uri(
-                    $"{authority.AbsoluteUri.TrimEnd('/')}/.well-known/openid-configuration",
+                    $"{trustedAuthority.AbsoluteUri.TrimEnd('/')}/.well-known/openid-configuration",
                     UriKind.Absolute);
                 using var metadataRequest = new HttpRequestMessage(HttpMethod.Get, metadataUrl);
                 using var metadataResponse = await _http.SendAsync(metadataRequest);
@@ -132,7 +150,16 @@ namespace Dorc.Core
                     throw new InvalidOperationException("OpenID configuration did not contain token_endpoint.");
                 }
 
-                _tokenEndpoint = new Uri(metadata.TokenEndpoint, UriKind.Absolute);
+                var tokenEndpoint = new Uri(metadata.TokenEndpoint, UriKind.Absolute);
+                if (!SameOriginAndTenant(trustedAuthority, tokenEndpoint) ||
+                    !string.IsNullOrEmpty(tokenEndpoint.UserInfo) ||
+                    !string.IsNullOrEmpty(tokenEndpoint.Query) ||
+                    !string.IsNullOrEmpty(tokenEndpoint.Fragment) ||
+                    !(tokenEndpoint.AbsolutePath.Equals($"/{Tenant(trustedAuthority)}/oauth2/v2.0/token", StringComparison.OrdinalIgnoreCase) ||
+                      tokenEndpoint.AbsolutePath.Equals($"/{Tenant(trustedAuthority)}/oauth2/token", StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("Discovered token endpoint does not match the locally configured trusted authority.");
+
+                _tokenEndpoint = tokenEndpoint;
             }
             catch (Exception ex)
             {
@@ -141,6 +168,29 @@ namespace Dorc.Core
                     ex);
             }
         }
+
+        private static Uri ParseTrustedAuthority(string value)
+        {
+            var uri = new Uri(value, UriKind.Absolute);
+            var segments = uri.AbsolutePath.Trim('/').Split('/');
+            if (uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo) ||
+                !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) ||
+                segments.Length is < 1 or > 2 || string.IsNullOrWhiteSpace(segments[0]) ||
+                segments[0].Contains('%') || segments[0].Equals("common", StringComparison.OrdinalIgnoreCase) ||
+                segments[0].Equals("organizations", StringComparison.OrdinalIgnoreCase) ||
+                segments[0].Equals("consumers", StringComparison.OrdinalIgnoreCase) ||
+                (segments.Length == 2 && !segments[1].Equals("v2.0", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("OAuth authority must be an HTTPS URL for a specific tenant.");
+            return uri;
+        }
+
+        private static string Tenant(Uri uri) => uri.AbsolutePath.Trim('/').Split('/')[0];
+
+        private static bool SameOriginAndTenant(Uri authority, Uri endpoint) =>
+            endpoint.Scheme == Uri.UriSchemeHttps &&
+            string.Equals(authority.IdnHost, endpoint.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+            authority.Port == endpoint.Port &&
+            string.Equals(Tenant(authority), Tenant(endpoint), StringComparison.OrdinalIgnoreCase);
 
         public async ValueTask DisposeAsync()
         {

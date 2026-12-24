@@ -6,6 +6,7 @@
     <Property Id="DORC.API.CLIENTID" Secure="yes" />
     <Property Id="DORC.API.CLIENTSECRET" Secure="yes" Hidden="yes" />
     <Property Id="DORC.API.SCOPE" Secure="yes" />
+    <Property Id="DORC.OAUTH.AUTHORITY" Secure="yes" />
     <Media Id="1" Cabinet="simple.cab" EmbedCab="yes" />
     
     <Feature Id="DefaultFeature" Title="Main Feature" Level="1">
@@ -22,6 +23,7 @@
 				<Json:JsonFile Id="RefDataUrlNonProd" ElementPath="$.AppSettings.BaseAddress" File="[#TestAcceptanceConfig]" Value="[DEPLOYAPI.ENDPOINT]/" />
 				<Json:JsonFile Id="SetDbConnectionString" ElementPath="$.ConnectionStrings.DOrcConnectionString" File="[#TestAcceptanceConfig]" Value="Data Source=[DEPLOYMENT.DBSERVER];Initial Catalog=[DEPLOYMENT.DB];Integrated Security=SSPI;MultipleActiveResultSets=true;TrustServerCertificate=true" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiUrl" ElementPath="$.DorcApi.BaseUrl" File="[#TestAcceptanceConfig]" Value="[DEPLOYAPI.ENDPOINT]" />
+				<Json:JsonFile Id="TestAcceptanceDorcApiAuthority" ElementPath="$.DorcApi.Authority" File="[#TestAcceptanceConfig]" Value="[DORC.OAUTH.AUTHORITY]" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiClientId" ElementPath="$.DorcApi.ClientId" File="[#TestAcceptanceConfig]" Value="[DORC.API.CLIENTID]" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiClientSecret" ElementPath="$.DorcApi.ClientSecret" File="[#TestAcceptanceConfig]" Value="[DORC.API.CLIENTSECRET]" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiScope" ElementPath="$.DorcApi.Scope" File="[#TestAcceptanceConfig]" Value="[DORC.API.SCOPE]" />

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Dorc.ApiModel;
 using Dorc.Core;
 using Dorc.Core.Configuration;
@@ -102,7 +103,7 @@ namespace Tests.Acceptance.Support
                 .AddConfiguration(configuration)
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    ["DorcApi:BaseUrl"] = apiRoot
+                    ["DorcApi:BaseUrl"] = apiRoot.TrimEnd('/') + "/"
                 })
                 .Build();
             var tokenProvider = new DorcApiTokenProvider(new DorcOAuthClientConfiguration(tokenConfiguration));

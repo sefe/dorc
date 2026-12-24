@@ -99,7 +99,7 @@ namespace Dorc.Api.Security
         private static bool IsM2MAuthentication(IPrincipal user)
         {
             return user is ClaimsPrincipal claimsPrincipal &&
-                   string.Equals(claimsPrincipal.FindFirstValue("m2m"), "true", StringComparison.OrdinalIgnoreCase);
+                   OAuthClaimsPrincipalReader.IsM2MAuthentication(claimsPrincipal);
         }
     }
 }

@@ -3,6 +3,7 @@ using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
 using Microsoft.AspNetCore.SignalR;
 using NSubstitute;
+using System.Security.Claims;
 
 namespace Dorc.Api.Tests.Events
 {
@@ -136,6 +137,67 @@ namespace Dorc.Api.Tests.Events
             var malformedHeaderCtx = new Microsoft.AspNetCore.Http.DefaultHttpContext();
             malformedHeaderCtx.Request.Headers["Authorization"] = "BearerOnlyOnePart";
             Assert.IsNull(selector(malformedHeaderCtx));
+        }
+
+        [TestMethod]
+        public async Task DeploymentsHub_BroadcastMethodsAllowPublisherRoleWithoutAdmin()
+        {
+            var tracker = Substitute.For<IDeploymentSubscriptionsGroupTracker>();
+            tracker.GetGroupName(42).Returns("req:42");
+            tracker.GetUnsubscribedConnections(Arg.Any<string>()).Returns(new List<string>());
+            var clients = Substitute.For<IHubCallerClients<IDeploymentsEventsClient>>();
+            var recipients = Substitute.For<IDeploymentsEventsClient>();
+            clients.Others.Returns(recipients);
+            clients.GroupExcept("req:42", Arg.Any<IReadOnlyList<string>>()).Returns(recipients);
+            clients.OthersInGroup("req:42").Returns(recipients);
+            var hub = CreateHub(tracker, clients, PrincipalWithRole("Dorc.Monitor.Publish"));
+            var requestEvent = RequestEvent(42);
+            var resultEvent = ResultEvent(42);
+
+            await hub.BroadcastNewRequestAsync(requestEvent);
+            await hub.BroadcastRequestStatusChangedAsync(requestEvent);
+            await hub.BroadcastResultStatusChangedAsync(resultEvent);
+
+            await recipients.Received(1).OnDeploymentRequestStarted(requestEvent);
+            await recipients.Received(1).OnDeploymentRequestStatusChanged(requestEvent);
+            await recipients.Received(1).OnDeploymentResultStatusChanged(resultEvent);
+        }
+
+        [TestMethod]
+        public async Task DeploymentsHub_BroadcastMethodsContinueToAllowAdminRole()
+        {
+            var tracker = Substitute.For<IDeploymentSubscriptionsGroupTracker>();
+            var clients = Substitute.For<IHubCallerClients<IDeploymentsEventsClient>>();
+            var recipients = Substitute.For<IDeploymentsEventsClient>();
+            clients.Others.Returns(recipients);
+            var hub = CreateHub(tracker, clients, PrincipalWithRole("Admin"));
+            var requestEvent = RequestEvent(42);
+
+            await hub.BroadcastNewRequestAsync(requestEvent);
+
+            await recipients.Received(1).OnDeploymentRequestStarted(requestEvent);
+        }
+
+        private static DeploymentsHub CreateHub(
+            IDeploymentSubscriptionsGroupTracker tracker,
+            IHubCallerClients<IDeploymentsEventsClient> clients,
+            ClaimsPrincipal user)
+        {
+            var hub = new DeploymentsHub(tracker, Substitute.For<Microsoft.Extensions.Logging.ILogger<DeploymentsHub>>());
+            hub.Context = Substitute.For<HubCallerContext>();
+            hub.Context.ConnectionId.Returns("connection-1");
+            hub.Context.User.Returns(user);
+            hub.Clients = clients;
+            return hub;
+        }
+
+        private static ClaimsPrincipal PrincipalWithRole(string role)
+        {
+            var validationParameters =
+                Dorc.Api.Security.OAuthJwtBearerConfiguration.CreateTokenValidationParameters("issuer", "api");
+            var identity = validationParameters.CreateClaimsIdentity(null!, "issuer");
+            identity.AddClaim(new Claim("roles", role));
+            return new ClaimsPrincipal(identity);
         }
     }
 }

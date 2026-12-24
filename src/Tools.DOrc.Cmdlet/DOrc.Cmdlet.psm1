@@ -474,7 +474,8 @@ function Connect-DOrcIdentityServer
 
     .PARAMETER ApiUrl
     Optional DOrc API URL. If provided, Identity Server authority is resolved from
-    <ApiUrl>/ApiConfig (OAuthAuthority) to avoid hardcoded Identity Server URL.
+    <ApiUrl>/ApiConfig (OAuthAuthority). When an authority is configured locally,
+    it must match the authority returned by ApiConfig.
 
     .PARAMETER TimeoutSeconds
     Seconds to wait for the browser login to complete. Default: 120.
@@ -492,6 +493,8 @@ function Connect-DOrcIdentityServer
     )
 
     $clientId = $script:DOrcIdentityServerClientId
+    $authorizationEndpoint = $null
+    $tokenEndpoint = $null
     if (-not [string]::IsNullOrWhiteSpace($ApiUrl))
     {
         $oauthConfig = Resolve-DOrcIdentityAuthorityFromApiConfig -ApiUrl $ApiUrl
@@ -501,11 +504,63 @@ function Connect-DOrcIdentityServer
         {
             $Scope = $oauthConfig.Scope
         }
+
+        $authorityUri = $null
+        if (-not [Uri]::TryCreate($authorityBase, [UriKind]::Absolute, [ref]$authorityUri) -or
+            $authorityUri.Scheme -ne 'https' -or $authorityUri.UserInfo -or
+            $authorityUri.Query -or $authorityUri.Fragment -or $authorityUri.AbsolutePath -match '(?i)%2f|%5c|%25')
+        {
+            throw "OAuth authority from ApiConfig must be a valid HTTPS URL without user info, query or fragment."
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($script:DOrcIdentityServerAuthorityUrl))
+        {
+            $trustedAuthority = $null
+            if (-not [Uri]::TryCreate($script:DOrcIdentityServerAuthorityUrl, [UriKind]::Absolute, [ref]$trustedAuthority) -or
+                $trustedAuthority.AbsoluteUri.TrimEnd('/') -ine $authorityUri.AbsoluteUri.TrimEnd('/'))
+            {
+                throw "OAuth authority from ApiConfig does not match the locally configured authority."
+            }
+        }
+
+        $metadataUrl = "$authorityBase/.well-known/openid-configuration"
+        try
+        {
+            $metadataResponse = Invoke-WebRequest -Uri $metadataUrl -Method GET -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop
+            $metadata = $metadataResponse.Content | ConvertFrom-Json
+        }
+        catch
+        {
+            throw "Failed to retrieve OpenID Connect metadata from $metadataUrl. Error: $($_.Exception.Message)"
+        }
+
+        $authorizationEndpoint = [string]$metadata.authorization_endpoint
+        $tokenEndpoint = [string]$metadata.token_endpoint
+        if ([string]::IsNullOrWhiteSpace($authorizationEndpoint) -or [string]::IsNullOrWhiteSpace($tokenEndpoint))
+        {
+            throw "OpenID Connect metadata at $metadataUrl must contain authorization_endpoint and token_endpoint."
+        }
+
+        $authorityTenant = $authorityUri.AbsolutePath.Trim('/').Split('/')[0]
+        foreach ($endpoint in @($authorizationEndpoint, $tokenEndpoint))
+        {
+            $endpointUri = $null
+            if (-not [Uri]::TryCreate($endpoint, [UriKind]::Absolute, [ref]$endpointUri) -or
+                $endpointUri.Scheme -ne 'https' -or $endpointUri.UserInfo -or $endpointUri.Fragment -or
+                $endpointUri.Host -ine $authorityUri.Host -or $endpointUri.Port -ne $authorityUri.Port -or
+                $endpointUri.AbsolutePath -match '(?i)%2f|%5c|%25' -or
+                ($authorityTenant -and $endpointUri.AbsolutePath.Trim('/').Split('/')[0] -ine $authorityTenant))
+            {
+                throw "OpenID Connect endpoints must use HTTPS and match the authority host, port and tenant."
+            }
+        }
+
         Write-Host "Identity Server authority resolved from ApiConfig: $authorityBase" -ForegroundColor Cyan
     }
     else
     {
         $authorityBase = $script:DOrcIdentityServerAuthorityUrl.TrimEnd('/')
+        $authorizationEndpoint = "$authorityBase/connect/authorize"
         if ([string]::IsNullOrWhiteSpace($Scope))
         {
             $Scope = $script:DOrcIdentityServerScope
@@ -614,8 +669,10 @@ function Connect-DOrcIdentityServer
     $redirectUri = "http://localhost:$port/signin-callback.html"
 
     # --- Build authorisation URL ---
-    $authUrl = "$authorityBase/connect/authorize" +
-        "?client_id=$([Uri]::EscapeDataString($clientId))" +
+    $authQuerySeparator = if ($authorizationEndpoint.Contains('?')) { '&' } else { '?' }
+    $authUrl = "$authorizationEndpoint" +
+        "$authQuerySeparator" +
+        "client_id=$([Uri]::EscapeDataString($clientId))" +
         "&redirect_uri=$([Uri]::EscapeDataString($redirectUri))" +
         "&response_type=code" +
         "&scope=$([Uri]::EscapeDataString($Scope))" +
@@ -674,7 +731,10 @@ function Connect-DOrcIdentityServer
         }
 
         # --- Exchange code for tokens ---
-        $tokenUrl = "$authorityBase$script:DOrcIdentityServerTokenEndpoint"
+        if ([string]::IsNullOrWhiteSpace($tokenEndpoint))
+        {
+            $tokenEndpoint = "$authorityBase$script:DOrcIdentityServerTokenEndpoint"
+        }
         $tokenBody = @{
             grant_type   = 'authorization_code'
             client_id    = $clientId
@@ -683,7 +743,18 @@ function Connect-DOrcIdentityServer
             code_verifier = $codeVerifier
         }
 
-        $tokenResponse = Invoke-RestMethod -Method POST -Uri $tokenUrl -Body $tokenBody -ContentType 'application/x-www-form-urlencoded'
+        $tokenRequestParams = @{
+            Method = 'POST'
+            Uri = $tokenEndpoint
+            Body = $tokenBody
+            ContentType = 'application/x-www-form-urlencoded'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ApiUrl))
+        {
+            $tokenRequestParams.MaximumRedirection = 0
+            $tokenRequestParams.ErrorAction = 'Stop'
+        }
+        $tokenResponse = Invoke-RestMethod @tokenRequestParams
 
         if (-not $tokenResponse.access_token)
         {

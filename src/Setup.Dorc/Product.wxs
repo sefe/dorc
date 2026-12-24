@@ -12,6 +12,8 @@
 		<Property Id="DORC.API.CLIENTID" Secure="yes" />
 		<Property Id="DORC.API.CLIENTSECRET" Secure="yes" Hidden="yes" />
 		<Property Id="DORC.API.SCOPE" Secure="yes" />
+		<Property Id="DORC.MONITOR.CLIENTID" Secure="yes" />
+		<Property Id="DORC.MONITOR.CLIENTSECRET" Secure="yes" Hidden="yes" />
 
 		<Media Id="1" Cabinet="media1.cab" EmbedCab="yes" />
 

@@ -22,7 +22,6 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.Negotiate;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Formatters;
-using Microsoft.OpenApi.Models;
 using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -65,7 +64,7 @@ if (args.Length >= 2 && string.Equals(args[0], "--export-swagger", StringCompari
             opts.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
         });
     swaggerBuilder.Services.AddEndpointsApiExplorer();
-    AddSwaggerGen(swaggerBuilder.Services, swaggerSettings);
+    ApiSwaggerConfiguration.AddSwaggerGen(swaggerBuilder.Services, swaggerSettings, configureOAuth: true);
 
     await using var swaggerApp = swaggerBuilder.Build();
     var swaggerProvider = swaggerApp.Services.GetRequiredService<Swashbuckle.AspNetCore.Swagger.ISwaggerProvider>();
@@ -229,16 +228,8 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
         .AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, options =>
         {
             options.Authority = authority;
-            options.TokenValidationParameters = new()
-            {
-                ValidateIssuer = true,
-                ValidIssuer = authority,
-                ValidateAudience = true,
-                ValidAudience = dorcApiResourceName,
-                ValidateLifetime = true,
-                RoleClaimType = "role",
-                NameClaimType = "name"
-            };
+            options.TokenValidationParameters =
+                OAuthJwtBearerConfiguration.CreateTokenValidationParameters(authority, dorcApiResourceName);
             options.MapInboundClaims = false;
             options.ForwardDefaultSelector = ReferenceTokenSelector.ForwardReferenceToken();
 
@@ -344,98 +335,6 @@ static void ConfigureBoth(WebApplicationBuilder builder, IConfigurationSettings 
     });
 }
 
-static void AddSwaggerGen(IServiceCollection services, IConfigurationSettings configurationSettings)
-{
-    string? authority = configurationSettings.GetOAuthAuthority();
-    if (string.IsNullOrWhiteSpace(authority))
-    {
-        throw new InvalidOperationException("OAuth2:Authority must be configured for Swagger.");
-    }
-    var configuredScopes = GetOAuthUiScopes(configurationSettings);
-    var globalScope = configurationSettings.GetOAuthApiGlobalScope();
-    if (string.IsNullOrWhiteSpace(globalScope))
-    {
-        throw new InvalidOperationException("OAuth2:ApiGlobalScope must be configured for Swagger.");
-    }
-
-    var apiScope = configuredScopes.FirstOrDefault(scope =>
-        scope.Equals(globalScope, StringComparison.Ordinal) ||
-        scope.EndsWith($"/{globalScope}", StringComparison.Ordinal));
-    if (apiScope == null)
-    {
-        throw new InvalidOperationException(
-            $"OAuth2:UiRequestedScopes must include the configured API scope ending in '/{globalScope}'.");
-    }
-
-    var scopeDescriptions = configuredScopes.ToDictionary(
-        scope => scope,
-        scope => scope.Equals(apiScope, StringComparison.Ordinal)
-            ? "Access to DORC API"
-            : "OpenID Connect sign-in");
-
-    services.AddSwaggerGen(options =>
-    {
-        options.EnableAnnotations();
-        // Always configure OAuth2 for Swagger UI regardless of auth scheme
-        options.AddSecurityDefinition("oauth2", new OpenApiSecurityScheme
-        {
-            Type = SecuritySchemeType.OAuth2,
-            Flows = new OpenApiOAuthFlows
-            {
-                AuthorizationCode = new OpenApiOAuthFlow
-                {
-                    AuthorizationUrl = BuildEntraOAuthEndpoint(authority, "authorize"),
-                    TokenUrl = BuildEntraOAuthEndpoint(authority, "token"),
-                    Scopes = scopeDescriptions
-                }
-            }
-        });
-
-        options.AddSecurityRequirement(new OpenApiSecurityRequirement
-        {
-            {
-                new OpenApiSecurityScheme
-                {
-                    Reference = new OpenApiReference
-                    {
-                        Type = ReferenceType.SecurityScheme,
-                        Id = "oauth2"
-                    }
-                },
-                new[] { apiScope }
-            }
-        });
-
-        // Ensure enums are serialized as strings in OpenAPI spec to match JsonStringEnumConverter behavior
-        options.SchemaFilter<EnumSchemaFilter>();
-    });
-}
-
-static string[] GetOAuthUiScopes(IConfigurationSettings configurationSettings)
-{
-    return (configurationSettings.GetOAuthUiRequestedScopes() ?? string.Empty)
-        .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-}
-
-static Uri BuildEntraOAuthEndpoint(string authority, string endpoint)
-{
-    var authorityUri = new Uri(authority, UriKind.Absolute);
-    var tenantPath = authorityUri.AbsolutePath.TrimEnd('/');
-    const string versionSuffix = "/v2.0";
-    if (tenantPath.EndsWith(versionSuffix, StringComparison.OrdinalIgnoreCase))
-    {
-        tenantPath = tenantPath[..^versionSuffix.Length];
-    }
-
-    var endpointUri = new UriBuilder(authorityUri)
-    {
-        Path = $"{tenantPath}/oauth2/v2.0/{endpoint}",
-        Query = string.Empty,
-        Fragment = string.Empty
-    };
-    return endpointUri.Uri;
-}
-
 builder.Services
     .AddControllers(opts =>
     {
@@ -453,7 +352,8 @@ builder.Services
     });
 
 builder.Services.AddEndpointsApiExplorer();
-AddSwaggerGen(builder.Services, configurationSettings);
+var configureSwaggerOAuth = ApiSwaggerConfiguration.ShouldConfigureOAuth(authenticationScheme);
+ApiSwaggerConfiguration.AddSwaggerGen(builder.Services, configurationSettings, configureSwaggerOAuth);
 builder.Services.AddExceptionHandler<DefaultExceptionHandler>()
     .ConfigureHttpJsonOptions(opts => opts.SerializerOptions.PropertyNamingPolicy = null);
 
@@ -600,10 +500,13 @@ app.UseSwaggerUI(c =>
 {
     c.InjectStylesheet("/swagger-dark.css?v=2");
     c.InjectJavascript("/swagger-theme.js?v=2");
-    c.OAuthClientId(configurationSettings.GetOAuthUiClientId());
-    c.OAuthAppName("DORC API");
-    c.OAuthUsePkce();
-    c.OAuthScopes(GetOAuthUiScopes(configurationSettings));
+    if (configureSwaggerOAuth)
+    {
+        c.OAuthClientId(configurationSettings.GetOAuthUiClientId());
+        c.OAuthAppName("DORC API");
+        c.OAuthUsePkce();
+        c.OAuthScopes(ApiSwaggerConfiguration.GetOAuthUiScopes(configurationSettings));
+    }
 });
 app.UseExceptionHandler(_ => { }); // empty lambda is required until https://github.com/dotnet/aspnetcore/issues/51888 is fixed
 app.UseCors(dorcCorsRefDataPolicy);

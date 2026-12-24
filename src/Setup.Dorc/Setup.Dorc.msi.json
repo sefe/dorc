@@ -206,6 +206,14 @@
       "DeployProperty": "DORC_API_SCOPE"
     },
     {
+      "MSIParameter": "DORC.MONITOR.CLIENTID",
+      "DeployProperty": "DORC_MONITOR_CLIENTID"
+    },
+    {
+      "MSIParameter": "DORC.MONITOR.CLIENTSECRET",
+      "DeployProperty": "DORC_MONITOR_CLIENTSECRET"
+    },
+    {
       "MSIParameter": "AZURE.SIGNALR.USE",
       "DeployProperty": "AZURE_SIGNALR_USE"
     },

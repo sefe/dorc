@@ -35,6 +35,11 @@ namespace Dorc.Core.Configuration
             {
                 throw new InvalidOperationException("Dorc API application scope is not configured (DorcApi:Scope).");
             }
+
+            if (string.IsNullOrWhiteSpace(config["DorcApi:Authority"]))
+            {
+                throw new InvalidOperationException("Dorc OAuth authority is not configured (DorcApi:Authority).");
+            }
         }
 
         public string BaseUrl 
@@ -68,6 +73,10 @@ namespace Dorc.Core.Configuration
                 return _config["DorcApi:Scope"]
                     ?? throw new InvalidOperationException("Dorc API application scope is not configured (DorcApi:Scope).");
             }
+
         }
+
+        public string Authority => _config["DorcApi:Authority"]
+            ?? throw new InvalidOperationException("Dorc OAuth authority is not configured (DorcApi:Authority).");
     }
 }

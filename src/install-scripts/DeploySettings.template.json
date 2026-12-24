@@ -365,6 +365,20 @@
           "Value": "[Replace with your DORC API Client Secret]"
         },
         {
+          "AccountNameProperty": "DORC_MONITOR_CLIENTID",
+          "IsPath": false,
+          "IsSecure": false,
+          "Name": "DORC_MONITOR_CLIENTID",
+          "Value": "[Replace with your publisher-only Monitor Application Client ID]"
+        },
+        {
+          "AccountNameProperty": "DORC_MONITOR_CLIENTSECRET",
+          "IsPath": false,
+          "IsSecure": true,
+          "Name": "DORC_MONITOR_CLIENTSECRET",
+          "Value": "[Replace with your Monitor Client Secret]"
+        },
+        {
           "AccountNameProperty": "AZURE_SIGNALR_USE",
           "IsPath": false,
           "IsSecure": false,

@@ -23,6 +23,9 @@ public class DorcApiTokenProviderTests
         var token = await provider.GetTokenAsync();
 
         Assert.AreEqual("test-access-token", token);
+        Assert.AreEqual(token, await provider.GetTokenAsync());
+        Assert.AreEqual(1, handler.TokenRequestCount);
+        Assert.AreEqual(1, handler.MetadataRequestCount);
         Assert.AreEqual(
             "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token",
             handler.TokenRequestUri);
@@ -48,8 +51,101 @@ public class DorcApiTokenProviderTests
         StringAssert.Contains(error.Message, "ending in '/.default'");
     }
 
+    [TestMethod]
+    [DataRow("https://evil.example/test-tenant/v2.0")]
+    [DataRow("https://login.microsoftonline.com/other-tenant/v2.0")]
+    [DataRow("http://login.microsoftonline.com/test-tenant/v2.0")]
+    [DataRow("https://login.microsoftonline.com/test-tenant-evil/v2.0")]
+    public async Task RejectsUntrustedApiAuthority(string authority)
+    {
+        var handler = new EntraTokenHandler { ApiAuthority = authority };
+        await using var provider = new DorcApiTokenProvider(Config(), handler);
+        await Assert.ThrowsExactlyAsync<ApplicationException>(() => provider.GetTokenAsync());
+        Assert.AreEqual(0, handler.MetadataRequestCount);
+        Assert.AreEqual(0, handler.TokenRequestCount);
+    }
+
+    [TestMethod]
+    [DataRow("https://evil.example/test-tenant/oauth2/v2.0/token")]
+    [DataRow("https://login.microsoftonline.com/other-tenant/oauth2/v2.0/token")]
+    [DataRow("http://login.microsoftonline.com/test-tenant/oauth2/v2.0/token")]
+    [DataRow("https://login.microsoftonline.com/test-tenant-evil/oauth2/v2.0/token")]
+    [DataRow("https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token?redirect=evil")]
+    public async Task RejectsUntrustedDiscoveredTokenEndpoint(string endpoint)
+    {
+        var handler = new EntraTokenHandler { TokenEndpoint = endpoint };
+        await using var provider = new DorcApiTokenProvider(Config(), handler);
+        await Assert.ThrowsExactlyAsync<ApplicationException>(() => provider.GetTokenAsync());
+        Assert.AreEqual(0, handler.TokenRequestCount);
+    }
+
+    [TestMethod]
+    [DataRow("http://login.microsoftonline.com/test-tenant/v2.0")]
+    [DataRow("https://login.microsoftonline.com/common/v2.0")]
+    public async Task RejectsInvalidLocallyConfiguredAuthority(string authority)
+    {
+        var handler = new EntraTokenHandler();
+        await using var provider = new DorcApiTokenProvider(Config(authority), handler);
+        await Assert.ThrowsExactlyAsync<ApplicationException>(() => provider.GetTokenAsync());
+        Assert.AreEqual(0, handler.MetadataRequestCount);
+    }
+
+    [TestMethod]
+    public async Task RejectsRedirectFromTokenEndpoint()
+    {
+        var handler = new EntraTokenHandler { RedirectTokenRequest = true };
+        await using var provider = new DorcApiTokenProvider(Config(), handler);
+        var error = await Assert.ThrowsExactlyAsync<ApplicationException>(() => provider.GetTokenAsync());
+        StringAssert.Contains(error.Message, "307");
+        Assert.AreEqual(1, handler.TokenRequestCount);
+        Assert.IsFalse(handler.UnexpectedRequest);
+    }
+
+    [TestMethod]
+    public async Task DisablesAutomaticRedirectsForInjectedHttpClientHandler()
+    {
+        var handler = new HttpClientHandler { AllowAutoRedirect = true };
+        await using var provider = new DorcApiTokenProvider(Config(), handler);
+        Assert.IsFalse(handler.AllowAutoRedirect);
+    }
+
+    [TestMethod]
+    public async Task ReusesDiscoveryWhenTokenExpires()
+    {
+        var handler = new EntraTokenHandler
+        {
+            TokenEndpoint = "https://login.microsoftonline.com/test-tenant/oauth2/token",
+            ExpiresIn = 0
+        };
+        await using var provider = new DorcApiTokenProvider(Config(), handler);
+        await provider.GetTokenAsync();
+        await provider.GetTokenAsync();
+        Assert.AreEqual(1, handler.MetadataRequestCount);
+        Assert.AreEqual(2, handler.TokenRequestCount);
+    }
+
+    [TestMethod]
+    public async Task ResolvesApiConfigUnderBasePathWithoutTrailingSlash()
+    {
+        var handler = new EntraTokenHandler { ApiConfigUri = "https://dorc.example.com/subpath/ApiConfig" };
+        await using var provider = new DorcApiTokenProvider(
+            new TestOAuthClientConfiguration("https://dorc.example.com/subpath", "client", "secret", "api://dorc/.default"), handler);
+        Assert.AreEqual("test-access-token", await provider.GetTokenAsync());
+    }
+
+    private static TestOAuthClientConfiguration Config(string authority = "https://login.microsoftonline.com/test-tenant/v2.0") =>
+        new("https://dorc.example.com", "monitor-client", "client-secret", "api://dorc-api/.default", authority);
+
     private sealed class EntraTokenHandler : HttpMessageHandler
     {
+        public string ApiConfigUri { get; set; } = "https://dorc.example.com/ApiConfig";
+        public string ApiAuthority { get; set; } = "https://login.microsoftonline.com/test-tenant/v2.0";
+        public string TokenEndpoint { get; set; } = "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token";
+        public bool RedirectTokenRequest { get; set; }
+        public int ExpiresIn { get; set; } = 3600;
+        public bool UnexpectedRequest { get; private set; }
+        public int TokenRequestCount { get; private set; }
+        public int MetadataRequestCount { get; private set; }
         public string? TokenRequestUri { get; private set; }
         public string? TokenRequestBody { get; private set; }
 
@@ -57,37 +153,45 @@ public class DorcApiTokenProviderTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            if (request.RequestUri?.AbsoluteUri == "https://dorc.example.com/ApiConfig")
+            if (request.RequestUri?.AbsoluteUri == ApiConfigUri)
             {
                 return JsonResponse(new
                 {
-                    OAuthAuthority = "https://login.microsoftonline.com/test-tenant/v2.0"
+                    OAuthAuthority = ApiAuthority
                 });
             }
 
             if (request.RequestUri?.AbsoluteUri ==
                 "https://login.microsoftonline.com/test-tenant/v2.0/.well-known/openid-configuration")
             {
+                MetadataRequestCount++;
                 return JsonResponse(new
                 {
-                    token_endpoint = "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token"
+                    token_endpoint = TokenEndpoint
                 });
             }
 
             if (request.Method == HttpMethod.Post &&
-                request.RequestUri?.AbsoluteUri ==
-                "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token")
+                request.RequestUri?.AbsoluteUri == TokenEndpoint)
             {
+                TokenRequestCount++;
                 TokenRequestUri = request.RequestUri.AbsoluteUri;
                 TokenRequestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+                if (RedirectTokenRequest)
+                {
+                    var redirect = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
+                    redirect.Headers.Location = new Uri("https://evil.example/steal");
+                    return redirect;
+                }
                 return JsonResponse(new
                 {
                     access_token = "test-access-token",
-                    expires_in = 3600,
+                    expires_in = ExpiresIn,
                     token_type = "Bearer"
                 });
             }
 
+            UnexpectedRequest = true;
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
 
@@ -102,17 +206,20 @@ public class DorcApiTokenProviderTests
 
     private sealed class TestOAuthClientConfiguration : IOAuthClientConfiguration
     {
-        public TestOAuthClientConfiguration(string baseUrl, string clientId, string clientSecret, string scope)
+        public TestOAuthClientConfiguration(string baseUrl, string clientId, string clientSecret, string scope,
+            string authority = "https://login.microsoftonline.com/test-tenant/v2.0")
         {
             BaseUrl = baseUrl;
             ClientId = clientId;
             ClientSecret = clientSecret;
             Scope = scope;
+            Authority = authority;
         }
 
         public string BaseUrl { get; }
         public string ClientId { get; }
         public string ClientSecret { get; }
         public string Scope { get; }
+        public string Authority { get; }
     }
 }

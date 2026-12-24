@@ -67,6 +67,10 @@
     {
       "MSIParameter": "DORC.API.SCOPE",
       "DeployProperty": "DORC_API_SCOPE"
+    },
+    {
+      "MSIParameter": "DORC.OAUTH.AUTHORITY",
+      "DeployProperty": "DORC_OAUTH_AUTHORITY"
     }
   ]
 }
