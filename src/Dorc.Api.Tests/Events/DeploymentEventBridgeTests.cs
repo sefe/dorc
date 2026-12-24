@@ -1,6 +1,9 @@
 using Dorc.Api.Events;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Configuration;
+using Dorc.Core.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using NSubstitute;
 using System.Security.Claims;
@@ -72,7 +75,7 @@ namespace Dorc.Api.Tests.Events
             var clients = Substitute.For<IHubClients<IDeploymentsEventsClient>>();
             var all = Substitute.For<IDeploymentsEventsClient>();
             hub.Clients.Returns(clients);
-            clients.All.Returns(all);
+            clients.Group(DeploymentsHub.SubscribersGroupName).Returns(all);
             var tracker = Substitute.For<IDeploymentSubscriptionsGroupTracker>();
             var sut = new FallbackDeploymentEventPublisher(new DirectDeploymentEventPublisher(hub, tracker));
             var ev = RequestEvent();
@@ -147,7 +150,7 @@ namespace Dorc.Api.Tests.Events
             tracker.GetUnsubscribedConnections(Arg.Any<string>()).Returns(new List<string>());
             var clients = Substitute.For<IHubCallerClients<IDeploymentsEventsClient>>();
             var recipients = Substitute.For<IDeploymentsEventsClient>();
-            clients.Others.Returns(recipients);
+            clients.OthersInGroup(DeploymentsHub.SubscribersGroupName).Returns(recipients);
             clients.GroupExcept("req:42", Arg.Any<IReadOnlyList<string>>()).Returns(recipients);
             clients.OthersInGroup("req:42").Returns(recipients);
             var hub = CreateHub(tracker, clients, PrincipalWithRole("Dorc.Monitor.Publish"));
@@ -169,7 +172,7 @@ namespace Dorc.Api.Tests.Events
             var tracker = Substitute.For<IDeploymentSubscriptionsGroupTracker>();
             var clients = Substitute.For<IHubCallerClients<IDeploymentsEventsClient>>();
             var recipients = Substitute.For<IDeploymentsEventsClient>();
-            clients.Others.Returns(recipients);
+            clients.OthersInGroup(DeploymentsHub.SubscribersGroupName).Returns(recipients);
             var hub = CreateHub(tracker, clients, PrincipalWithRole("Admin"));
             var requestEvent = RequestEvent(42);
 
@@ -178,12 +181,57 @@ namespace Dorc.Api.Tests.Events
             await recipients.Received(1).OnDeploymentRequestStarted(requestEvent);
         }
 
+        [TestMethod]
+        public async Task DeploymentsHub_PublisherOnlyCanPublishButCannotSubscribeOrReceiveEvents()
+        {
+            var tracker = new DeploymentSubscriptionsGroupTracker();
+            var clients = Substitute.For<IHubCallerClients<IDeploymentsEventsClient>>();
+            var subscribers = Substitute.For<IDeploymentsEventsClient>();
+            clients.OthersInGroup(DeploymentsHub.SubscribersGroupName).Returns(subscribers);
+            var hub = CreateHub(tracker, clients, PrincipalWithRole("Dorc.Monitor.Publish"), canSubscribe: false);
+            hub.Groups = Substitute.For<IGroupManager>();
+
+            await hub.OnConnectedAsync();
+            await Assert.ThrowsExactlyAsync<HubException>(() => hub.JoinRequestGroup(42));
+            await hub.BroadcastNewRequestAsync(RequestEvent());
+
+            Assert.AreEqual(0, tracker.GetUnsubscribedConnections().Count);
+            await hub.Groups.DidNotReceiveWithAnyArgs().AddToGroupAsync(default!, default!);
+            await subscribers.Received(1).OnDeploymentRequestStarted(Arg.Any<DeploymentRequestEventData>());
+            _ = clients.DidNotReceive().All;
+            _ = clients.DidNotReceive().Others;
+        }
+
+        [TestMethod]
+        public async Task DeploymentsHub_AuthorizedSubscriberJoinsBroadcastAndRequestGroups()
+        {
+            var tracker = new DeploymentSubscriptionsGroupTracker();
+            var hub = CreateHub(tracker, Substitute.For<IHubCallerClients<IDeploymentsEventsClient>>(),
+                PrincipalWithRole("Dorc.Api.Access"));
+            hub.Groups = Substitute.For<IGroupManager>();
+
+            await hub.OnConnectedAsync();
+            CollectionAssert.Contains(tracker.GetUnsubscribedConnections().ToList(), "connection-1");
+            await hub.JoinRequestGroup(42);
+
+            await hub.Groups.Received(1).AddToGroupAsync("connection-1", DeploymentsHub.SubscribersGroupName);
+            await hub.Groups.Received(1).AddToGroupAsync("connection-1", "req:42");
+            CollectionAssert.Contains(tracker.GetGroupsForConnection("connection-1").ToList(), "req:42");
+        }
+
         private static DeploymentsHub CreateHub(
             IDeploymentSubscriptionsGroupTracker tracker,
             IHubCallerClients<IDeploymentsEventsClient> clients,
-            ClaimsPrincipal user)
+            ClaimsPrincipal user,
+            bool canSubscribe = true)
         {
-            var hub = new DeploymentsHub(tracker, Substitute.For<Microsoft.Extensions.Logging.ILogger<DeploymentsHub>>());
+            var authorization = Substitute.For<IAuthorizationService>();
+            authorization.AuthorizeAsync(user, Arg.Any<object?>(), "ApiGlobalScopeAuthorizationPolicy")
+                .Returns(canSubscribe ? AuthorizationResult.Success() : AuthorizationResult.Failed());
+            var configuration = Substitute.For<IConfigurationSettings>();
+            configuration.GetAuthenticationScheme().Returns(ConfigAuthScheme.OAuth);
+            var hub = new DeploymentsHub(tracker, Substitute.For<Microsoft.Extensions.Logging.ILogger<DeploymentsHub>>(),
+                authorization, configuration);
             hub.Context = Substitute.For<HubCallerContext>();
             hub.Context.ConnectionId.Returns("connection-1");
             hub.Context.User.Returns(user);

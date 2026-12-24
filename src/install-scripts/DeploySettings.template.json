@@ -124,7 +124,7 @@
           "IsPath": false,
           "IsSecure": false,
           "Name": "DEPLOYAPI_ENDPOINT",
-          "Value": "http://DORC-URI:8080"
+          "Value": "https://[Replace with your externally reachable DORC API host]"
         },
         {
           "AccountNameProperty": "",
@@ -355,7 +355,7 @@
           "IsPath": false,
           "IsSecure": false,
           "Name": "DORC_API_CLIENTID",
-          "Value": "dorc-cli"
+          "Value": "[Replace with your Entra CLI application (client) ID]"
         },
         {
           "AccountNameProperty": "DORC_API_CLIENTSECRET",

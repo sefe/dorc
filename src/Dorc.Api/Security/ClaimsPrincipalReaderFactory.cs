@@ -26,7 +26,9 @@ namespace Dorc.Api.Security
 
             _adUserGroupsReader = userGroupsReaderFactory.GetWinAuthUserGroupsReader();
 
-            _oauthReader = new OAuthClaimsPrincipalReader(userGroupsReaderFactory.GetOAuthUserGroupsReader());
+            _oauthReader = new OAuthClaimsPrincipalReader(
+                userGroupsReaderFactory.GetOAuthUserGroupsReader(),
+                config.GetOAuthOnPremisesAccountClaimType());
             _winAuthReader = new WinAuthClaimsPrincipalReader(_adUserGroupsReader);
         }
 
@@ -40,8 +42,12 @@ namespace Dorc.Api.Security
         {
             if (_config.GetIsUseAdSidsForAccessControl() && !IsM2MAuthentication(user))
             {
-                var data = _adUserGroupsReader.GetUserData(GetUserName(user));
-                return data.Sid;
+                var accountName = IsOAuthRequest()
+                    ? _oauthReader.GetOnPremisesAccountName(user)
+                    : _winAuthReader.GetUserLogin(user);
+                return string.IsNullOrWhiteSpace(accountName)
+                    ? string.Empty
+                    : _adUserGroupsReader.GetSidsForUser(accountName).FirstOrDefault() ?? string.Empty;
             }
 
             var reader = ResolveReader();
@@ -87,9 +93,15 @@ namespace Dorc.Api.Security
 
         public List<string> GetSidsForUser(IPrincipal user)
         {
-            if (_config.GetIsUseAdSidsForAccessControl() && !IsM2MAuthentication(user))
+            if (_config.GetIsUseAdSidsForAccessControl() &&
+                IsOAuthRequest() &&
+                user is ClaimsPrincipal claimsPrincipal &&
+                !IsM2MAuthentication(claimsPrincipal))
             {
-                return _adUserGroupsReader.GetSidsForUser(GetUserLogin(user));
+                var accountName = _oauthReader.GetOnPremisesAccountName(claimsPrincipal);
+                return string.IsNullOrWhiteSpace(accountName)
+                    ? new List<string>()
+                    : _adUserGroupsReader.GetSidsForUser(accountName);
             }
 
             var reader = ResolveReader();
@@ -100,6 +112,11 @@ namespace Dorc.Api.Security
         {
             return user is ClaimsPrincipal claimsPrincipal &&
                    OAuthClaimsPrincipalReader.IsM2MAuthentication(claimsPrincipal);
+        }
+
+        private bool IsOAuthRequest()
+        {
+            return _httpContextAccessor.HttpContext?.GetAuthenticationScheme() == JwtBearerDefaults.AuthenticationScheme;
         }
     }
 }

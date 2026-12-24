@@ -1,5 +1,7 @@
 using Dorc.Monitor;
+using Dorc.Monitor.Events;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Dorc.Monitor.Tests
 {
@@ -76,6 +78,7 @@ namespace Dorc.Monitor.Tests
         [DataRow("ClientId")]
         [DataRow("ClientSecret")]
         [DataRow("Scope")]
+        [DataRow("Authority")]
         public void OAuthValues_MissingThrowNamingTheKey(string key)
         {
             var sut = Sut();
@@ -83,6 +86,7 @@ namespace Dorc.Monitor.Tests
             {
                 "ClientId" => sut.DorcApiClientId,
                 "ClientSecret" => sut.DorcApiClientSecret,
+                "Authority" => sut.DorcApiAuthority,
                 _ => sut.DorcApiScope
             });
             StringAssert.Contains(ex.Message, key);
@@ -119,7 +123,8 @@ namespace Dorc.Monitor.Tests
                 ["AppSettings:RefDataApiUrl"] = "https://dorc.local/api",
                 ["AppSettings:DorcApi:ClientId"] = "client",
                 ["AppSettings:DorcApi:ClientSecret"] = "secret",
-                ["AppSettings:DorcApi:Scope"] = "scope"
+                ["AppSettings:DorcApi:Scope"] = "scope",
+                ["AppSettings:DorcApi:Authority"] = "https://login.microsoftonline.com/tenant/v2.0"
             });
 
             var oauth = OAuthClientConfiguration.FromMonitorConfiguration(sut);
@@ -128,6 +133,31 @@ namespace Dorc.Monitor.Tests
             Assert.AreEqual("client", oauth.ClientId);
             Assert.AreEqual("secret", oauth.ClientSecret);
             Assert.AreEqual("scope", oauth.Scope);
+            Assert.AreEqual("https://login.microsoftonline.com/tenant/v2.0", oauth.Authority);
+        }
+
+        [TestMethod]
+        public async Task DisabledSignalR_DoesNotRequireApiOrOAuthConfiguration()
+        {
+            var configuration = Sut(new() { ["AppSettings:DisableSignalR"] = "true" });
+            await using var publisher = new SignalRDeploymentEventPublisher(configuration, NullLogger<SignalRDeploymentEventPublisher>.Instance);
+            await publisher.PublishNewRequestAsync(null!);
+        }
+
+        [TestMethod]
+        public void EnabledSignalR_RequiresOAuthConfiguration()
+        {
+            var configuration = Sut(new()
+            {
+                ["AppSettings:RefDataApiUrl"] = "https://dorc.local/api/",
+                ["AppSettings:DorcApi:ClientId"] = "client",
+                ["AppSettings:DorcApi:ClientSecret"] = "secret",
+                ["AppSettings:DorcApi:Scope"] = "api://dorc/.default"
+            });
+
+            var error = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                new SignalRDeploymentEventPublisher(configuration, NullLogger<SignalRDeploymentEventPublisher>.Instance));
+            StringAssert.Contains(error.Message, "Authority");
         }
     }
 }

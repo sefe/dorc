@@ -56,6 +56,7 @@ public class DorcApiTokenProviderTests
     [DataRow("https://login.microsoftonline.com/other-tenant/v2.0")]
     [DataRow("http://login.microsoftonline.com/test-tenant/v2.0")]
     [DataRow("https://login.microsoftonline.com/test-tenant-evil/v2.0")]
+    [DataRow("https://login.microsoftonline.com/test-tenant")]
     public async Task RejectsUntrustedApiAuthority(string authority)
     {
         var handler = new EntraTokenHandler { ApiAuthority = authority };
@@ -71,6 +72,7 @@ public class DorcApiTokenProviderTests
     [DataRow("http://login.microsoftonline.com/test-tenant/oauth2/v2.0/token")]
     [DataRow("https://login.microsoftonline.com/test-tenant-evil/oauth2/v2.0/token")]
     [DataRow("https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token?redirect=evil")]
+    [DataRow("https://login.microsoftonline.com/test-tenant/oauth2/token")]
     public async Task RejectsUntrustedDiscoveredTokenEndpoint(string endpoint)
     {
         var handler = new EntraTokenHandler { TokenEndpoint = endpoint };
@@ -82,12 +84,28 @@ public class DorcApiTokenProviderTests
     [TestMethod]
     [DataRow("http://login.microsoftonline.com/test-tenant/v2.0")]
     [DataRow("https://login.microsoftonline.com/common/v2.0")]
+    [DataRow("https://login.microsoftonline.com/test-tenant")]
     public async Task RejectsInvalidLocallyConfiguredAuthority(string authority)
     {
         var handler = new EntraTokenHandler();
         await using var provider = new DorcApiTokenProvider(Config(authority), handler);
         await Assert.ThrowsExactlyAsync<ApplicationException>(() => provider.GetTokenAsync());
-        Assert.AreEqual(0, handler.MetadataRequestCount);
+        Assert.AreEqual(0, handler.RequestCount);
+    }
+
+    [TestMethod]
+    [DataRow("http://dorc.example.com")]
+    [DataRow("not-an-absolute-url")]
+    [DataRow("ftp://dorc.example.com")]
+    public async Task RejectsNonHttpsApiBaseUrlBeforeAnyNetworkRequest(string baseUrl)
+    {
+        var handler = new EntraTokenHandler();
+        await using var provider = new DorcApiTokenProvider(
+            new TestOAuthClientConfiguration(baseUrl, "client", "secret", "api://dorc/.default"), handler);
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => provider.GetTokenAsync());
+        StringAssert.Contains(error.Message, "HTTPS");
+        Assert.AreEqual(0, handler.RequestCount);
     }
 
     [TestMethod]
@@ -114,7 +132,6 @@ public class DorcApiTokenProviderTests
     {
         var handler = new EntraTokenHandler
         {
-            TokenEndpoint = "https://login.microsoftonline.com/test-tenant/oauth2/token",
             ExpiresIn = 0
         };
         await using var provider = new DorcApiTokenProvider(Config(), handler);
@@ -146,6 +163,7 @@ public class DorcApiTokenProviderTests
         public bool UnexpectedRequest { get; private set; }
         public int TokenRequestCount { get; private set; }
         public int MetadataRequestCount { get; private set; }
+        public int RequestCount { get; private set; }
         public string? TokenRequestUri { get; private set; }
         public string? TokenRequestBody { get; private set; }
 
@@ -153,6 +171,7 @@ public class DorcApiTokenProviderTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            RequestCount++;
             if (request.RequestUri?.AbsoluteUri == ApiConfigUri)
             {
                 return JsonResponse(new

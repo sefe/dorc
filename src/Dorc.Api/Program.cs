@@ -213,7 +213,9 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
     if (registerOwnReader)
     {
         builder.Services.AddTransient(ctx => ctx.GetService<IUserGroupsReaderFactory>().GetOAuthUserGroupsReader());
-        builder.Services.AddTransient<IClaimsPrincipalReader, OAuthClaimsPrincipalReader>();
+        builder.Services.AddTransient<IClaimsPrincipalReader>(ctx => new OAuthClaimsPrincipalReader(
+            ctx.GetRequiredService<IUserGroupsReaderFactory>().GetOAuthUserGroupsReader(),
+            configurationSettings.GetOAuthOnPremisesAccountClaimType()));
     }
 
     string? authority = configurationSettings.GetOAuthAuthority();

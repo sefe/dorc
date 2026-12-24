@@ -4,7 +4,8 @@ using module ".\PropertiesHelper.psm1"
 using module ".\DorcApiClient.psm1"
 
 $script:DOrcIdentityServerAuthorityUrl = $null
-$script:DOrcIdentityServerTokenEndpoint = "/connect/token"
+$script:DOrcIdentityServerAuthorizationEndpoint = $null
+$script:DOrcIdentityServerTokenEndpoint = $null
 $script:DOrcIdentityServerClientId = $null
 $script:DOrcIdentityServerScope = $null
 $script:DOrcActiveHttpListener = $null
@@ -125,6 +126,16 @@ function Open-ApiConnection
         [Parameter(Mandatory = $true)]
         [string]$ApiUrl
     )
+
+    if (-not [string]::IsNullOrWhiteSpace([DorcApiClient]::AccessToken))
+    {
+        $apiUri = $null
+        if (-not [Uri]::TryCreate($ApiUrl, [UriKind]::Absolute, [ref]$apiUri) -or
+            $apiUri.Scheme -ne 'https' -or $apiUri.UserInfo -or $apiUri.Query -or $apiUri.Fragment)
+        {
+            throw "ApiUrl must be a valid HTTPS URL when sending an OAuth access token."
+        }
+    }
 
     try
     {
@@ -343,13 +354,17 @@ function Set-DOrcIdentityServerConfig
     Sets Identity Server settings used for delegated user authentication.
 
     .PARAMETER AuthorityUrl
-    Base URL of Identity Server.
+    Base URL of the OpenID Connect authority.
+
+    .PARAMETER AuthorizationEndpoint
+    Optional explicit authorization endpoint for legacy providers.
 
     .PARAMETER TokenEndpoint
-    Relative token endpoint path. Defaults to /connect/token.
+    Optional explicit token endpoint for legacy providers.
 
     .PARAMETER ClientId
-    OAuth client ID used when requesting tokens.
+    Public native OAuth client ID used by this PowerShell client. It is
+    intentionally separate from the DOrc web UI client ID.
 
     .PARAMETER Scope
     Space-separated OAuth scopes.
@@ -359,8 +374,9 @@ function Set-DOrcIdentityServerConfig
         [ValidateNotNullOrEmpty()]
         [string]$AuthorityUrl,
         [Parameter(Mandatory = $false)]
-        [ValidateNotNullOrEmpty()]
-        [string]$TokenEndpoint = "/connect/token",
+        [string]$AuthorizationEndpoint,
+        [Parameter(Mandatory = $false)]
+        [string]$TokenEndpoint,
         [Parameter(Mandatory = $true)]
         [ValidateNotNullOrEmpty()]
         [string]$ClientId,
@@ -370,6 +386,7 @@ function Set-DOrcIdentityServerConfig
     )
 
     $script:DOrcIdentityServerAuthorityUrl = $AuthorityUrl.TrimEnd('/')
+    $script:DOrcIdentityServerAuthorizationEndpoint = $AuthorizationEndpoint
     $script:DOrcIdentityServerTokenEndpoint = $TokenEndpoint
     $script:DOrcIdentityServerClientId = $ClientId
     $script:DOrcIdentityServerScope = $Scope
@@ -385,6 +402,7 @@ function Get-DOrcIdentityServerConfig
     #>
     return [pscustomobject]@{
         AuthorityUrl = $script:DOrcIdentityServerAuthorityUrl
+        AuthorizationEndpoint = $script:DOrcIdentityServerAuthorizationEndpoint
         TokenEndpoint = $script:DOrcIdentityServerTokenEndpoint
         ClientId = $script:DOrcIdentityServerClientId
         Scope = $script:DOrcIdentityServerScope
@@ -407,6 +425,13 @@ function Resolve-DOrcIdentityAuthorityFromApiConfig
     )
 
     $normalizedApiUrl = $ApiUrl.TrimEnd('/')
+    $apiUri = $null
+    if (-not [Uri]::TryCreate($normalizedApiUrl, [UriKind]::Absolute, [ref]$apiUri) -or
+        $apiUri.Scheme -ne 'https' -or $apiUri.UserInfo -or $apiUri.Query -or $apiUri.Fragment)
+    {
+        throw "ApiUrl must be a valid HTTPS URL without user info, query or fragment for OAuth authentication."
+    }
+
     $apiConfigUrl = "$normalizedApiUrl/ApiConfig"
 
     try
@@ -424,21 +449,10 @@ function Resolve-DOrcIdentityAuthorityFromApiConfig
         throw "ApiConfig at $apiConfigUrl does not contain OAuthAuthority."
     }
 
-    $resolvedClientId = $null
-    if (-not [string]::IsNullOrWhiteSpace($apiConfig.OAuthUiClientId))
-    {
-         $resolvedClientId = [string]$apiConfig.OAuthUiClientId }
-
     $resolvedScope = $null
-    if (-not [string]::IsNullOrWhiteSpace($apiConfig.OAuthUiRequestedScopes)) 
+    if (-not [string]::IsNullOrWhiteSpace($apiConfig.OAuthUiRequestedScopes))
     {
         $resolvedScope = [string]$apiConfig.OAuthUiRequestedScopes
-    }
-
-
-    if ([string]::IsNullOrWhiteSpace($resolvedClientId))
-    {
-        throw "ApiConfig at $apiConfigUrl does not contain OAuth client id (expected OAuthUiClientId)."
     }
 
     if ([string]::IsNullOrWhiteSpace($resolvedScope))
@@ -448,7 +462,6 @@ function Resolve-DOrcIdentityAuthorityFromApiConfig
 
     return [pscustomobject]@{
         AuthorityUrl = ([string]$apiConfig.OAuthAuthority).TrimEnd('/')
-        ClientId = $resolvedClientId
         Scope = $resolvedScope
     }
 }
@@ -493,36 +506,48 @@ function Connect-DOrcIdentityServer
     )
 
     $clientId = $script:DOrcIdentityServerClientId
-    $authorizationEndpoint = $null
-    $tokenEndpoint = $null
+    $authorityBase = $script:DOrcIdentityServerAuthorityUrl
+    $authorizationEndpoint = $script:DOrcIdentityServerAuthorizationEndpoint
+    $tokenEndpoint = $script:DOrcIdentityServerTokenEndpoint
+    $authorizationEndpointIsOverride = -not [string]::IsNullOrWhiteSpace($authorizationEndpoint)
+    $tokenEndpointIsOverride = -not [string]::IsNullOrWhiteSpace($tokenEndpoint)
     if (-not [string]::IsNullOrWhiteSpace($ApiUrl))
     {
         $oauthConfig = Resolve-DOrcIdentityAuthorityFromApiConfig -ApiUrl $ApiUrl
         $authorityBase = $oauthConfig.AuthorityUrl
-        $clientId = $oauthConfig.ClientId
         if ([string]::IsNullOrWhiteSpace($Scope))
         {
             $Scope = $oauthConfig.Scope
         }
+    }
 
-        $authorityUri = $null
-        if (-not [Uri]::TryCreate($authorityBase, [UriKind]::Absolute, [ref]$authorityUri) -or
-            $authorityUri.Scheme -ne 'https' -or $authorityUri.UserInfo -or
-            $authorityUri.Query -or $authorityUri.Fragment -or $authorityUri.AbsolutePath -match '(?i)%2f|%5c|%25')
+    if ([string]::IsNullOrWhiteSpace($authorityBase))
+    {
+        throw "OAuth authority is not set. Provide -ApiUrl or configure it via Set-DOrcIdentityServerConfig."
+    }
+
+    $authorityUri = $null
+    if (-not [Uri]::TryCreate($authorityBase, [UriKind]::Absolute, [ref]$authorityUri) -or
+        $authorityUri.Scheme -ne 'https' -or $authorityUri.UserInfo -or
+        $authorityUri.Query -or $authorityUri.Fragment -or $authorityUri.AbsolutePath -match '(?i)%2f|%5c|%25')
+    {
+        throw "OAuth authority must be a valid HTTPS URL without user info, query or fragment."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ApiUrl) -and
+        -not [string]::IsNullOrWhiteSpace($script:DOrcIdentityServerAuthorityUrl))
+    {
+        $trustedAuthority = $null
+        if (-not [Uri]::TryCreate($script:DOrcIdentityServerAuthorityUrl, [UriKind]::Absolute, [ref]$trustedAuthority) -or
+            $trustedAuthority.Scheme -ne 'https' -or
+            $trustedAuthority.AbsoluteUri.TrimEnd('/') -ine $authorityUri.AbsoluteUri.TrimEnd('/'))
         {
-            throw "OAuth authority from ApiConfig must be a valid HTTPS URL without user info, query or fragment."
+            throw "OAuth authority from ApiConfig does not match the locally configured authority."
         }
+    }
 
-        if (-not [string]::IsNullOrWhiteSpace($script:DOrcIdentityServerAuthorityUrl))
-        {
-            $trustedAuthority = $null
-            if (-not [Uri]::TryCreate($script:DOrcIdentityServerAuthorityUrl, [UriKind]::Absolute, [ref]$trustedAuthority) -or
-                $trustedAuthority.AbsoluteUri.TrimEnd('/') -ine $authorityUri.AbsoluteUri.TrimEnd('/'))
-            {
-                throw "OAuth authority from ApiConfig does not match the locally configured authority."
-            }
-        }
-
+    if (-not $authorizationEndpointIsOverride -or -not $tokenEndpointIsOverride)
+    {
         $metadataUrl = "$authorityBase/.well-known/openid-configuration"
         try
         {
@@ -534,42 +559,73 @@ function Connect-DOrcIdentityServer
             throw "Failed to retrieve OpenID Connect metadata from $metadataUrl. Error: $($_.Exception.Message)"
         }
 
-        $authorizationEndpoint = [string]$metadata.authorization_endpoint
-        $tokenEndpoint = [string]$metadata.token_endpoint
+        if (-not $authorizationEndpointIsOverride)
+        {
+            $authorizationEndpoint = [string]$metadata.authorization_endpoint
+        }
+        if (-not $tokenEndpointIsOverride)
+        {
+            $tokenEndpoint = [string]$metadata.token_endpoint
+        }
         if ([string]::IsNullOrWhiteSpace($authorizationEndpoint) -or [string]::IsNullOrWhiteSpace($tokenEndpoint))
         {
             throw "OpenID Connect metadata at $metadataUrl must contain authorization_endpoint and token_endpoint."
         }
+    }
 
-        $authorityTenant = $authorityUri.AbsolutePath.Trim('/').Split('/')[0]
-        foreach ($endpoint in @($authorizationEndpoint, $tokenEndpoint))
+    $authorityTenant = $authorityUri.AbsolutePath.Trim('/').Split('/')[0]
+    foreach ($endpointConfig in @(
+        [pscustomobject]@{ Name = 'Authorization'; Value = $authorizationEndpoint; IsOverride = $authorizationEndpointIsOverride },
+        [pscustomobject]@{ Name = 'Token'; Value = $tokenEndpoint; IsOverride = $tokenEndpointIsOverride }
+    ))
+    {
+        $endpointUri = $null
+        $endpointValue = [string]$endpointConfig.Value
+        if ([string]::IsNullOrWhiteSpace($endpointValue))
         {
-            $endpointUri = $null
-            if (-not [Uri]::TryCreate($endpoint, [UriKind]::Absolute, [ref]$endpointUri) -or
-                $endpointUri.Scheme -ne 'https' -or $endpointUri.UserInfo -or $endpointUri.Fragment -or
-                $endpointUri.Host -ine $authorityUri.Host -or $endpointUri.Port -ne $authorityUri.Port -or
-                $endpointUri.AbsolutePath -match '(?i)%2f|%5c|%25' -or
-                ($authorityTenant -and $endpointUri.AbsolutePath.Trim('/').Split('/')[0] -ine $authorityTenant))
+            throw "OpenID Connect metadata must contain authorization_endpoint and token_endpoint."
+        }
+        if (-not [Uri]::TryCreate($endpointValue, [UriKind]::Absolute, [ref]$endpointUri))
+        {
+            if (-not $endpointConfig.IsOverride -or
+                -not [Uri]::TryCreate($authorityUri, $endpointValue, [ref]$endpointUri))
             {
-                throw "OpenID Connect endpoints must use HTTPS and match the authority host, port and tenant."
+                throw "OAuth endpoints must be valid absolute HTTPS URLs or explicit relative legacy endpoint overrides."
             }
         }
 
-        Write-Host "Identity Server authority resolved from ApiConfig: $authorityBase" -ForegroundColor Cyan
-    }
-    else
-    {
-        $authorityBase = $script:DOrcIdentityServerAuthorityUrl.TrimEnd('/')
-        $authorizationEndpoint = "$authorityBase/connect/authorize"
-        if ([string]::IsNullOrWhiteSpace($Scope))
+        if ($endpointUri.Scheme -ne 'https' -or $endpointUri.UserInfo -or $endpointUri.Fragment -or
+            $endpointUri.Host -ine $authorityUri.Host -or $endpointUri.Port -ne $authorityUri.Port -or
+            $endpointUri.AbsolutePath -match '(?i)%2f|%5c|%25' -or
+            (-not $endpointConfig.IsOverride -and $authorityTenant -and
+                $endpointUri.AbsolutePath.Trim('/').Split('/')[0] -ine $authorityTenant))
         {
-            $Scope = $script:DOrcIdentityServerScope
+            throw "OpenID Connect endpoints must use HTTPS and match the authority host, port and tenant."
         }
+
+        if ($endpointConfig.Name -eq 'Authorization')
+        {
+            $authorizationEndpoint = $endpointUri.AbsoluteUri.TrimEnd('/')
+        }
+        else
+        {
+            $tokenEndpoint = $endpointUri.AbsoluteUri.TrimEnd('/')
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Scope))
+    {
+        $Scope = $script:DOrcIdentityServerScope
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ApiUrl))
+    {
+        Write-Host "OAuth authority resolved from ApiConfig: $authorityBase" -ForegroundColor Cyan
     }
 
     if ([string]::IsNullOrWhiteSpace($clientId))
     {
-        throw "OAuth client id is not set. Provide -ApiUrl with valid /ApiConfig or configure it via Set-DOrcIdentityServerConfig."
+        throw "Native OAuth client id is not set. Configure it via Set-DOrcIdentityServerConfig using the public-client application ID."
     }
 
     if ([string]::IsNullOrWhiteSpace($Scope))
@@ -599,8 +655,11 @@ function Connect-DOrcIdentityServer
     # --- State token to prevent CSRF ---
     $state = [System.Guid]::NewGuid().ToString("N")
 
-    # --- Bind the redirect listener to the required fixed port ---
-    $port = 8888
+    # Reserve an available loopback port for this native client callback.
+    $portProbe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $portProbe.Start()
+    $port = ([System.Net.IPEndPoint]$portProbe.LocalEndpoint).Port
+    $portProbe.Stop()
 
     if ($script:DOrcActiveHttpListener)
     {
@@ -620,7 +679,7 @@ function Connect-DOrcIdentityServer
     }
 
     $listener = [System.Net.HttpListener]::new()
-    $listenerPrefix = "http://localhost:$port/signin-callback.html/"
+    $listenerPrefix = "http://localhost:$port/"
     try
     {
         $listener.Prefixes.Add($listenerPrefix)
@@ -630,12 +689,6 @@ function Connect-DOrcIdentityServer
     catch
     {
         $bindError = $_.Exception.Message
-        if ($bindError -match "Access is denied")
-        {
-            $currentUser = "$env:USERDOMAIN\$env:USERNAME"
-            throw "Could not bind to localhost port 8888 for the OAuth2 callback listener. Register URL ACL once as administrator: netsh http add urlacl url=http://localhost:8888/ user=$currentUser. Original error: $bindError"
-        }
-
         if ($bindError -match "being used by another process")
         {
             $ownerInfo = ""
@@ -660,10 +713,10 @@ function Connect-DOrcIdentityServer
                 # Best effort diagnostics only.
             }
 
-            throw "Could not bind to localhost port 8888 for the OAuth2 callback listener.$ownerInfo Original error: $bindError"
+            throw "Could not bind to localhost port $port for the OAuth2 callback listener.$ownerInfo Original error: $bindError"
         }
 
-        throw "Could not bind to localhost port 8888 for the OAuth2 callback listener. Original error: $bindError"
+        throw "Could not bind to localhost port $port for the OAuth2 callback listener. Original error: $bindError"
     }
 
     $redirectUri = "http://localhost:$port/signin-callback.html"
@@ -694,6 +747,10 @@ function Connect-DOrcIdentityServer
 
         $context = $contextTask.Result
         $requestUri = $context.Request.Url
+        if ($requestUri.AbsolutePath -cne "/signin-callback.html")
+        {
+            throw "OAuth2 callback path does not match the registered redirect URI."
+        }
 
         # Return a simple close-me page to the browser
         $html = '<html><head><title>DOrc Login</title></head><body style="font-family:sans-serif;text-align:center;margin-top:60px"><h2>Authentication complete &#10003;</h2><p>You can close this browser tab and return to PowerShell.</p></body></html>'
@@ -731,10 +788,6 @@ function Connect-DOrcIdentityServer
         }
 
         # --- Exchange code for tokens ---
-        if ([string]::IsNullOrWhiteSpace($tokenEndpoint))
-        {
-            $tokenEndpoint = "$authorityBase$script:DOrcIdentityServerTokenEndpoint"
-        }
         $tokenBody = @{
             grant_type   = 'authorization_code'
             client_id    = $clientId
@@ -749,11 +802,8 @@ function Connect-DOrcIdentityServer
             Body = $tokenBody
             ContentType = 'application/x-www-form-urlencoded'
         }
-        if (-not [string]::IsNullOrWhiteSpace($ApiUrl))
-        {
-            $tokenRequestParams.MaximumRedirection = 0
-            $tokenRequestParams.ErrorAction = 'Stop'
-        }
+        $tokenRequestParams.MaximumRedirection = 0
+        $tokenRequestParams.ErrorAction = 'Stop'
         $tokenResponse = Invoke-RestMethod @tokenRequestParams
 
         if (-not $tokenResponse.access_token)

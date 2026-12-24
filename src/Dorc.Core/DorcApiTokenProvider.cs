@@ -35,6 +35,12 @@ namespace Dorc.Core
 
         public async Task<string> GetTokenAsync()
         {
+            if (!Uri.TryCreate(_config.BaseUrl, UriKind.Absolute, out var apiUri) ||
+                apiUri.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new InvalidOperationException("DOrc API base URL must be an absolute HTTPS URL.");
+            }
+
             if (_accessToken != null && DateTime.UtcNow < _expiresAtUtc)
             {
                 return _accessToken;
@@ -155,8 +161,7 @@ namespace Dorc.Core
                     !string.IsNullOrEmpty(tokenEndpoint.UserInfo) ||
                     !string.IsNullOrEmpty(tokenEndpoint.Query) ||
                     !string.IsNullOrEmpty(tokenEndpoint.Fragment) ||
-                    !(tokenEndpoint.AbsolutePath.Equals($"/{Tenant(trustedAuthority)}/oauth2/v2.0/token", StringComparison.OrdinalIgnoreCase) ||
-                      tokenEndpoint.AbsolutePath.Equals($"/{Tenant(trustedAuthority)}/oauth2/token", StringComparison.OrdinalIgnoreCase)))
+                    !tokenEndpoint.AbsolutePath.Equals($"/{Tenant(trustedAuthority)}/oauth2/v2.0/token", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Discovered token endpoint does not match the locally configured trusted authority.");
 
                 _tokenEndpoint = tokenEndpoint;
@@ -175,12 +180,12 @@ namespace Dorc.Core
             var segments = uri.AbsolutePath.Trim('/').Split('/');
             if (uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo) ||
                 !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) ||
-                segments.Length is < 1 or > 2 || string.IsNullOrWhiteSpace(segments[0]) ||
+                segments.Length != 2 || string.IsNullOrWhiteSpace(segments[0]) ||
                 segments[0].Contains('%') || segments[0].Equals("common", StringComparison.OrdinalIgnoreCase) ||
                 segments[0].Equals("organizations", StringComparison.OrdinalIgnoreCase) ||
                 segments[0].Equals("consumers", StringComparison.OrdinalIgnoreCase) ||
-                (segments.Length == 2 && !segments[1].Equals("v2.0", StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("OAuth authority must be an HTTPS URL for a specific tenant.");
+                !segments[1].Equals("v2.0", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("OAuth authority must be an HTTPS v2.0 URL for a specific tenant.");
             return uri;
         }
 

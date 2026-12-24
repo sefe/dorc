@@ -1,5 +1,7 @@
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Configuration;
+using Dorc.Core.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
@@ -18,21 +20,32 @@ namespace Dorc.Api.Events
     {
         private readonly IDeploymentSubscriptionsGroupTracker _tracker;
         private readonly ILogger<DeploymentsHub> _logger;
+        private readonly IAuthorizationService _authorization;
+        private readonly IConfigurationSettings _configuration;
+        public const string SubscribersGroupName = "deployment-subscribers";
 
         public DeploymentsHub(
             IDeploymentSubscriptionsGroupTracker tracker,
-            ILogger<DeploymentsHub> logger)
+            ILogger<DeploymentsHub> logger,
+            IAuthorizationService authorization,
+            IConfigurationSettings configuration)
         {
             _tracker = tracker;
             _logger = logger;
+            _authorization = authorization;
+            _configuration = configuration;
         }
 
         public static string GetGroupName(int requestId) => $"req:{requestId}";
 
-        public override Task OnConnectedAsync()
+        public override async Task OnConnectedAsync()
         {
-            _tracker.RegisterConnection(Context.ConnectionId);
-            return base.OnConnectedAsync();
+            if (await CanSubscribeAsync())
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, SubscribersGroupName);
+                _tracker.RegisterConnection(Context.ConnectionId);
+            }
+            await base.OnConnectedAsync();
         }
 
         public override async Task OnDisconnectedAsync(Exception? exception)
@@ -70,7 +83,7 @@ namespace Dorc.Api.Events
             {
                 throw new HubException("Invalid requestId");
             }
-            if (Context.User?.Identity?.IsAuthenticated != true)
+            if (!await CanSubscribeAsync())
             {
                 throw new HubException("Not authorized");
             }
@@ -94,7 +107,7 @@ namespace Dorc.Api.Events
                 throw new HubException("Not authorized");
             }
 
-            await Clients.Others.OnDeploymentRequestStarted(eventData);
+            await Clients.OthersInGroup(SubscribersGroupName).OnDeploymentRequestStarted(eventData);
         }
 
         public async Task BroadcastRequestStatusChangedAsync(DeploymentRequestEventData eventData)
@@ -149,6 +162,18 @@ namespace Dorc.Api.Events
         private static bool CanBroadcast(System.Security.Claims.ClaimsPrincipal? user)
         {
             return user?.IsInRole("Admin") == true || user?.IsInRole("Dorc.Monitor.Publish") == true;
+        }
+
+        private async Task<bool> CanSubscribeAsync()
+        {
+            if (Context.User?.Identity?.IsAuthenticated != true)
+                return false;
+
+            if (_configuration.GetAuthenticationScheme() is not (ConfigAuthScheme.OAuth or ConfigAuthScheme.Both))
+                return true;
+
+            return (await _authorization.AuthorizeAsync(
+                Context.User, Context.GetHttpContext(), "ApiGlobalScopeAuthorizationPolicy")).Succeeded;
         }
     }
 }
