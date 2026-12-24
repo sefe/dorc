@@ -27,6 +27,7 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
             var baseVarName = $"DOrc_Live_VarRes_Base_{suffix}";
             var dependentVarName = $"DOrc_Live_VarRes_Dep_{suffix}";
             var secretVarName = $"DOrc_Live_VarRes_Secret_{suffix}";
+            var fnVarName = $"DOrc_Live_VarRes_Fn_{suffix}";
             var draftAuthoringVarName = $"DOrc_Live_VarRes_Draft_{suffix}";
             var parentBaseValue = $"ParentBase_{suffix}";
             var childBaseValue = $"ChildBase_{suffix}";
@@ -37,6 +38,7 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                 AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, baseVarName, secure: false);
                 AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, dependentVarName, secure: false);
                 AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, secretVarName, secure: true);
+                AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, fnVarName, secure: false);
                 AcceptanceProjectProvisioner.EnsurePropertyDefinition(caller, draftAuthoringVarName, secure: false);
 
                 AcceptanceProjectProvisioner.UpsertPropertyValue(
@@ -47,6 +49,8 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                     caller, dependentVarName, secure: false, AcceptanceProjectProvisioner.LiveChildEnvName, $"prefix-${baseVarName}$-suffix");
                 AcceptanceProjectProvisioner.UpsertPropertyValue(
                     caller, secretVarName, secure: true, AcceptanceProjectProvisioner.LiveChildEnvName, secretCleartext);
+                AcceptanceProjectProvisioner.UpsertPropertyValue(
+                    caller, fnVarName, secure: false, AcceptanceProjectProvisioner.LiveChildEnvName, $"fn: \"OUT:\" + \"${baseVarName}$\".ToUpper()");
 
                 await using var browser = new LiveWebUiBrowserSession(caller);
                 await browser.EnsureStartedAsync();
@@ -224,12 +228,31 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                     variablesDomText.Contains(secretCleartext, StringComparison.Ordinal),
                     "Live <page-variables> preview must never expose cleartext secret values.");
 
-                // Exercise live fn: sandbox preview
+                // Exercise draft fn: runtime badge + token expansion in #dollarTokenSegmentStrip
+                await SetVaadinTextFieldValueAsync(
+                    browser.Page,
+                    "document.querySelector('page-variables')?.shadowRoot?.querySelector('vaadin-text-field#newVariableValue')",
+                    $"fn: \"OUT:\" + \"${baseVarName}$\".ToUpper()");
+
+                await WaitForConditionAsync(
+                    async () => await browser.Page.EvaluateAsync<bool>(
+                        $$"""
+                        () => {
+                            const strip = document.querySelector('page-variables')?.shadowRoot?.querySelector('#dollarTokenSegmentStrip');
+                            if (!strip) return false;
+                            const hasExprPrefix = strip.querySelector('[data-token-status="expression-prefix"]') !== null;
+                            const text = strip.textContent ?? '';
+                            return hasExprPrefix && text.includes({{JsonSerializer.Serialize(childBaseValue)}});
+                        }
+                        """),
+                    $"Expected #dollarTokenSegmentStrip to render the fn: expression-prefix badge and expand '{childBaseValue}'.");
+
+                // Exercise live server-side SafeExpressionPreviewEvaluator by referencing the saved fn: variable
                 var expectedFnOutput = $"OUT:{childBaseValue.ToUpperInvariant()}";
                 await SetVaadinTextFieldValueAsync(
                     browser.Page,
                     "document.querySelector('page-variables')?.shadowRoot?.querySelector('vaadin-text-field#newVariableValue')",
-                    $"fn: $\"OUT:{{(${baseVarName}$).ToUpper()}}\"");
+                    $"${fnVarName}$");
 
                 await WaitForConditionAsync(
                     async () => await browser.Page.EvaluateAsync<bool>(
@@ -298,7 +321,7 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
             }
             finally
             {
-                AcceptanceProjectProvisioner.DeletePropertiesBestEffort(caller, baseVarName, dependentVarName, secretVarName, draftAuthoringVarName);
+                AcceptanceProjectProvisioner.DeletePropertiesBestEffort(caller, baseVarName, dependentVarName, secretVarName, fnVarName, draftAuthoringVarName);
             }
         }
 
@@ -343,12 +366,12 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                 var scriptJson = JsonSerializer.Serialize(new
                 {
                     ScriptPath = @"00 Generic\Copy-Files.ps1",
-                    GenericArguments = new Dictionary<string, string>
+                    GenericArguments = new object[]
                     {
-                        ["SourcePath"] = $"${{{baseVarName}}}",
-                        ["TargetPath"] = $"${{{diffVarName}}}",
-                        ["SecretToken"] = $"${{{secretVarName}}}",
-                        ["MissingArg"] = $"${{{missingVarName}}}"
+                        new Dictionary<string, string> { ["SourcePath"] = $"${{{baseVarName}}}" },
+                        new Dictionary<string, string> { ["TargetPath"] = $"${{{diffVarName}}}" },
+                        new Dictionary<string, string> { ["SecretToken"] = $"${{{secretVarName}}}" },
+                        new Dictionary<string, string> { ["MissingArg"] = $"${{{missingVarName}}}" }
                     }
                 });
 
@@ -593,10 +616,10 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                 var scriptJson = JsonSerializer.Serialize(new
                 {
                     ScriptPath = @"00 Generic\Copy-Files.ps1",
-                    GenericArguments = new Dictionary<string, string>
+                    GenericArguments = new object[]
                     {
-                        ["SourcePath"] = $"${{{baseVarName}}}",
-                        ["RequiredArg"] = $"${{{missingVarName}}}"
+                        new Dictionary<string, string> { ["SourcePath"] = $"${{{baseVarName}}}" },
+                        new Dictionary<string, string> { ["RequiredArg"] = $"${{{missingVarName}}}" }
                     }
                 });
 
