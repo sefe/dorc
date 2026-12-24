@@ -265,11 +265,11 @@ namespace Tests.Acceptance.VariableResolutionAndAuthoring
                         """),
                     $"Expected live fn: sandbox preview in #dollarTokenSegmentStrip to evaluate to '{expectedFnOutput}'.");
 
-                // Exercise dollar lint banner for unescaped single $
+                // Exercise dollar lint banner for unescaped single $ (e.g. Windows admin share E$\)
                 await SetVaadinTextFieldValueAsync(
                     browser.Page,
                     "document.querySelector('page-variables')?.shadowRoot?.querySelector('vaadin-text-field#newVariableValue')",
-                    "Price $50");
+                    @"\\server\E$\Logs");
 
                 await WaitForConditionAsync(
                     async () => await browser.Page.EvaluateAsync<bool>(
