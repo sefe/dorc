@@ -438,7 +438,7 @@ public sealed partial class DeploymentDefinitions(IDeploymentContextFactory fact
                 foreach (var entry in obj)
                 {
                     if (names.Contains(entry.Key) && entry.Value != null && !string.IsNullOrEmpty(entry.Value.ToString()) &&
-                        !Regex.IsMatch(entry.Value.ToString(), @"^\$\{[A-Za-z0-9_.-]+\}$"))
+                        !Regex.IsMatch(entry.Value.ToString(), @"^\$\{[A-Za-z0-9_.&-]+\}$"))
                         throw new ArgumentException("A secure property argument must use a property reference, not a saved literal.");
                     Visit(entry.Value);
                 }
@@ -467,7 +467,7 @@ public sealed partial class DeploymentDefinitions(IDeploymentContextFactory fact
                 if (Sensitive.IsMatch(entry.Key) && entry.Value != null)
                 {
                     var text = entry.Value.ToString();
-                    if (!string.IsNullOrEmpty(text) && !Regex.IsMatch(text, @"^\$\{[A-Za-z0-9_.-]+\}$"))
+                    if (!string.IsNullOrEmpty(text) && !Regex.IsMatch(text, @"^\$\{[A-Za-z0-9_.&-]+\}$"))
                         throw new ArgumentException("Sensitive literal arguments must be replaced by secure property references.");
                 }
                 ValidateNode(entry.Value);

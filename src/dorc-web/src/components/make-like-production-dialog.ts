@@ -37,9 +37,9 @@ export class MakeLikeProductionDialog extends LitElement {
 
   @state() private canSubmit = false;
 
-  @property({ type: Array }) propertyOverrides: RequestProperty[] = [];
+  @property({ type: Array }) variableOverrides: RequestProperty[] = [];
 
-  @property({ type: Array }) properties: PropertyApiModel[] | undefined;
+  @property({ type: Array }) variables: PropertyApiModel[] | undefined;
 
   private selectedDataBackup: string | undefined;
 
@@ -98,6 +98,7 @@ export class MakeLikeProductionDialog extends LitElement {
     <make-like-production
       id="make-like-production"
       .mappedProjects="${this.mappedProjects}"
+      .targetEnv="${this.targetEnv}"
       .dialog="${this}"
       .resetVersion="${this.formResetVersion}"
     ></make-like-production>
@@ -122,7 +123,7 @@ export class MakeLikeProductionDialog extends LitElement {
   private reset() {
     this.selectedDataBackup = undefined;
     this.selectedBundleName = undefined;
-    this.propertyOverrides = [];
+    this.variableOverrides = [];
     this.canSubmit = false;
     this.loading = false;
     this.formResetVersion++;
@@ -146,13 +147,14 @@ export class MakeLikeProductionDialog extends LitElement {
         }}"
         ${dialogRenderer(this.renderDialog, [
           this.mappedProjects,
+          this.targetEnv,
           this.formResetVersion
         ])}
         ${dialogFooterRenderer(this.renderFooter, [
           this.loading,
           this.canSubmit,
           this.targetEnv,
-          this.propertyOverrides
+          this.variableOverrides
         ])}
       ></vaadin-dialog>
     `;
@@ -192,7 +194,7 @@ export class MakeLikeProductionDialog extends LitElement {
           BundleName: this.selectedBundleName,
           TargetEnv: this.targetEnv,
           DataBackup: this.selectedDataBackup,
-          BundleProperties: this.propertyOverrides
+          BundleProperties: this.variableOverrides
         }
       })
       .subscribe({
@@ -244,14 +246,14 @@ export class MakeLikeProductionDialog extends LitElement {
     this._canSubmit();
   }
 
-  public propertyAdded(propertyOverride: RequestProperty) {
-    this.propertyOverrides.push(propertyOverride);
+  public variableAdded(variableOverride: RequestProperty) {
+    this.variableOverrides.push(variableOverride);
   }
 
-  public propertyRemoved(propertyOverride: RequestProperty) {
-    this.propertyOverrides = this.propertyOverrides.filter(
-      val => val.PropertyName != propertyOverride.PropertyName
+  public variableRemoved(variableOverride: RequestProperty) {
+    this.variableOverrides = this.variableOverrides.filter(
+      val => val.PropertyName != variableOverride.PropertyName
     );
-    this.propertyOverrides = JSON.parse(JSON.stringify(this.propertyOverrides));
+    this.variableOverrides = JSON.parse(JSON.stringify(this.variableOverrides));
   }
 }

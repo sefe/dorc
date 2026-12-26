@@ -157,6 +157,13 @@ models/Property.ts
 models/PropertyApiModel.ts
 models/PropertyFilter.ts
 models/PropertyImportCsvDto.ts
+models/PropertyResolutionDiagnostic.ts
+models/PropertyResolutionPreviewRequestApiModel.ts
+models/PropertyResolutionSource.ts
+models/PropertyResolutionTraceApiModel.ts
+models/PropertyResolutionValueType.ts
+models/PropertyUsageReferenceApiModel.ts
+models/PropertyUsageResponseApiModel.ts
 models/PropertyValue.ts
 models/PropertyValueAuditApiModel.ts
 models/PropertyValueDto.ts
@@ -170,6 +177,8 @@ models/RequestStatusDto.ts
 models/ResourceTagsUpdate.ts
 models/Response.ts
 models/SaveCatalogEnvironmentInputsApiModel.ts
+models/ScopeOptionDescriptorApiModel.ts
+models/ScopeOptionDescriptorKind.ts
 models/ScriptApiModel.ts
 models/ScriptAuditApiModel.ts
 models/ServerApiModel.ts

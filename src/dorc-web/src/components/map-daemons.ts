@@ -15,6 +15,7 @@ import { RefDataDaemonsApi } from '../apis/dorc-api';
 import { ServerDaemonsApi } from '../apis/dorc-api/apis/ServerDaemonsApi';
 import '@vaadin/tooltip';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 
 @customElement('map-daemons')
 export class ServerDaemonMapping extends LitElement {
@@ -210,6 +211,7 @@ export class ServerDaemonMapping extends LitElement {
       })
       .subscribe({
         next: () => {
+          defaultVariableResolutionClientCache.clear();
           Notification.show('Daemon mapped to server', {
             theme: 'success',
             position: 'bottom-start',
@@ -243,6 +245,7 @@ export class ServerDaemonMapping extends LitElement {
       })
       .subscribe({
         next: () => {
+          defaultVariableResolutionClientCache.clear();
           Notification.show('Daemon unmapped from server', {
             theme: 'success',
             position: 'bottom-start',

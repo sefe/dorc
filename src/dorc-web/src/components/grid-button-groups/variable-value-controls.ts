@@ -9,13 +9,22 @@ import { html } from 'lit/html.js';
 import { live } from 'lit/directives/live.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { PropertyValuesApi } from '../../apis/dorc-api';
-import type { PropertyValueDto } from '../../apis/dorc-api';
+import type {
+  PropertyUsageReferenceApiModel,
+  PropertyUsageResponseApiModel,
+  PropertyValueDto
+} from '../../apis/dorc-api';
 import { Response } from '../../apis/dorc-api';
 import '../../icons/dorc-icons.js';
 import { Notification } from '@vaadin/notification';
 import '@vaadin/text-field';
 import '@vaadin/tooltip';
+import { appConfig } from '../../app-config';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
+import { inspectUnescapedDollars } from '../../variable-resolution/resolution-presentation';
+
+export type VariableUsageReference = PropertyUsageReferenceApiModel;
 
 @customElement('variable-value-controls')
 export class VariableValueControls extends LitElement {
@@ -24,9 +33,25 @@ export class VariableValueControls extends LitElement {
 
   @property({ type: Boolean }) editing = false;
 
-  private _originalValue = '';
-
   @property({ type: String }) additionalInformation = '';
+
+  private _originalValueBeforeEdit: string | null | undefined;
+
+  private _originalValueId: number | undefined;
+
+  private _hasEditedValue = false;
+
+  private _whereUsedReferences: VariableUsageReference[] | null = null;
+
+  private _whereUsedIsComplete = true;
+
+  private _whereUsedLoading = false;
+
+  private _whereUsedForVariableName: string | undefined;
+
+  private _whereUsedForValueId: number | undefined;
+
+  private _whereUsedGeneration = 0;
 
   static get styles() {
     return css`
@@ -34,13 +59,28 @@ export class VariableValueControls extends LitElement {
         display: flex;
         align-items: center;
         flex-wrap: nowrap;
-        gap: var(--lumo-space-xs);
+        gap: 6px;
         width: 100%;
+        padding-block: 2px;
       }
       vaadin-text-field,
       vaadin-password-field {
         flex: 1;
         min-width: 0;
+        --lumo-text-field-size: var(--lumo-size-s, 30px);
+      }
+      vaadin-text-field::part(value) {
+        font-family: var(--lumo-font-family-monospace, monospace);
+        font-size: var(--lumo-font-size-xs);
+      }
+      vaadin-text-field[readonly]::part(input-field),
+      vaadin-password-field[readonly]::part(input-field) {
+        background-color: transparent;
+        border: 1px solid transparent;
+      }
+      vaadin-text-field:not([readonly])::part(input-field),
+      vaadin-password-field:not([readonly])::part(input-field) {
+        border: 1px solid var(--dorc-icon-interactive, var(--dorc-link-color));
       }
       vaadin-button {
         padding: 0px;
@@ -49,7 +89,30 @@ export class VariableValueControls extends LitElement {
       }
       vaadin-button:disabled,
       vaadin-button[disabled] {
-        background-color: var(--dorc-border-color);
+        opacity: 0.38;
+        background-color: transparent;
+      }
+      .where-used-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 260px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: var(--lumo-font-size-xxs, 11px);
+        line-height: 1.3;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        background: var(--lumo-contrast-10pct, rgba(0, 0, 0, 0.06));
+        color: var(--dorc-text-primary, inherit);
+        border: 1px solid var(--dorc-border-color, rgba(0, 0, 0, 0.15));
+        flex: 0 0 auto;
+      }
+      .where-used-badge.has-dependents {
+        background: var(--lumo-primary-color-10pct, rgba(25, 118, 210, 0.12));
+        color: var(--dorc-link-color, #1565c0);
+        border-color: var(--dorc-link-color, #1565c0);
       }
       .array-type-badge {
         display: inline-block;
@@ -90,6 +153,43 @@ export class VariableValueControls extends LitElement {
         line-height: 1;
       }
     `;
+  }
+
+  protected override willUpdate(changedProperties: Map<string, unknown>) {
+    if (changedProperties.has('value')) {
+      const currentName = this.value?.Property?.Name ?? undefined;
+      const currentId = this.value?.Id;
+      if (
+        this._whereUsedForVariableName !== currentName ||
+        this._whereUsedForValueId !== currentId
+      ) {
+        this._whereUsedReferences = null;
+        this._whereUsedIsComplete = true;
+        this._whereUsedLoading = false;
+        this._whereUsedForVariableName = currentName;
+        this._whereUsedForValueId = currentId;
+        this._hasEditedValue = false;
+      }
+    }
+    if (changedProperties.has('editing') && !this.editing) {
+      this._hasEditedValue = false;
+    }
+  }
+
+  protected override updated(changedProperties: Map<string, unknown>) {
+    if (
+      (changedProperties.has('editing') && !this.editing) ||
+      (changedProperties.has('value') && !this.editing)
+    ) {
+      if (this.value?.Property?.Secure) {
+        const textField = this.shadowRoot?.querySelector(
+          `#propValue${this.value?.Id}`
+        ) as unknown as TextField | null;
+        if (textField && textField.value !== 'Ex@mplePassw0rd') {
+          textField.value = 'Ex@mplePassw0rd';
+        }
+      }
+    }
   }
 
   static parseArrayItems(raw: string | null | undefined): string[] {
@@ -168,6 +268,12 @@ export class VariableValueControls extends LitElement {
                     reveal-button-hidden
                     theme="small"
                     style="max-width: 140px; padding: 0px;"
+                    @value-changed="${(e: CustomEvent) => {
+                      if (e.detail?.value) {
+                        this._hasEditedValue = true;
+                        this.requestUpdate();
+                      }
+                    }}"
                     @keydown="${(e: KeyboardEvent) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -180,6 +286,12 @@ export class VariableValueControls extends LitElement {
                     placeholder="New item..."
                     theme="small"
                     style="max-width: 140px; padding: 0px;"
+                    @value-changed="${(e: CustomEvent) => {
+                      if (e.detail?.value) {
+                        this._hasEditedValue = true;
+                        this.requestUpdate();
+                      }
+                    }}"
                     @keydown="${(e: KeyboardEvent) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
@@ -204,11 +316,23 @@ export class VariableValueControls extends LitElement {
               reveal-button-hidden
               ?readonly="${!this.editing}"
               focus-target
+              @keydown="${(e: KeyboardEvent) => {
+                if (!this.editing) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  this._saveClick();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  this._cancelClick();
+                }
+              }}"
               @value-changed="${(e: CustomEvent) => {
+                if (!this.editing) return;
                 const textField = e.detail as TextField;
                 if (this.value) {
-                  this.value.Value = textField.value;
-                  if (this.value.Property?.IsArray) {
+                  if (this.value.Value !== textField.value) {
+                    this.value.Value = textField.value;
+                    this._hasEditedValue = true;
                     this.requestUpdate();
                   }
                 }
@@ -220,17 +344,32 @@ export class VariableValueControls extends LitElement {
               ?readonly="${!this.editing}"
               focus-target
               .value="${live(this.value?.Value ?? '')}"
+              @keydown="${(e: KeyboardEvent) => {
+                if (!this.editing) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  this._saveClick();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  this._cancelClick();
+                }
+              }}"
               @value-changed="${(e: CustomEvent) => {
+                if (!this.editing) return;
                 const textField = e.detail as TextField;
-                if (this.value) {
+                if (this.value && this.value.Value !== textField.value) {
                   this.value.Value = textField.value;
-                  if (this.value.Property?.IsArray) {
-                    this.requestUpdate();
-                  }
+                  this._hasEditedValue = true;
+                  this.requestUpdate();
                 }
               }}"
               style="padding: 0px"
             ></vaadin-text-field>`
+      }
+      ${
+        this.editing && !this.value?.Property?.Secure
+          ? this.renderInlineDollarEscapeButton()
+          : html``
       }
 
       <vaadin-button
@@ -252,6 +391,7 @@ export class VariableValueControls extends LitElement {
         theme="primary"
         focus-target
         ?hidden="${!this.editing}"
+        ?disabled="${Boolean(this.value?.Property?.Secure) && !this._hasEditedValue}"
         @click="${this._saveClick}"
         >Save</vaadin-button
       >
@@ -264,7 +404,7 @@ export class VariableValueControls extends LitElement {
       <vaadin-button
         aria-label="Delete Value"
         theme="icon small"
-        @click="${this.removePropertyValue}"
+        @click="${this.removeVariableValue}"
         ?disabled="${!this.value.UserEditable}"
       >
         <vaadin-tooltip slot="tooltip" text="Delete Value"></vaadin-tooltip>
@@ -273,6 +413,7 @@ export class VariableValueControls extends LitElement {
           style=${styleMap(deleteStyles)}
         ></vaadin-icon>
       </vaadin-button>
+      ${this.renderWhereUsedControl()}
       ${
         this.additionalInformation !== ''
           ? html`<div style="display: inline-block">
@@ -283,27 +424,184 @@ export class VariableValueControls extends LitElement {
     `;
   }
 
-  async removePropertyValue() {
+  private renderWhereUsedControl() {
+    if (!appConfig.whereUsedEnabled) {
+      return html``;
+    }
+    const variableName = this.value?.Property?.Name?.trim();
+    if (!variableName) {
+      return html``;
+    }
+
+    const references = this._whereUsedReferences;
+    const validReferences = references
+      ? references.filter(ref => Boolean(ref.PropertyName?.trim()))
+      : [];
+    const isIncomplete = !this._whereUsedIsComplete;
+    const hasDependents = validReferences.length > 0;
+    const incompleteSuffix = isIncomplete
+      ? ' (partial: scan limit or unreadable rows)'
+      : '';
+    const badgeSummary =
+      references === null
+        ? ''
+        : validReferences.length === 0
+          ? `No other variables reference $${variableName}$ (deployment definitions not scanned)${incompleteSuffix}`
+          : `Referenced by ${validReferences.length} variable(s) (deployment definitions not scanned): ${validReferences
+              .map(
+                ref =>
+                  `$${ref.PropertyName}$ (${ref.Scope || ref.PropertyValueFilter || 'Default'})`
+              )
+              .join(', ')}${incompleteSuffix}`;
+
+    return html`
+      <vaadin-button
+        id="where-used"
+        aria-label="Where Used"
+        theme="icon small"
+        ?disabled="${this._whereUsedLoading}"
+        @click="${this._inspectWhereUsed}"
+      >
+        <vaadin-tooltip
+          slot="tooltip"
+          text="Where Used (Referenced by variables; deployment definitions not scanned)"
+        ></vaadin-tooltip>
+        <vaadin-icon
+          icon="dorc:link"
+          style="color: var(--dorc-link-color)"
+          aria-hidden="true"
+        ></vaadin-icon>
+      </vaadin-button>
+      ${
+        references !== null
+          ? html`<span
+              class="where-used-badge ${hasDependents ? 'has-dependents' : ''}"
+              role="status"
+              >${badgeSummary}</span
+            >`
+          : html``
+      }
+    `;
+  }
+
+  private _inspectWhereUsed() {
+    if (!appConfig.whereUsedEnabled) {
+      return;
+    }
+    const variableName = this.value?.Property?.Name?.trim();
+    if (!variableName || this._whereUsedLoading) {
+      return;
+    }
+
+    if (
+      this._whereUsedReferences !== null &&
+      this._whereUsedForVariableName === variableName
+    ) {
+      this._whereUsedReferences = null;
+      this.requestUpdate();
+      return;
+    }
+
+    const valueId = this.value?.Id;
+    const generation = ++this._whereUsedGeneration;
+    this._whereUsedLoading = true;
+    this._whereUsedForVariableName = variableName;
+    this._whereUsedForValueId = valueId;
+    this.requestUpdate();
+
+    const api = new PropertyValuesApi(dorcApiConfiguration);
+    api.propertyValuesWhereUsedGet({ propertyName: variableName }).subscribe({
+      next: (payload: PropertyUsageResponseApiModel | VariableUsageReference[]) => {
+        if (
+          generation !== this._whereUsedGeneration ||
+          this.value?.Id !== valueId ||
+          this.value?.Property?.Name?.trim() !== variableName
+        ) {
+          return;
+        }
+        const references: VariableUsageReference[] = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload?.Items)
+            ? payload.Items
+            : [];
+        const isComplete = Array.isArray(payload)
+          ? true
+          : payload?.IsComplete !== false;
+        this._whereUsedReferences = references;
+        this._whereUsedIsComplete = isComplete;
+        this._whereUsedLoading = false;
+        this.requestUpdate();
+
+        const validReferences = references.filter(ref =>
+          Boolean(ref.PropertyName?.trim())
+        );
+        const isIncomplete = !isComplete;
+        const incompleteSuffix = isIncomplete
+          ? ' (partial: scan limit or unreadable rows)'
+          : '';
+        const message =
+          validReferences.length === 0
+            ? `No other variables reference $${variableName}$ (deployment definitions not scanned)${incompleteSuffix}`
+            : `Referenced by ${validReferences.length} variable(s) (deployment definitions not scanned): ${validReferences
+                .map(
+                  ref =>
+                    `$${ref.PropertyName ?? ''}$ (${ref.Scope || ref.PropertyValueFilter || 'Default'})`
+                )
+                .join(', ')}${incompleteSuffix}`;
+        Notification.show(message, {
+          theme: isIncomplete
+            ? 'error'
+            : validReferences.length > 0
+              ? 'primary'
+              : 'contrast',
+          position: 'bottom-start',
+          duration: 5000
+        });
+      },
+      error: (err: any) => {
+        if (
+          generation !== this._whereUsedGeneration ||
+          this.value?.Id !== valueId ||
+          this.value?.Property?.Name?.trim() !== variableName
+        ) {
+          return;
+        }
+        this._whereUsedLoading = false;
+        this.requestUpdate();
+        Notification.show(
+          err?.message ?? `Unable to inspect references for $${variableName}$.`,
+          {
+            theme: 'error',
+            position: 'bottom-start',
+            duration: 5000
+          }
+        );
+      }
+    });
+  }
+
+  async removeVariableValue() {
     // Snapshot before awaiting: this control sits in a recycled grid cell, so
     // `this.value` can belong to a different row by the time the user answers.
-    const propertyValue = this.value;
+    const variableValue = this.value;
     const answer = await confirmPrompt(
-      `Confirm removing value: ${propertyValue?.Value}?\nfor variable: ${
-        propertyValue?.Property?.Name
-      }\nwith scope: ${propertyValue?.PropertyValueFilter}`
+      `Confirm removing value: ${variableValue?.Value}?\nfor variable: ${
+        variableValue?.Property?.Name
+      }\nwith scope: ${variableValue?.PropertyValueFilter}`
     );
-    if (answer && propertyValue?.Id) {
-      if (propertyValue.PropertyValueFilter === '') {
-        propertyValue.PropertyValueFilter = undefined;
-        propertyValue.DefaultValue = true;
+    if (answer && variableValue?.Id) {
+      if (variableValue.PropertyValueFilter === '') {
+        variableValue.PropertyValueFilter = undefined;
+        variableValue.DefaultValue = true;
       }
       const api = new PropertyValuesApi(dorcApiConfiguration);
       api
         .propertyValuesDelete({
-          propertyValueDto: [propertyValue]
+          propertyValueDto: [variableValue]
         })
         .subscribe({
           next: (value: Response[]) => {
+            defaultVariableResolutionClientCache.clear();
             this.fireVariableValueDeletedEvent(value);
           },
           error: (err: any) => this.fireVariableValueDeletedEvent(err),
@@ -326,8 +624,60 @@ export class VariableValueControls extends LitElement {
     this.dispatchEvent(event);
   }
 
+  private renderInlineDollarEscapeButton() {
+    const inspection = inspectUnescapedDollars(this.value?.Value ?? '');
+    if (inspection.hasBraceSyntax) {
+      return html`<vaadin-button
+        theme="small tertiary"
+        aria-label="Convert to $Variable$"
+        title="Convert \${VariableName} to $VariableName$"
+        @click="${() => {
+          if (!this.value) return;
+          this.value.Value = inspection.braceConvertedSuggestion;
+          this._hasEditedValue = true;
+          const textField = this.shadowRoot?.querySelector(
+            `#propValue${this.value?.Id}`
+          ) as unknown as TextField | null;
+          if (textField) {
+            textField.value = inspection.braceConvertedSuggestion;
+          }
+          this.requestUpdate();
+        }}"
+        >Use $Variable$</vaadin-button
+      >`;
+    }
+    if (!inspection.hasUnclosedDollar) return html``;
+    return html`<vaadin-button
+      theme="small tertiary"
+      aria-label="Escape literal $ as $$"
+      title="${
+        inspection.hasOtherVariableTokens
+          ? 'Unescaped $ prevents $Variable$ expansion — click to escape as $$'
+          : 'Escape literal $ (e.g. E$) as $$'
+      }"
+      @click="${() => {
+        if (!this.value) return;
+        this.value.Value = inspection.escapedSuggestion;
+        this._hasEditedValue = true;
+        const textField = this.shadowRoot?.querySelector(
+          `#propValue${this.value?.Id}`
+        ) as unknown as TextField | null;
+        if (textField) {
+          textField.value = inspection.escapedSuggestion;
+        }
+        this.requestUpdate();
+      }}"
+      >Escape $ → $$</vaadin-button
+    >`;
+  }
+
   _editClick() {
-    this._originalValue = this.value?.Value ?? '';
+    this._originalValueBeforeEdit = this.value?.Value;
+    this._originalValueId = this.value?.Id;
+    this._hasEditedValue = false;
+    if (this.value) {
+      this.value.ClearSecureValue = false;
+    }
     const textField = this.shadowRoot?.querySelector(
       `#propValue${this.value?.Id}`
     ) as unknown as TextField;
@@ -336,6 +686,7 @@ export class VariableValueControls extends LitElement {
       textField.value = '';
     }
     textField.focus();
+    this.requestUpdate();
     this.dispatchEvent(
       new CustomEvent('editing-started', {
         detail: { id: this.value?.Id },
@@ -361,6 +712,10 @@ export class VariableValueControls extends LitElement {
   }
 
   _cancelClick() {
+    this._hasEditedValue = false;
+    if (this.value) {
+      this.value.ClearSecureValue = false;
+    }
     const itemInput = this.shadowRoot?.querySelector(
       `#addArrayItemInput${this.value?.Id}`
     ) as unknown as TextField | null;
@@ -369,13 +724,17 @@ export class VariableValueControls extends LitElement {
     }
     if (this.value?.Property?.Secure) {
       this.resetSecureFieldIfNeeded();
-    } else if (this.value) {
-      this.value.Value = this._originalValue;
+    } else if (
+      this.value &&
+      this._originalValueBeforeEdit !== undefined &&
+      this._originalValueId === this.value.Id
+    ) {
+      this.value.Value = this._originalValueBeforeEdit;
       const textField = this.shadowRoot?.querySelector(
         `#propValue${this.value?.Id}`
       ) as unknown as TextField | null;
       if (textField) {
-        textField.value = this._originalValue;
+        textField.value = this._originalValueBeforeEdit ?? '';
       }
     }
     this.requestUpdate();
@@ -414,6 +773,7 @@ export class VariableValueControls extends LitElement {
     if (!this.value) return;
     const serialized = JSON.stringify(items);
     this.value.Value = serialized;
+    this._hasEditedValue = true;
     const textField = this.shadowRoot?.querySelector(
       `#propValue${this.value?.Id}`
     ) as unknown as TextField | null;
@@ -423,7 +783,7 @@ export class VariableValueControls extends LitElement {
     this.requestUpdate();
   }
 
-  _saveClick() {
+  async _saveClick() {
     if (this.value?.Property?.IsArray) {
       this._appendArrayItem();
       if (this.value.Value) {
@@ -433,10 +793,37 @@ export class VariableValueControls extends LitElement {
         this.value.Value = JSON.stringify(normalizedItems);
       }
     }
+    if (!this._hasEditedValue) {
+      return;
+    }
+    const dtoToSave: PropertyValueDto = { ...this.value };
+    const isClearingSecure = dtoToSave.Property?.Secure
+      ? dtoToSave.Property.IsArray
+        ? (() => {
+            if (!dtoToSave.Value || dtoToSave.Value.trim().length === 0) {
+              return true;
+            }
+            const items = VariableValueControls.parseArrayItems(dtoToSave.Value);
+            return items.length === 0 || items.every(item => item.length === 0);
+          })()
+        : !dtoToSave.Value || dtoToSave.Value.length === 0
+      : false;
+
+    if (isClearingSecure) {
+      const confirmed = await confirmPrompt(
+        `Clear the secret value for variable "${dtoToSave.Property?.Name ?? ''}"? This will overwrite the stored secret with an empty value.`
+      );
+      if (!confirmed) {
+        return;
+      }
+      dtoToSave.ClearSecureValue = true;
+    } else {
+      dtoToSave.ClearSecureValue = false;
+    }
     const api = new PropertyValuesApi(dorcApiConfiguration);
     api
       .propertyValuesPut({
-        propertyValueDto: [this.value]
+        propertyValueDto: [dtoToSave]
       })
       .subscribe({
         next: (responses: Response[]) => {
@@ -452,6 +839,8 @@ export class VariableValueControls extends LitElement {
             return;
           }
 
+          this._hasEditedValue = false;
+          defaultVariableResolutionClientCache.clear();
           this.resetSecureFieldIfNeeded();
           this.dispatchEvent(
             new CustomEvent('variable-value-updated', {
@@ -462,7 +851,7 @@ export class VariableValueControls extends LitElement {
           );
           this.dispatchEvent(
             new CustomEvent('editing-cancelled', {
-              detail: { id: this.value?.Id },
+              detail: { id: dtoToSave.Id },
               bubbles: true,
               composed: true
             })

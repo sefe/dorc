@@ -16,9 +16,13 @@ import type { AjaxResponse } from 'rxjs/ajax';
 import { BaseAPI } from '../runtime';
 import type { OperationOpts, HttpHeaders, HttpQuery } from '../runtime';
 import type {
+    PropertyResolutionPreviewRequestApiModel,
+    PropertyResolutionTraceApiModel,
+    PropertyUsageResponseApiModel,
     PropertyValueDto,
     PropertyValueScopeOptionApiModel,
     Response,
+    ScopeOptionDescriptorApiModel,
 } from '../models';
 
 export interface ApiPropertyValuesDeleteRequest {
@@ -42,8 +46,20 @@ export interface ApiPropertyValuesPutRequest {
     propertyValueDto?: Array<PropertyValueDto>;
 }
 
+export interface ApiPropertyValuesResolvePreviewPostRequest {
+    propertyResolutionPreviewRequestApiModel?: PropertyResolutionPreviewRequestApiModel;
+}
+
+export interface ApiPropertyValuesScopeOptionDescriptorsGetRequest {
+    propertyValueScope?: string;
+}
+
 export interface ApiPropertyValuesScopeOptionsGetRequest {
     propertyValueScope?: string;
+}
+
+export interface ApiPropertyValuesWhereUsedGetRequest {
+    propertyName?: string;
 }
 
 export interface PropertyValuesDeleteRequest {
@@ -67,8 +83,20 @@ export interface PropertyValuesPutRequest {
     propertyValueDto?: Array<PropertyValueDto>;
 }
 
+export interface PropertyValuesResolvePreviewPostRequest {
+    propertyResolutionPreviewRequestApiModel?: PropertyResolutionPreviewRequestApiModel;
+}
+
+export interface PropertyValuesScopeOptionDescriptorsGetRequest {
+    propertyValueScope?: string;
+}
+
 export interface PropertyValuesScopeOptionsGetRequest {
     propertyValueScope?: string;
+}
+
+export interface PropertyValuesWhereUsedGetRequest {
+    propertyName?: string;
 }
 
 /**
@@ -210,6 +238,59 @@ export class PropertyValuesApi extends BaseAPI {
 
     /**
      */
+    apiPropertyValuesResolvePreviewPost({ propertyResolutionPreviewRequestApiModel }: ApiPropertyValuesResolvePreviewPostRequest): Observable<Array<PropertyResolutionTraceApiModel>>
+    apiPropertyValuesResolvePreviewPost({ propertyResolutionPreviewRequestApiModel }: ApiPropertyValuesResolvePreviewPostRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<PropertyResolutionTraceApiModel>>>
+    apiPropertyValuesResolvePreviewPost({ propertyResolutionPreviewRequestApiModel }: ApiPropertyValuesResolvePreviewPostRequest, opts?: OperationOpts): Observable<Array<PropertyResolutionTraceApiModel> | AjaxResponse<Array<PropertyResolutionTraceApiModel>>> {
+
+        const headers: HttpHeaders = {
+            'Content-Type': 'application/json',
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        return this.request<Array<PropertyResolutionTraceApiModel>>({
+            url: '/api/PropertyValues/ResolvePreview',
+            method: 'POST',
+            headers,
+            body: propertyResolutionPreviewRequestApiModel,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest): Observable<Array<ScopeOptionDescriptorApiModel>>
+    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<ScopeOptionDescriptorApiModel>>>
+    apiPropertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<Array<ScopeOptionDescriptorApiModel> | AjaxResponse<Array<ScopeOptionDescriptorApiModel>>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (propertyValueScope != null) { query['propertyValueScope'] = propertyValueScope; }
+
+        return this.request<Array<ScopeOptionDescriptorApiModel>>({
+            url: '/api/PropertyValues/ScopeOptionDescriptors',
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
     apiPropertyValuesScopeOptionsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionsGetRequest): Observable<Array<PropertyValueScopeOptionApiModel>>
     apiPropertyValuesScopeOptionsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<PropertyValueScopeOptionApiModel>>>
     apiPropertyValuesScopeOptionsGet({ propertyValueScope }: ApiPropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<Array<PropertyValueScopeOptionApiModel> | AjaxResponse<Array<PropertyValueScopeOptionApiModel>>> {
@@ -230,6 +311,34 @@ export class PropertyValuesApi extends BaseAPI {
 
         return this.request<Array<PropertyValueScopeOptionApiModel>>({
             url: '/api/PropertyValues/ScopeOptions',
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    apiPropertyValuesWhereUsedGet({ propertyName }: ApiPropertyValuesWhereUsedGetRequest): Observable<PropertyUsageResponseApiModel>
+    apiPropertyValuesWhereUsedGet({ propertyName }: ApiPropertyValuesWhereUsedGetRequest, opts?: OperationOpts): Observable<AjaxResponse<PropertyUsageResponseApiModel>>
+    apiPropertyValuesWhereUsedGet({ propertyName }: ApiPropertyValuesWhereUsedGetRequest, opts?: OperationOpts): Observable<PropertyUsageResponseApiModel | AjaxResponse<PropertyUsageResponseApiModel>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (propertyName != null) { query['propertyName'] = propertyName; }
+
+        return this.request<PropertyUsageResponseApiModel>({
+            url: '/api/PropertyValues/WhereUsed',
             method: 'GET',
             headers,
             query,
@@ -370,6 +479,59 @@ export class PropertyValuesApi extends BaseAPI {
 
     /**
      */
+    propertyValuesResolvePreviewPost({ propertyResolutionPreviewRequestApiModel }: PropertyValuesResolvePreviewPostRequest): Observable<Array<PropertyResolutionTraceApiModel>>
+    propertyValuesResolvePreviewPost({ propertyResolutionPreviewRequestApiModel }: PropertyValuesResolvePreviewPostRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<PropertyResolutionTraceApiModel>>>
+    propertyValuesResolvePreviewPost({ propertyResolutionPreviewRequestApiModel }: PropertyValuesResolvePreviewPostRequest, opts?: OperationOpts): Observable<Array<PropertyResolutionTraceApiModel> | AjaxResponse<Array<PropertyResolutionTraceApiModel>>> {
+
+        const headers: HttpHeaders = {
+            'Content-Type': 'application/json',
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        return this.request<Array<PropertyResolutionTraceApiModel>>({
+            url: '/PropertyValues/ResolvePreview',
+            method: 'POST',
+            headers,
+            body: propertyResolutionPreviewRequestApiModel,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest): Observable<Array<ScopeOptionDescriptorApiModel>>
+    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<ScopeOptionDescriptorApiModel>>>
+    propertyValuesScopeOptionDescriptorsGet({ propertyValueScope }: PropertyValuesScopeOptionDescriptorsGetRequest, opts?: OperationOpts): Observable<Array<ScopeOptionDescriptorApiModel> | AjaxResponse<Array<ScopeOptionDescriptorApiModel>>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (propertyValueScope != null) { query['propertyValueScope'] = propertyValueScope; }
+
+        return this.request<Array<ScopeOptionDescriptorApiModel>>({
+            url: '/PropertyValues/ScopeOptionDescriptors',
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
     propertyValuesScopeOptionsGet({ propertyValueScope }: PropertyValuesScopeOptionsGetRequest): Observable<Array<PropertyValueScopeOptionApiModel>>
     propertyValuesScopeOptionsGet({ propertyValueScope }: PropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<PropertyValueScopeOptionApiModel>>>
     propertyValuesScopeOptionsGet({ propertyValueScope }: PropertyValuesScopeOptionsGetRequest, opts?: OperationOpts): Observable<Array<PropertyValueScopeOptionApiModel> | AjaxResponse<Array<PropertyValueScopeOptionApiModel>>> {
@@ -390,6 +552,34 @@ export class PropertyValuesApi extends BaseAPI {
 
         return this.request<Array<PropertyValueScopeOptionApiModel>>({
             url: '/PropertyValues/ScopeOptions',
+            method: 'GET',
+            headers,
+            query,
+        }, opts?.responseOpts);
+    };
+
+    /**
+     */
+    propertyValuesWhereUsedGet({ propertyName }: PropertyValuesWhereUsedGetRequest): Observable<PropertyUsageResponseApiModel>
+    propertyValuesWhereUsedGet({ propertyName }: PropertyValuesWhereUsedGetRequest, opts?: OperationOpts): Observable<AjaxResponse<PropertyUsageResponseApiModel>>
+    propertyValuesWhereUsedGet({ propertyName }: PropertyValuesWhereUsedGetRequest, opts?: OperationOpts): Observable<PropertyUsageResponseApiModel | AjaxResponse<PropertyUsageResponseApiModel>> {
+
+        const headers: HttpHeaders = {
+            // oauth required
+            ...(this.configuration.accessToken != null
+                ? { Authorization: typeof this.configuration.accessToken === 'function'
+                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    : this.configuration.accessToken }
+                : undefined
+            ),
+        };
+
+        const query: HttpQuery = {};
+
+        if (propertyName != null) { query['propertyName'] = propertyName; }
+
+        return this.request<PropertyUsageResponseApiModel>({
+            url: '/PropertyValues/WhereUsed',
             method: 'GET',
             headers,
             query,

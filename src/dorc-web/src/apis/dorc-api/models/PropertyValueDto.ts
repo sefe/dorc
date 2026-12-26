@@ -60,4 +60,9 @@ export interface PropertyValueDto {
      * @memberof PropertyValueDto
      */
     UserEditable?: boolean;
+    /**
+     * @type {boolean}
+     * @memberof PropertyValueDto
+     */
+    ClearSecureValue?: boolean;
 }

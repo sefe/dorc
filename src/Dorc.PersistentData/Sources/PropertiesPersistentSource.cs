@@ -1,9 +1,10 @@
-﻿using Dorc.ApiModel;
+using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
-using Microsoft.Extensions.Logging;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Dorc.PersistentData.Sources
 {
@@ -103,10 +104,20 @@ namespace Dorc.PersistentData.Sources
             {
                 var foundProperty = context.Properties.FirstOrDefault(p => p.Name.Equals(property.Name));
                 if (foundProperty != null)
-                    return MapToPropertyApiModel(context.Properties.FirstOrDefault(p => p.Name.Equals(property.Name)));
+                    return MapToPropertyApiModel(foundProperty);
 
                 context.Properties.Add(MapToProperty(property));
-                context.SaveChanges();
+                try
+                {
+                    context.SaveChanges();
+                }
+                catch (DbUpdateException ex) when (IsUniqueKeyViolation(ex))
+                {
+                    var racedProperty = context.Properties.AsNoTracking().FirstOrDefault(p => p.Name.Equals(property.Name));
+                    if (racedProperty != null)
+                        return MapToPropertyApiModel(racedProperty);
+                    throw;
+                }
 
                 var prop = context.Properties.FirstOrDefault(p => p.Name.Equals(property.Name));
 
@@ -243,6 +254,19 @@ namespace Dorc.PersistentData.Sources
             }
 
             return string.Empty;
+        }
+
+        private static bool IsUniqueKeyViolation(DbUpdateException ex)
+        {
+            for (Exception? current = ex.InnerException; current != null; current = current.InnerException)
+            {
+                if (current is SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static string FormatDatabaseIdentifier(Database database)

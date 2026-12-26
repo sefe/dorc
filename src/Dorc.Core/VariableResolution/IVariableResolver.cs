@@ -23,5 +23,6 @@ namespace Dorc.Core.VariableResolution
         VariableValue? GetPropertyValue(string property);
         bool PropertiesLoaded();
         IDictionary<string, VariableValue> LocalProperties();
+        IDictionary<string, VariableValue> RawLocalProperties() => LocalProperties();
     }
 }

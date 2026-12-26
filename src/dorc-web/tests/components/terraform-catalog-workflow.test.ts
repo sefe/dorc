@@ -580,7 +580,7 @@ describe('catalog environment deployment workflow', () => {
       environmentName: 'TestEnvironment'
     });
     expect(dialog.textContent).to.contain(
-      'Resolved by DOrc for TestEnvironment, including environment/global properties and configured fallbacks.'
+      'Resolved by DOrc for TestEnvironment, including environment/global variables and configured fallbacks.'
     );
     expect(dialog.textContent).to.contain('Not set');
     expect(dialog.textContent).not.to.contain('Missing in');
@@ -753,7 +753,7 @@ describe('catalog environment deployment workflow', () => {
         resolveA(stale);
         await settle();
         expect(dialog.textContent).to.contain(
-          'Checking EnvironmentB properties'
+          'Checking EnvironmentB variables'
         );
       }
       resolveB(current);
@@ -763,7 +763,7 @@ describe('catalog environment deployment workflow', () => {
         await settle();
       }
       expect(dialog.textContent).to.contain(
-        'Resolved by DOrc for EnvironmentB, including environment/global properties and configured fallbacks.'
+        'Resolved by DOrc for EnvironmentB, including environment/global variables and configured fallbacks.'
       );
       expect(dialog.textContent).not.to.contain('Missing in EnvironmentB');
       await click(dialog, 'Continue');
