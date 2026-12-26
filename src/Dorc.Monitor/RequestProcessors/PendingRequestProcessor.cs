@@ -4,8 +4,10 @@ using Dorc.Core;
 using Dorc.Core.Configuration;
 using Dorc.Core.Events;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Security;
 using Dorc.Core.VariableResolution;
 using Dorc.Monitor.Notifications;
+using Dorc.PersistentData.Security;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -29,6 +31,7 @@ namespace Dorc.Monitor.RequestProcessors
         private readonly ILoggerFactory _loggerFactory;
         private readonly IDeploymentNotificationSink _notificationSink;
         private readonly IGitHubArtifactDownloader _gitHubArtifactDownloader;
+        private readonly ISourceHostAllowList _sourceHosts;
         private readonly IConfigurationSettings? _configurationSettings;
         private readonly IComponentsPersistentSource _componentsPersistentSource;
 
@@ -45,6 +48,7 @@ namespace Dorc.Monitor.RequestProcessors
             IDeploymentEventsPublisher eventPublisher,
             IDeploymentNotificationSink notificationSink,
             IGitHubArtifactDownloader gitHubArtifactDownloader,
+            ISourceHostAllowList sourceHosts,
             IConfigurationSettings? configurationSettings = null,
             IComponentsPersistentSource? componentsPersistentSource = null)
         {
@@ -52,6 +56,7 @@ namespace Dorc.Monitor.RequestProcessors
             _propertyEvaluator = propertyEvaluator;
             _configValuesPersistentSource = configValuesPersistentSource;
             _gitHubArtifactDownloader = gitHubArtifactDownloader;
+            _sourceHosts = sourceHosts;
             _configurationSettings = configurationSettings;
             _componentsPersistentSource = componentsPersistentSource!;
             this.logger = _loggerFactory.CreateLogger<PendingRequestProcessor>();
@@ -133,6 +138,8 @@ namespace Dorc.Monitor.RequestProcessors
                         SetUpEnvOwnerEmailAsProperty(requestToExecute.Request);
 
                         SetUpRequestDetailsPropertiesAsProperties(requestDetail.Properties);
+
+                        ValidateResolvedDropFolderProperty();
 
                         var deploymentStartedTime = DateTimeOffset.Now;
 
@@ -631,12 +638,32 @@ namespace Dorc.Monitor.RequestProcessors
 
             foreach (var propertyPair in properties)
             {
+                if (string.Equals(propertyPair.Name, PropertyValueScopeOptionsFixed.DropFolder, StringComparison.OrdinalIgnoreCase))
+                {
+                    logger.LogWarning(
+                        "Ignoring request-supplied override of reserved property '{PropertyName}'.",
+                        PropertyValueScopeOptionsFixed.DropFolder);
+                    continue;
+                }
+
                 // Supplied on the deployment request, so recorded as such: these values, and
                 // any curated value that interpolates them, must never reach the expression
                 // evaluator. It compiles and runs C# inside this process, which holds both
                 // deployment credential pairs.
                 _variableResolver.SetRequestSuppliedPropertyValue(propertyPair.Name, propertyPair.Value);
             }
+        }
+
+        private void ValidateResolvedDropFolderProperty()
+        {
+            var resolvedDropFolder = _variableResolver.GetPropertyValue(PropertyValueScopeOptionsFixed.DropFolder)?.Value?.ToString();
+            if (string.IsNullOrWhiteSpace(resolvedDropFolder)
+                || resolvedDropFolder.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            RequirePermittedRemoteDropFolder(resolvedDropFolder);
         }
 
         private void SetUpEnvironmentAsProperty(EnvironmentApiModel environment)
@@ -699,11 +726,7 @@ namespace Dorc.Monitor.RequestProcessors
 
         private string SetUpDropFolderAsProperty(string dropFolder)
         {
-            if (dropFolder.StartsWith("file"))
-            {
-                dropFolder = new Uri(dropFolder).LocalPath;
-            }
-            else if (_gitHubArtifactDownloader.IsGitHubArtifactUrl(dropFolder))
+            if (_gitHubArtifactDownloader.IsGitHubArtifactUrl(dropFolder))
             {
                 // GitHub Actions artifact URLs are HTTPS endpoints that must be
                 // downloaded and extracted to a local path before PowerShell scripts
@@ -712,8 +735,48 @@ namespace Dorc.Monitor.RequestProcessors
                 logger.LogInformation("Resolved GitHub artifact to local path: {Path}", localPath);
                 dropFolder = localPath;
             }
+            else if (!string.IsNullOrWhiteSpace(dropFolder)
+                && !dropFolder.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                RequirePermittedRemoteDropFolder(dropFolder);
+                dropFolder = dropFolder.StartsWith("file", StringComparison.OrdinalIgnoreCase)
+                    ? new Uri(SourceHost.NormalizeExtendedUnc(dropFolder)).LocalPath
+                    : SourceHost.NormalizeExtendedUnc(dropFolder);
+                if (PathConfinement.HasExistingReparsePoint(dropFolder))
+                {
+                    throw new InvalidOperationException(
+                        $"Refusing to publish DropFolder '{dropFolder}' to runner: path contains a reparse point or traversal segment.");
+                }
+            }
             _variableResolver.SetPropertyValue(PropertyValueScopeOptionsFixed.DropFolder, dropFolder);
             return dropFolder;
+        }
+
+        private void RequirePermittedRemoteDropFolder(string dropFolder)
+        {
+            if (!SourceHost.IsRemoteOrUnc(dropFolder))
+            {
+                return;
+            }
+
+            if (!SourceHost.TryExtractRemoteHost(dropFolder, out _))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to publish remote DropFolder '{dropFolder}' to runner: remote or UNC authority could not be verified.");
+            }
+
+            if (_sourceHosts.IsArtefactSourceUnconfigured)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to publish remote DropFolder '{dropFolder}' to runner because no artefact host allow-list is configured ('{SourceHostAllowList.ArtefactHostsSetting}').");
+            }
+
+            var decision = _sourceHosts.CheckArtefactSource(dropFolder);
+            if (decision == null || !decision.Allowed)
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to publish remote DropFolder '{dropFolder}' to runner, because {decision?.Reason ?? "host is not permitted"}");
+            }
         }
 
         private void SetUpEnvironmentNameAsProperty(string environmentName)

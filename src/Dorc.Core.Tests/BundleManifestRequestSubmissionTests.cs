@@ -45,7 +45,8 @@ namespace Dorc.Core.Tests
                 _requestsPersistentSource,
                 Substitute.For<IClaimsPrincipalReader>(),
                 Substitute.For<IDeploymentEventsPublisher>(),
-                _buildServerClientFactory);
+                _buildServerClientFactory,
+                Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>());
         }
 
         [TestMethod]
@@ -169,7 +170,7 @@ namespace Dorc.Core.Tests
                 }
                 """;
 
-            adoClient.TryReadArtifactFileTextAsync(bundleZipUrl, "bundle.json").Returns(bundleJson);
+            adoClient.TryReadArtifactFileTextAsync(project.ArtefactsUrl, bundleZipUrl, "bundle.json").Returns(bundleJson);
 
             adoClient.ValidateBuildAsync(
                     project.ArtefactsUrl, project.ArtefactsSubPaths, project.ArtefactsBuildRegex,
@@ -283,7 +284,7 @@ namespace Dorc.Core.Tests
                     "MyAdoProject; SampleApp.Bundle", bundleVstfsUri)
                 .Returns(bundleZipUrl);
 
-            adoClient.TryReadArtifactFileTextAsync(bundleZipUrl, "bundle.json")
+            adoClient.TryReadArtifactFileTextAsync(project.ArtefactsUrl, bundleZipUrl, "bundle.json")
                 .Returns("""{"items":[{"Component":"010 - Database Deploy Dacpac","BuildDefinition":"SampleApp.Database","Build":"Purged_Build_1.0"}]}""");
 
             adoClient.ValidateBuildAsync(

@@ -4,6 +4,7 @@ using Dorc.ApiModel;
 using Dorc.Core.AzureDevOpsServer;
 using Dorc.Core.BuildServer;
 using Dorc.Core.Interfaces;
+using Dorc.PersistentData.Security;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
 
@@ -17,12 +18,15 @@ namespace Dorc.Api.Services
         private readonly IDeploymentRequestSubmitter _requestSubmitter;
         private readonly IRequestsPersistentSource _requestsPersistentSource;
         private readonly Func<GitHubDeployableBuild> _gitHubDeployableBuildFactory;
+        private readonly ISourceHostAllowList _sourceHosts;
 
         public DeployableBuildFactory(IFileSystemHelper fileSystemHelper, ILoggerFactory loggerFactory,
             IProjectsPersistentSource projectsPersistentSource, IDeploymentRequestSubmitter requestSubmitter,
             IRequestsPersistentSource requestsPersistentSource,
-            Func<GitHubDeployableBuild> gitHubDeployableBuildFactory)
+            Func<GitHubDeployableBuild> gitHubDeployableBuildFactory,
+            ISourceHostAllowList sourceHosts)
         {
+            _sourceHosts = sourceHosts;
             _requestsPersistentSource = requestsPersistentSource;
             _requestSubmitter = requestSubmitter;
             _projectsPersistentSource = projectsPersistentSource;
@@ -42,14 +46,14 @@ namespace Dorc.Api.Services
             switch (buildDetail.Type)
             {
                 case BuildType.FileShareBuild:
-                    return new FileShareDeployableBuild(_fileSystemHelper, _requestSubmitter, _requestsPersistentSource, _projectsPersistentSource);
+                    return new FileShareDeployableBuild(_fileSystemHelper, _requestSubmitter, _requestsPersistentSource, _projectsPersistentSource, _sourceHosts);
 
                 case BuildType.AzureDevOpsBuild:
                     {
                         var azureDevOpsUrl = project.ArtefactsUrl;
                         var webClientLogger = _loggerFactory.CreateLogger<AzureDevOpsServerWebClient>();
                         var buildLogger = _loggerFactory.CreateLogger<AzureDevOpsDeployableBuild>();
-                        return new AzureDevOpsDeployableBuild(new AzureDevOpsServerWebClient(azureDevOpsUrl, webClientLogger), buildLogger, _projectsPersistentSource, _requestSubmitter, _requestsPersistentSource);
+                        return new AzureDevOpsDeployableBuild(new AzureDevOpsServerWebClient(azureDevOpsUrl, webClientLogger, _sourceHosts), buildLogger, _projectsPersistentSource, _requestSubmitter, _requestsPersistentSource);
                     }
 
                 case BuildType.GitHubBuild:

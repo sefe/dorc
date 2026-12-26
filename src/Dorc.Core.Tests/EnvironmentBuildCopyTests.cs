@@ -99,7 +99,8 @@ namespace Dorc.Core.Tests
                 requestsPersistentSource,
                 Substitute.For<IClaimsPrincipalReader>(),
                 Substitute.For<IDeploymentEventsPublisher>(),
-                Substitute.For<IBuildServerClientFactory>());
+                Substitute.For<IBuildServerClientFactory>(),
+                Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>());
 
             var idsByNameAndId = submitter.DeployCopyEnvBuildWithComponentNames("SourceEnv", "TargetEnv", "HierProj", "ChildLeafA;502", user);
             Assert.AreEqual(1, idsByNameAndId.Count);
