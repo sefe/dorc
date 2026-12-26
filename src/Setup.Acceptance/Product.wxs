@@ -2,7 +2,12 @@
 	 xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
 	 xmlns:Json="http://schemas.hegsie.com/wix/JsonExtension">
   <?include Dependencies.wxi?>
-  <Package Name="DOrc Acceptance Testing" Language="1033" Version="$(var.ProductVersion)" Manufacturer="SEFE" UpgradeCode="8803C473-0C37-4F92-8FC2-0B4089B4302C" ProductCode="21F8186E-F0FE-4D09-B4B0-54DCA14B5533"><Media Id="1" Cabinet="simple.cab" EmbedCab="yes" />
+  <Package Name="DOrc Acceptance Testing" Language="1033" Version="$(var.ProductVersion)" Manufacturer="SEFE" UpgradeCode="8803C473-0C37-4F92-8FC2-0B4089B4302C" ProductCode="21F8186E-F0FE-4D09-B4B0-54DCA14B5533">
+    <Property Id="DORC.API.CLIENTID" Secure="yes" />
+    <Property Id="DORC.API.CLIENTSECRET" Secure="yes" Hidden="yes" />
+    <Property Id="DORC.API.SCOPE" Secure="yes" />
+    <Property Id="DORC.OAUTH.AUTHORITY" Secure="yes" />
+    <Media Id="1" Cabinet="simple.cab" EmbedCab="yes" />
     
     <Feature Id="DefaultFeature" Title="Main Feature" Level="1">
       <ComponentRef Id="DevOps.DOrc.TESTS.ACCEPTANCE.DLL.CONFIG"></ComponentRef>
@@ -18,6 +23,7 @@
 				<Json:JsonFile Id="RefDataUrlNonProd" ElementPath="$.AppSettings.BaseAddress" File="[#TestAcceptanceConfig]" Value="[DEPLOYAPI.ENDPOINT]/" />
 				<Json:JsonFile Id="SetDbConnectionString" ElementPath="$.ConnectionStrings.DOrcConnectionString" File="[#TestAcceptanceConfig]" Value="Data Source=[DEPLOYMENT.DBSERVER];Initial Catalog=[DEPLOYMENT.DB];Integrated Security=SSPI;MultipleActiveResultSets=true;TrustServerCertificate=true" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiUrl" ElementPath="$.DorcApi.BaseUrl" File="[#TestAcceptanceConfig]" Value="[DEPLOYAPI.ENDPOINT]" />
+				<Json:JsonFile Id="TestAcceptanceDorcApiAuthority" ElementPath="$.DorcApi.Authority" File="[#TestAcceptanceConfig]" Value="[DORC.OAUTH.AUTHORITY]" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiClientId" ElementPath="$.DorcApi.ClientId" File="[#TestAcceptanceConfig]" Value="[DORC.API.CLIENTID]" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiClientSecret" ElementPath="$.DorcApi.ClientSecret" File="[#TestAcceptanceConfig]" Value="[DORC.API.CLIENTSECRET]" />
 				<Json:JsonFile Id="TestAcceptanceDorcApiScope" ElementPath="$.DorcApi.Scope" File="[#TestAcceptanceConfig]" Value="[DORC.API.SCOPE]" />

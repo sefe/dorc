@@ -22,6 +22,19 @@ Describe "Open-ApiConnection" {
         $global:ApiConnection.PropertyValues | Should -Be "https://dorc.local/api/PropertyValues"
         $global:ApiConnection.Root | Should -Be "https://dorc.local/api/Root"
     }
+
+    It "Rejects HTTP ApiUrl when an OAuth access token is set" {
+        InModuleScope DOrc.Cmdlet {
+            [DorcApiClient]::SetAccessToken("test-jwt-token")
+            try {
+                { Open-ApiConnection -ApiUrl "http://dorc.local/api/Root" } |
+                    Should -Throw "*ApiUrl must be a valid HTTPS URL when sending an OAuth access token*"
+            }
+            finally {
+                [DorcApiClient]::ClearAccessToken()
+            }
+        }
+    }
 }
 
 Describe "ManageProperty single-property lookup route" {
@@ -261,7 +274,7 @@ Describe "Convert-CsvToCsvProperties validation" {
 }
 
 Describe "OAuth Authority Discovery, JWT Claim Extraction, and Impersonation" {
-    It "Resolves OAuthAuthority, ClientId, and Scope from /ApiConfig" {
+    It "Resolves OAuthAuthority and scope from /ApiConfig without using the UI client ID" {
         InModuleScope DOrc.Cmdlet {
             Mock Invoke-WebRequest {
                 [PSCustomObject]@{
@@ -272,8 +285,212 @@ Describe "OAuth Authority Discovery, JWT Claim Extraction, and Impersonation" {
 
             $cfg = Resolve-DOrcIdentityAuthorityFromApiConfig -ApiUrl "https://dorc.local/api/"
             $cfg.AuthorityUrl | Should -Be "https://idp.sefe.eu"
-            $cfg.ClientId | Should -Be "dorc-ui"
             $cfg.Scope | Should -Be "openid profile dorc-api"
+        }
+    }
+
+    It "Rejects HTTP ApiUrl before requesting OAuth configuration" {
+        InModuleScope DOrc.Cmdlet {
+            Mock Invoke-WebRequest { throw "Unexpected ApiConfig request." }
+            { Resolve-DOrcIdentityAuthorityFromApiConfig -ApiUrl "http://dorc.local/api" } |
+                Should -Throw "*ApiUrl must be a valid HTTPS URL*"
+        }
+    }
+
+    It "Uses discovered OpenID Connect authorization and token endpoints for sign-in" {
+        InModuleScope DOrc.Cmdlet {
+            [DorcApiClient]::ClearAccessToken()
+            [DorcApiClient]::ClearImpersonateUser()
+            $script:DOrcIdentityServerClientId = "dorc-native-client"
+            $global:CapturedIdentityAuthUrl = $null
+            $global:CapturedIdentityTokenUrl = $null
+            $global:IdentityCallbackJob = $null
+
+            Mock Invoke-WebRequest {
+                param($Uri, $MaximumRedirection)
+                if ($Uri -like "*/ApiConfig") {
+                    return [PSCustomObject]@{
+                        StatusCode = 200
+                        Content = '{"OAuthAuthority":"https://login.example.test/tenant/v2.0","OAuthUiClientId":"dorc-ui","OAuthUiRequestedScopes":"openid profile dorc-api"}'
+                    }
+                }
+
+                $Uri | Should -Be "https://login.example.test/tenant/v2.0/.well-known/openid-configuration"
+                $PSBoundParameters.ContainsKey('MaximumRedirection') | Should -BeTrue
+                $MaximumRedirection | Should -Be 0
+                return [PSCustomObject]@{
+                    StatusCode = 200
+                    Content = '{"authorization_endpoint":"https://login.example.test/tenant/oauth2/authorize","token_endpoint":"https://login.example.test/tenant/oauth2/token"}'
+                }
+            }
+
+            Mock Start-Process {
+                param($FilePath)
+                $global:CapturedIdentityAuthUrl = $FilePath
+                $authUri = [Uri]$FilePath
+                $authQuery = [System.Web.HttpUtility]::ParseQueryString($authUri.Query)
+                $global:IdentityCallbackJob = Start-Job -ArgumentList $authQuery["redirect_uri"], $authQuery["state"] -ScriptBlock {
+                    param($redirectUri, $callbackState)
+                    Start-Sleep -Milliseconds 250
+                    Invoke-WebRequest -Uri "${redirectUri}?code=test-code&state=$callbackState" -UseBasicParsing | Out-Null
+                }
+            }
+
+            Mock Invoke-RestMethod {
+                param($Uri, $Body, $MaximumRedirection)
+                $global:CapturedIdentityTokenUrl = $Uri
+                $PSBoundParameters.ContainsKey('MaximumRedirection') | Should -BeTrue
+                $MaximumRedirection | Should -Be 0
+                $Body.code | Should -Be "test-code"
+                $Body.code_verifier | Should -Not -BeNullOrEmpty
+                return [PSCustomObject]@{ access_token = "test-access-token" }
+            }
+            Mock Resolve-DOrcUsernameFromToken { "test-user" }
+
+            try {
+                Connect-DOrcIdentityServer -ApiUrl "https://dorc.local/api" -TimeoutSeconds 10 | Should -Be $true
+
+                $authUri = [Uri]$global:CapturedIdentityAuthUrl
+                $authUri.AbsolutePath | Should -Be "/tenant/oauth2/authorize"
+                $authQuery = [System.Web.HttpUtility]::ParseQueryString($authUri.Query)
+                $authQuery["client_id"] | Should -Be "dorc-native-client"
+                ([Uri]$authQuery["redirect_uri"]).AbsolutePath | Should -Be "/signin-callback.html"
+                ([Uri]$authQuery["redirect_uri"]).Port | Should -BeGreaterThan 0
+                $authQuery["state"] | Should -Not -BeNullOrEmpty
+                $authQuery["scope"] | Should -Be "openid profile dorc-api"
+                $authQuery["response_type"] | Should -Be "code"
+                $global:CapturedIdentityTokenUrl | Should -Be "https://login.example.test/tenant/oauth2/token"
+                [DorcApiClient]::AccessToken | Should -Be "test-access-token"
+            }
+            finally {
+                if ($global:IdentityCallbackJob) {
+                    Wait-Job $global:IdentityCallbackJob -Timeout 5 | Out-Null
+                    Remove-Job $global:IdentityCallbackJob -Force
+                    $global:IdentityCallbackJob = $null
+                }
+                [DorcApiClient]::ClearAccessToken()
+                [DorcApiClient]::ClearImpersonateUser()
+                $script:DOrcIdentityServerClientId = $null
+            }
+        }
+    }
+
+    It "Uses OpenID Connect discovery for a locally configured authority" {
+        InModuleScope DOrc.Cmdlet {
+            [DorcApiClient]::ClearAccessToken()
+            [DorcApiClient]::ClearImpersonateUser()
+            $script:DOrcIdentityServerAuthorityUrl = "https://login.example.test/tenant/v2.0"
+            $script:DOrcIdentityServerClientId = "native-public-client"
+            $script:DOrcIdentityServerScope = "openid profile api://dorc/.default"
+            $global:LocalIdentityAuthUrl = $null
+            $global:LocalIdentityCallbackJob = $null
+
+            Mock Invoke-WebRequest {
+                param($Uri, $MaximumRedirection)
+                $Uri | Should -Be "https://login.example.test/tenant/v2.0/.well-known/openid-configuration"
+                $MaximumRedirection | Should -Be 0
+                [PSCustomObject]@{
+                    Content = '{"authorization_endpoint":"https://login.example.test/tenant/oauth2/authorize","token_endpoint":"https://login.example.test/tenant/oauth2/token"}'
+                }
+            }
+            Mock Start-Process {
+                param($FilePath)
+                $global:LocalIdentityAuthUrl = $FilePath
+                $uri = [Uri]$FilePath
+                $query = [System.Web.HttpUtility]::ParseQueryString($uri.Query)
+                $global:LocalIdentityCallbackJob = Start-Job -ArgumentList $query["redirect_uri"], $query["state"] -ScriptBlock {
+                    param($redirectUri, $callbackState)
+                    Start-Sleep -Milliseconds 250
+                    Invoke-WebRequest -Uri "${redirectUri}?code=local-code&state=$callbackState" -UseBasicParsing | Out-Null
+                }
+            }
+            Mock Invoke-RestMethod {
+                param($Uri, $Body, $MaximumRedirection)
+                $Uri | Should -Be "https://login.example.test/tenant/oauth2/token"
+                $MaximumRedirection | Should -Be 0
+                $Body.client_id | Should -Be "native-public-client"
+                [PSCustomObject]@{ access_token = "local-access-token" }
+            }
+            Mock Resolve-DOrcUsernameFromToken { "local-user" }
+
+            try {
+                Connect-DOrcIdentityServer -TimeoutSeconds 10 | Should -Be $true
+                $authUri = [Uri]$global:LocalIdentityAuthUrl
+                $authQuery = [System.Web.HttpUtility]::ParseQueryString($authUri.Query)
+                $authQuery["client_id"] | Should -Be "native-public-client"
+                $authQuery["scope"] | Should -Be "openid profile api://dorc/.default"
+                [DorcApiClient]::AccessToken | Should -Be "local-access-token"
+                Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                    $Uri -eq "https://login.example.test/tenant/v2.0/.well-known/openid-configuration"
+                }
+            }
+            finally {
+                if ($global:LocalIdentityCallbackJob) {
+                    Wait-Job $global:LocalIdentityCallbackJob -Timeout 5 | Out-Null
+                    Remove-Job $global:LocalIdentityCallbackJob -Force
+                }
+                [DorcApiClient]::ClearAccessToken()
+                [DorcApiClient]::ClearImpersonateUser()
+                $script:DOrcIdentityServerAuthorityUrl = $null
+                $script:DOrcIdentityServerClientId = $null
+                $script:DOrcIdentityServerScope = $null
+            }
+        }
+    }
+
+    It "Rejects unsafe discovered endpoints before opening a browser" {
+        InModuleScope DOrc.Cmdlet {
+            $script:DOrcIdentityServerClientId = "native-client"
+            Mock Resolve-DOrcIdentityAuthorityFromApiConfig {
+                [PSCustomObject]@{ AuthorityUrl = "https://login.example.test/tenant/v2.0"; Scope = "openid" }
+            }
+            Mock Invoke-WebRequest {
+                [PSCustomObject]@{
+                    Content = (@{
+                        authorization_endpoint = $global:TestAuthorizationEndpoint
+                        token_endpoint = $global:TestTokenEndpoint
+                    } | ConvertTo-Json)
+                }
+            }
+            Mock Start-Process {}
+            $global:TestAuthorizationEndpoint = "https://login.example.test/tenant/oauth2/authorize"
+            foreach ($endpoint in @(
+                "https://evil.example.test/tenant/oauth2/token",
+                "https://login.example.test:444/tenant/oauth2/token",
+                "https://login.example.test/other/oauth2/token",
+                "http://login.example.test/tenant/oauth2/token",
+                "https://login.example.test/tenant%2fother/oauth2/token"
+            )) {
+                $global:TestTokenEndpoint = $endpoint
+                { Connect-DOrcIdentityServer -ApiUrl "https://dorc.local/api" } | Should -Throw "*endpoints must use HTTPS*"
+            }
+            $global:TestTokenEndpoint = "https://login.example.test/tenant/oauth2/token"
+            $global:TestAuthorizationEndpoint = "https://evil.example.test/tenant/oauth2/authorize"
+            { Connect-DOrcIdentityServer -ApiUrl "https://dorc.local/api" } | Should -Throw "*endpoints must use HTTPS*"
+            Should -Invoke Start-Process -Times 0 -Exactly
+            $script:DOrcIdentityServerClientId = $null
+        }
+    }
+
+    It "Rejects insecure or locally mismatched authorities before requesting metadata" {
+        InModuleScope DOrc.Cmdlet {
+            Mock Resolve-DOrcIdentityAuthorityFromApiConfig {
+                [PSCustomObject]@{ AuthorityUrl = $global:TestAuthority; Scope = "openid" }
+            }
+            Mock Invoke-WebRequest {}
+            $previousAuthority = $script:DOrcIdentityServerAuthorityUrl
+            try {
+                $script:DOrcIdentityServerAuthorityUrl = $null
+                $global:TestAuthority = "http://login.example.test/tenant/v2.0"
+                { Connect-DOrcIdentityServer -ApiUrl "https://dorc.local/api" } | Should -Throw "*valid HTTPS URL*"
+                $script:DOrcIdentityServerAuthorityUrl = "https://login.example.test/trusted/v2.0"
+                $global:TestAuthority = "https://login.example.test/other/v2.0"
+                { Connect-DOrcIdentityServer -ApiUrl "https://dorc.local/api" } | Should -Throw "*does not match the locally configured authority*"
+                Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+            }
+            finally {
+                $script:DOrcIdentityServerAuthorityUrl = $previousAuthority
+            }
         }
     }
 

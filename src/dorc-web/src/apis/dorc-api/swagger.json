@@ -16451,10 +16451,14 @@
         "type": "oauth2",
         "flows": {
           "authorizationCode": {
-            "authorizationUrl": "https://identityserver:5200/connect/authorize",
-            "tokenUrl": "https://identityserver:5200/connect/token",
+            "authorizationUrl": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/authorize",
+            "tokenUrl": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token",
             "scopes": {
-              "dorc-api-np.manage": "Access to DORC API"
+              "openid": "OpenID Connect sign-in",
+              "profile": "OpenID Connect sign-in",
+              "email": "OpenID Connect sign-in",
+              "offline_access": "OpenID Connect sign-in",
+              "api://22222222-2222-2222-2222-222222222222/dorc.manage": "Access to DORC API"
             }
           }
         }
@@ -16464,7 +16468,7 @@
   "security": [
     {
       "oauth2": [
-        "dorc-api-np.manage"
+        "api://22222222-2222-2222-2222-222222222222/dorc.manage"
       ]
     }
   ]

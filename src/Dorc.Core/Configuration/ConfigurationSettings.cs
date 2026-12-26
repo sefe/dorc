@@ -72,6 +72,11 @@ namespace Dorc.Core.Configuration
             return _configuration.GetSection("AppSettings:OAuth2")["ApiGlobalScope"];
         }
 
+        public string GetOAuthOnPremisesAccountClaimType()
+        {
+            return _configuration.GetSection("AppSettings:OAuth2")["OnPremisesAccountClaimType"] ?? "samAccountName";
+        }
+
         public string? GetOnePasswordBaseUrl()
         {
             return _configuration.GetSection("AppSettings:OnePassword")["BaseUrl"];
@@ -126,6 +131,12 @@ namespace Dorc.Core.Configuration
         {
             var isUseIdentityServerAsSearcherConfig = _configuration.GetSection("AppSettings")["IsUseAdAsSearcher"];
             return bool.TryParse(isUseIdentityServerAsSearcherConfig, out bool isUseIdentityServerAsSearcher) && isUseIdentityServerAsSearcher;
+        }
+
+        public bool GetIsUseIdentityServerAsSearcher()
+        {
+            var value = _configuration.GetSection("AppSettings")["IsUseIdentityServerAsSearcher"];
+            return bool.TryParse(value, out bool enabled) && enabled;
         }
 
         public bool GetIsUseAdSidsForAccessControl()

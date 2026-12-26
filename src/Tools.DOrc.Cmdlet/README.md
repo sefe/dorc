@@ -4,7 +4,7 @@
 
 ## Overview
 
-This version authenticates users via Identity Server and sends user identity to DORC for audit.
+This version authenticates users with OpenID Connect and sends user identity to DORC for audit.
 
 ## Quick Start
 
@@ -14,15 +14,24 @@ This version authenticates users via Identity Server and sends user identity to 
 Import-Module "C:\Path\To\DOrc.Cmdlet\0.0.0-demo\DOrc.Cmdlet.psd1" -Force
 ```
 
-### 2) Configure Identity Server (once per session)
+### 2) Configure the native public client (once per session)
 
 ```powershell
 Set-DOrcIdentityServerConfig `
-	-AuthorityUrl "https://identityserver:5200" `
-	-TokenEndpoint "/connect/token" `
-	-ClientId "dorc-cli" `
-	-Scope "openid profile"
+    -AuthorityUrl "https://login.microsoftonline.com/<tenant>/v2.0" `
+    -ClientId "<native-public-client-id>" `
+    -Scope "openid profile api://<api-app-id>/.default"
 ```
+
+The client ID must identify a native/public-client application registered with a
+loopback redirect URI `http://localhost/signin-callback.html`; the cmdlet adds
+its ephemeral port to that redirect for each login. Grant and consent the API's
+delegated scope for this native client. Its client ID is separate from the DOrc
+web UI client ID; the UI client ID returned by `/ApiConfig` is not used here.
+OpenID Connect metadata is discovered from the configured authority. Use
+`-AuthorizationEndpoint` and `-TokenEndpoint` only as explicit overrides for a
+legacy provider that does not support discovery; overrides must remain on the
+authority's HTTPS origin. When using `-ApiUrl`, the API URL must also be HTTPS.
 
 ### 3) Connect as current user
 
@@ -30,7 +39,10 @@ Set-DOrcIdentityServerConfig `
 Connect-DOrcIdentityServer
 ```
 
-This opens the system browser to the Identity Server login page (Authorization Code + PKCE flow). Once you complete login, the access token is stored automatically and the tab can be closed.
+This opens the system browser for Authorization Code + PKCE authentication.
+The cmdlet uses a per-login loopback port and the exact callback path registered
+for the native client. Once login completes, the access token is stored
+automatically and the tab can be closed.
 
 ### 4) Use export/import cmdlets
 

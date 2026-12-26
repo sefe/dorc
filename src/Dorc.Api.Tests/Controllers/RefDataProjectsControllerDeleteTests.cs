@@ -279,6 +279,83 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
+        public void PostProject_AppOnlyServicePrincipalUsesStableObjectIdForAccessAndAudit()
+        {
+            const string servicePrincipalId = "service-principal-object-id";
+            var validationParameters =
+                Dorc.Api.Security.OAuthJwtBearerConfiguration.CreateTokenValidationParameters("issuer", "api");
+            var identity = validationParameters.CreateClaimsIdentity(null!, "issuer");
+            identity.AddClaim(new Claim("oid", servicePrincipalId));
+            identity.AddClaim(new Claim("azp", "application-client-id"));
+            identity.AddClaim(new Claim("roles", "Admin"));
+            var principal = new ClaimsPrincipal(identity);
+
+            var config = Substitute.For<Dorc.Core.Configuration.IConfigurationSettings>();
+            config.GetIsUseAdSidsForAccessControl().Returns(true);
+            var httpContext = new DefaultHttpContext { User = principal };
+            httpContext.Request.Headers["Authorization"] = $"{Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerDefaults.AuthenticationScheme} ";
+            var httpContextAccessor = Substitute.For<IHttpContextAccessor>();
+            httpContextAccessor.HttpContext.Returns(httpContext);
+            var adReader = Substitute.For<Dorc.Api.Interfaces.IUserGroupReader>();
+            var oauthReader = Substitute.For<Dorc.Api.Interfaces.IUserGroupReader>();
+            var readerFactory = Substitute.For<Dorc.Api.Interfaces.IUserGroupsReaderFactory>();
+            readerFactory.GetWinAuthUserGroupsReader().Returns(adReader);
+            readerFactory.GetOAuthUserGroupsReader().Returns(oauthReader);
+            var claimsReader = new Dorc.Api.Security.ClaimsPrincipalReaderFactory(
+                config, httpContextAccessor, readerFactory);
+
+            var projects = Substitute.For<IProjectsPersistentSource>();
+            var accessControl = Substitute.For<IAccessControlPersistentSource>();
+            var activeDirectory = Substitute.For<IActiveDirectorySearcher>();
+            var definitions = Substitute.For<IDeploymentDefinitions>();
+            var project = new ProjectApiModel
+            {
+                ProjectName = "AppOnlyProject",
+                ArtefactsUrl = "https://artifacts.example.test/project"
+            };
+            projects.GetProject(project.ProjectName).Returns((ProjectApiModel?)null);
+            projects.ProjectArtifactsUriHttpValid(project).Returns(true);
+            activeDirectory
+                .When(searcher => searcher.GetUserData(servicePrincipalId))
+                .Do(_ => throw new ArgumentException("Service principals are not directory users"));
+            definitions.CreateProject(
+                    project,
+                    servicePrincipalId,
+                    Arg.Is<AccessControlApiModel>(access =>
+                        access.Sid == servicePrincipalId &&
+                        access.Pid == servicePrincipalId &&
+                        access.Name == servicePrincipalId),
+                    Arg.Any<Action>())
+                .Returns(project);
+
+            var controller = new RefDataProjectsController(
+                projects,
+                accessControl,
+                activeDirectory,
+                new RolePrivilegesChecker(),
+                Substitute.For<ISecurityPrivilegesChecker>(),
+                claimsReader,
+                definitions)
+            {
+                ControllerContext = new ControllerContext { HttpContext = httpContext }
+            };
+
+            var result = controller.Post(project);
+
+            Assert.IsInstanceOfType(result, typeof(OkObjectResult));
+            activeDirectory.Received(1).GetUserData(servicePrincipalId);
+            definitions.Received(1).CreateProject(
+                project,
+                servicePrincipalId,
+                Arg.Is<AccessControlApiModel>(access =>
+                    access.Sid == servicePrincipalId &&
+                    access.Pid == servicePrincipalId &&
+                    access.Name == servicePrincipalId),
+                Arg.Any<Action>());
+            adReader.DidNotReceiveWithAnyArgs().GetSidsForUser(default!);
+        }
+
+        [TestMethod]
         public void ClaimsPrincipalReaderFactory_WhenUseAdSidsEnabledAndNonM2MUser_QueriesAdUserGroupReader()
         {
             var config = Substitute.For<Dorc.Core.Configuration.IConfigurationSettings>();

@@ -74,6 +74,39 @@ graph TB
 4. **Real-time Updates**: SignalR pushes deployment status updates to the Web UI and Monitor service
 5. **Monitoring & Logging**: The Monitor service aggregates events and logs for observability
 
+### Entra service-principal access grants
+
+Access-control entries for Entra app-only callers must use the tenant's service-principal
+object ID (`oid`), not the application's `client_id`/`appId`. The object ID is tenant-local.
+The access picker searches Entra service principals and displays the object ID alongside
+the application ID. The API's Graph application must have admin consent for
+`Application.Read.All` (or `Directory.Read.All`, if already granted) to search service
+principals.
+
+After enabling this behavior, regrant existing app-only access for each affected project and
+environment:
+
+1. Inventory access-control entries whose principal ID (`Pid` or `Sid`) is the old application
+   `client_id`/`appId`, and record the project or environment and its existing privileges.
+2. In the relevant Entra tenant, locate that enterprise application/service principal by
+   its application (`client_id`/`appId`) and copy its **Object ID**. Do not use the app
+   registration's application ID or object ID.
+3. In DOrc's access-control editor, search for the service principal, confirm the displayed
+   object ID matches the tenant's Object ID, and grant the same privileges on each recorded
+   project/environment.
+4. Verify the app-only identity can access those objects, then remove the obsolete grants
+   keyed by the old `client_id`.
+
+Do not migrate an old `client_id` grant to an object ID by string substitution: resolve the
+service principal in each tenant first. No automatic migration is performed.
+
+The legacy IdentityServer client search is disabled by default; enable
+`AppSettings:IsUseIdentityServerAsSearcher` only when that legacy search source is still
+required. For optional AD SID authorization, `AppSettings:OAuth2:OnPremisesAccountClaimType`
+selects the trusted on-premises account claim (default `samAccountName`). If it is absent,
+DOrc maps the token's Entra object ID to the verified on-premises SAM account name; it never
+guesses from email or display name, and unmapped accounts receive no AD SIDs.
+
 ## Getting Started
 
 ### Prerequisites

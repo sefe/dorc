@@ -20,26 +20,31 @@ using Lamar.Microsoft.DependencyInjection;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.Negotiate;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Formatters;
-using Microsoft.OpenApi.Models;
 using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using Serilog;
 using Serilog.Extensions.Logging;
 using System.Reflection;
+using System.Security.Claims;
 using System.Text.Json.Serialization;
 
 const string dorcCorsRefDataPolicy = "DOrcCORSRefData";
 const string apiScopeAuthorizationPolicy = "ApiGlobalScopeAuthorizationPolicy";
+const string signalRHubAuthorizationPolicy = "SignalRHubAuthorizationPolicy";
+const string apiApplicationRole = "Dorc.Api.Access";
+const string monitorPublisherApplicationRole = "Dorc.Monitor.Publish";
 
 if (args.Length >= 2 && string.Equals(args[0], "--export-swagger", StringComparison.OrdinalIgnoreCase))
 {
     var swaggerConfig = new ConfigurationBuilder()
         .AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["AppSettings:OAuth2:Authority"] = "https://identityserver:5200",
-            ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc-api-np.manage"
+            ["AppSettings:OAuth2:Authority"] = "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0",
+            ["AppSettings:OAuth2:UiRequestedScopes"] = "openid profile email offline_access api://22222222-2222-2222-2222-222222222222/dorc.manage",
+            ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc.manage"
         })
         .Build();
     var swaggerSettings = new ConfigurationSettings(swaggerConfig);
@@ -59,7 +64,7 @@ if (args.Length >= 2 && string.Equals(args[0], "--export-swagger", StringCompari
             opts.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles;
         });
     swaggerBuilder.Services.AddEndpointsApiExplorer();
-    AddSwaggerGen(swaggerBuilder.Services, swaggerSettings);
+    ApiSwaggerConfiguration.AddSwaggerGen(swaggerBuilder.Services, swaggerSettings, configureOAuth: true);
 
     await using var swaggerApp = swaggerBuilder.Build();
     var swaggerProvider = swaggerApp.Services.GetRequiredService<Swashbuckle.AspNetCore.Swagger.ISwaggerProvider>();
@@ -208,7 +213,9 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
     if (registerOwnReader)
     {
         builder.Services.AddTransient(ctx => ctx.GetService<IUserGroupsReaderFactory>().GetOAuthUserGroupsReader());
-        builder.Services.AddTransient<IClaimsPrincipalReader, OAuthClaimsPrincipalReader>();
+        builder.Services.AddTransient<IClaimsPrincipalReader>(ctx => new OAuthClaimsPrincipalReader(
+            ctx.GetRequiredService<IUserGroupsReaderFactory>().GetOAuthUserGroupsReader(),
+            configurationSettings.GetOAuthOnPremisesAccountClaimType()));
     }
 
     string? authority = configurationSettings.GetOAuthAuthority();
@@ -223,16 +230,8 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
         .AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, options =>
         {
             options.Authority = authority;
-            options.TokenValidationParameters = new()
-            {
-                ValidateIssuer = true,
-                ValidIssuer = authority,
-                ValidateAudience = true,
-                ValidAudience = dorcApiResourceName,
-                ValidateLifetime = true,
-                RoleClaimType = "role",
-                NameClaimType = "name"
-            };
+            options.TokenValidationParameters =
+                OAuthJwtBearerConfiguration.CreateTokenValidationParameters(authority, dorcApiResourceName);
             options.MapInboundClaims = false;
             options.ForwardDefaultSelector = ReferenceTokenSelector.ForwardReferenceToken();
 
@@ -279,36 +278,43 @@ static void ConfigureOAuth(WebApplicationBuilder builder, IConfigurationSettings
 
     builder.Services.AddAuthorization(options =>
     {
-        // Define Authorization Policy (check for required scope [see 'dorcApiScope' constant])
         options.AddPolicy(apiScopeAuthorizationPolicy, policy =>
         {
             policy.RequireAuthenticatedUser();
 
-            // The scope requirement applies to bearer-token requests only. In combined
-            // OAuth+WinAuth mode a Windows-authenticated principal carries no scope claim,
-            // so requiring one unconditionally would deny every Windows user. The
-            // discriminator is the same one the authentication forwarder uses
-            // (HttpContext.GetAuthenticationScheme), so the policy cannot diverge from the
-            // scheme that actually authenticated the request. A request that cannot be
-            // inspected falls back to requiring the scope, so the failure direction is
-            // refusal rather than admission.
-            //
-            // In OAuth-only mode every request is bearer, so this is equivalent to the
-            // RequireClaim it replaces.
             policy.RequireAssertion(context =>
             {
-                if (!registerOwnReader &&
-                    context.Resource is HttpContext httpContext &&
-                    httpContext.GetAuthenticationScheme() != JwtBearerDefaults.AuthenticationScheme)
-                {
-                    return true;
-                }
+                return IsWindowsAuthenticatedRequest(context, registerOwnReader) ||
+                       HasDelegatedApiScope(context.User, dorcApiGlobalScope) ||
+                       context.User.FindAll("roles").Any(c => c.Value == apiApplicationRole);
+            });
+        });
 
-                return context.User.FindAll("scope").Any(c =>
-                    c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(dorcApiGlobalScope));
+        options.AddPolicy(signalRHubAuthorizationPolicy, policy =>
+        {
+            policy.RequireAuthenticatedUser();
+            policy.RequireAssertion(context =>
+            {
+                return IsWindowsAuthenticatedRequest(context, registerOwnReader) ||
+                       HasDelegatedApiScope(context.User, dorcApiGlobalScope) ||
+                       context.User.FindAll("roles").Any(c =>
+                           c.Value == apiApplicationRole || c.Value == monitorPublisherApplicationRole);
             });
         });
     });
+
+    static bool IsWindowsAuthenticatedRequest(AuthorizationHandlerContext context, bool registerOwnReader)
+    {
+        return !registerOwnReader &&
+               context.Resource is HttpContext httpContext &&
+               httpContext.GetAuthenticationScheme() != JwtBearerDefaults.AuthenticationScheme;
+    }
+
+    static bool HasDelegatedApiScope(ClaimsPrincipal user, string requiredScope)
+    {
+        return user.FindAll("scp").Any(claim =>
+            claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(requiredScope));
+    }
 }
 
 static void ConfigureBoth(WebApplicationBuilder builder, IConfigurationSettings configurationSettings, IConfigurationSecretsReader secretsReader)
@@ -331,56 +337,6 @@ static void ConfigureBoth(WebApplicationBuilder builder, IConfigurationSettings 
     });
 }
 
-static void AddSwaggerGen(IServiceCollection services, IConfigurationSettings configurationSettings)
-{
-    string? authority = configurationSettings.GetOAuthAuthority();
-    if (string.IsNullOrWhiteSpace(authority))
-    {
-        authority = "https://identityserver:5200";
-    }
-    string dorcApiGlobalScope = configurationSettings.GetOAuthApiGlobalScope();
-
-    services.AddSwaggerGen(options =>
-    {
-        options.EnableAnnotations();
-        // Always configure OAuth2 for Swagger UI regardless of auth scheme
-        options.AddSecurityDefinition("oauth2", new OpenApiSecurityScheme
-        {
-            Type = SecuritySchemeType.OAuth2,
-            Flows = new OpenApiOAuthFlows
-            {
-                AuthorizationCode = new OpenApiOAuthFlow
-                {
-                    AuthorizationUrl = new Uri($"{authority}/connect/authorize"),
-                    TokenUrl = new Uri($"{authority}/connect/token"),
-                    Scopes = new Dictionary<string, string>
-                    {
-                        { dorcApiGlobalScope, "Access to DORC API" }
-                    }
-                }
-            }
-        });
-
-        options.AddSecurityRequirement(new OpenApiSecurityRequirement
-        {
-            {
-                new OpenApiSecurityScheme
-                {
-                    Reference = new OpenApiReference
-                    {
-                        Type = ReferenceType.SecurityScheme,
-                        Id = "oauth2"
-                    }
-                },
-                new[] { dorcApiGlobalScope }
-            }
-        });
-
-        // Ensure enums are serialized as strings in OpenAPI spec to match JsonStringEnumConverter behavior
-        options.SchemaFilter<EnumSchemaFilter>();
-    });
-}
-
 builder.Services
     .AddControllers(opts =>
     {
@@ -398,7 +354,8 @@ builder.Services
     });
 
 builder.Services.AddEndpointsApiExplorer();
-AddSwaggerGen(builder.Services, configurationSettings);
+var configureSwaggerOAuth = ApiSwaggerConfiguration.ShouldConfigureOAuth(authenticationScheme);
+ApiSwaggerConfiguration.AddSwaggerGen(builder.Services, configurationSettings, configureSwaggerOAuth);
 builder.Services.AddExceptionHandler<DefaultExceptionHandler>()
     .ConfigureHttpJsonOptions(opts => opts.SerializerOptions.PropertyNamingPolicy = null);
 
@@ -545,10 +502,13 @@ app.UseSwaggerUI(c =>
 {
     c.InjectStylesheet("/swagger-dark.css?v=2");
     c.InjectJavascript("/swagger-theme.js?v=2");
-    c.OAuthClientId(configurationSettings.GetOAuthUiClientId());
-    c.OAuthAppName("DORC API");
-    c.OAuthUsePkce();
-    c.OAuthScopes(configurationSettings.GetOAuthApiGlobalScope());
+    if (configureSwaggerOAuth)
+    {
+        c.OAuthClientId(configurationSettings.GetOAuthUiClientId());
+        c.OAuthAppName("DORC API");
+        c.OAuthUsePkce();
+        c.OAuthScopes(ApiSwaggerConfiguration.GetOAuthUiScopes(configurationSettings));
+    }
 });
 app.UseExceptionHandler(_ => { }); // empty lambda is required until https://github.com/dotnet/aspnetcore/issues/51888 is fixed
 app.UseCors(dorcCorsRefDataPolicy);
@@ -572,7 +532,7 @@ var hubEndpointBuilder = app.MapHub<DeploymentsHub>("/hubs/deployments");
 if (authenticationScheme is ConfigAuthScheme.OAuth or ConfigAuthScheme.Both)
 {
     endpointConventionBuilder.RequireAuthorization(apiScopeAuthorizationPolicy);
-    hubEndpointBuilder.RequireAuthorization(apiScopeAuthorizationPolicy);
+    hubEndpointBuilder.RequireAuthorization(signalRHubAuthorizationPolicy);
 }
 else
 {

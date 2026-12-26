@@ -13,7 +13,8 @@ const mockUserManager = {
   settings: {
     authority: 'https://idp.sefe.test',
     client_id: 'dorc-web-ui',
-    scope: 'openid profile dorc-api.manage'
+    scope:
+      'openid profile email offline_access api://22222222-2222-2222-2222-222222222222/dorc.manage'
   },
   events: {
     addUserLoaded: vi.fn((cb: (u: unknown) => void) => {

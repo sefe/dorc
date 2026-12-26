@@ -5,6 +5,7 @@
     <DirectoryRef Id="PropertyValueCreationDir">
       <Component Id="PropertyValueCreationConfigSetup" DiskId="1" KeyPath="yes" Guid="{5124BF8F-EE70-40B1-8D00-0AE183C202A8}">
         <Json:JsonFile Id="PropertyValueCreationBuildConfigDorcApiUrl" ElementPath="$.DorcApi.BaseUrl" Value="[DEPLOYAPI.ENDPOINT]" File="[#PropertyValueCreationConfig]" />
+        <Json:JsonFile Id="PropertyValueCreationDorcApiAuthority" ElementPath="$.DorcApi.Authority" Value="[DORC.OAUTH.AUTHORITY]" File="[#PropertyValueCreationConfig]" />
         <Json:JsonFile Id="PropertyValueCreationEnvBuildConfigDorcApiClientId" ElementPath="$.DorcApi.ClientId" Value="[DORC.API.CLIENTID]" File="[#PropertyValueCreationConfig]" />
         <Json:JsonFile Id="PropertyValueCreationCopyEnvBuildConfigDorcApiClientSecret" ElementPath="$.DorcApi.ClientSecret" Value="[DORC.API.CLIENTSECRET]" File="[#PropertyValueCreationConfig]" />
         <Json:JsonFile Id="PropertyValueCreationCopyEnvBuildConfigDorcApiScope" ElementPath="$.DorcApi.Scope" Value="[DORC.API.SCOPE]" File="[#PropertyValueCreationConfig]" />

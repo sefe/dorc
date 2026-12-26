@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Dorc.ApiModel;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,6 +44,35 @@ public class RefDataEnvironmentsDetailsControllerTests
         winAuthClient.DefaultRequestHeaders.Add("X-Test-Win-User", @"SEFE\svc-dorc-win");
         var winEnvResp = await winAuthClient.GetAsync("/RefDataEnvironments");
         Assert.AreEqual(HttpStatusCode.OK, winEnvResp.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task SwaggerUsesEntraAuthorizationCodeEndpointsAndConfiguredApiScope()
+    {
+        using var client = _fixture.HostFactory.CreateClient();
+        using var response = await client.GetAsync("/swagger/v1/swagger.json");
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var authorizationCode = document.RootElement
+            .GetProperty("components")
+            .GetProperty("securitySchemes")
+            .GetProperty("oauth2")
+            .GetProperty("flows")
+            .GetProperty("authorizationCode");
+
+        Assert.AreEqual(
+            "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/authorize",
+            authorizationCode.GetProperty("authorizationUrl").GetString());
+        Assert.AreEqual(
+            "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token",
+            authorizationCode.GetProperty("tokenUrl").GetString());
+        Assert.IsTrue(authorizationCode.GetProperty("scopes")
+            .TryGetProperty("api://22222222-2222-2222-2222-222222222222/dorc.manage", out _));
+        Assert.AreEqual(
+            "api://22222222-2222-2222-2222-222222222222/dorc.manage",
+            document.RootElement.GetProperty("security")[0]
+                .GetProperty("oauth2")[0].GetString());
     }
 
     [TestMethod]
