@@ -89,6 +89,7 @@ public sealed partial class DeploymentDefinitions(IDeploymentContextFactory fact
             if (!canModify(projectId)) throw new UnauthorizedAccessException();
             var before = Read(context, projectId);
             RequireRevision(expectedRevision, before.Revision);
+            EnvironmentTemplatesPersistentSource.PrepareProjectTemplatesForDeletion(context, projectId, project.Name);
             Record(context, before, new RefDataApiModel
             { Project = before.Project, Components = [], Revision = Hash(before.Revision + ":deleted") }, actor, "Project.Delete");
             project.Components.Clear();

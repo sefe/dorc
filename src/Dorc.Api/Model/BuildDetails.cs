@@ -34,7 +34,7 @@ namespace Dorc.Api.Model
         // Catalog-mode. The sentinel keeps RequestService.CheckRequest's
         // ArtefactsUrl-fallback bypassed (it only fires on empty URLs) and
         // routes the request to CatalogDeployableBuild via the factory.
-        public const string CatalogSentinel = "dorc-catalog://";
+        public const string CatalogSentinel = CatalogSentinels.CatalogSchemePrefix;
 
         private BuildType GetBuildType(string url)
         {

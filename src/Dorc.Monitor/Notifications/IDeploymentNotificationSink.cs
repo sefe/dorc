@@ -4,6 +4,10 @@ namespace Dorc.Monitor.Notifications
 {
     internal interface IDeploymentNotificationSink
     {
+        bool IsActive => true;
+
+        bool UsesTeamsChannel => false;
+
         Task NotifyRequestCompletedAsync(
             DeploymentRequestApiModel request,
             string finalStatus,

@@ -91,6 +91,12 @@ export class EnvDeployments extends PageEnvBase {
               ${this.applyingNewFilter
                 ? html` <div class="small-loader"></div>`
                 : html``}
+              <a
+                href="/deployment-definitions"
+                style="margin-left: var(--lumo-space-m); font-size: var(--lumo-font-size-s); color: var(--dorc-link-color);"
+              >
+                View Deployment Definitions &amp; Snapshots
+              </a>
             </vaadin-details>
             <vaadin-grid
               .items="${this.deployments ?? []}"

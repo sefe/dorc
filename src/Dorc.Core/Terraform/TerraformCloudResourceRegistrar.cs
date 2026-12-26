@@ -29,36 +29,235 @@ namespace Dorc.Core.Terraform
     /// infrastructure already exists, so every failure here is logged and
     /// swallowed rather than failing a completed deployment.
     /// </summary>
-    public class TerraformCloudResourceRegistrar
+    public class TerraformCloudResourceRegistrar : ITerraformCloudResourceRegistrar
     {
         private readonly ILogger logger;
         private readonly ICloudResourcesPersistentSource _cloudResourcesPersistentSource;
         private readonly ICloudResourceAuditPersistentSource _cloudResourceAuditPersistentSource;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IDatabasesPersistentSource _databasesPersistentSource;
+        private readonly IRequestsPersistentSource? _requestsPersistentSource;
 
         public TerraformCloudResourceRegistrar(
             ILogger logger,
             ICloudResourcesPersistentSource cloudResourcesPersistentSource,
             ICloudResourceAuditPersistentSource cloudResourceAuditPersistentSource,
             IEnvironmentsPersistentSource environmentsPersistentSource,
-            IDatabasesPersistentSource databasesPersistentSource)
+            IDatabasesPersistentSource databasesPersistentSource,
+            IRequestsPersistentSource? requestsPersistentSource = null)
         {
             this.logger = logger;
             _cloudResourcesPersistentSource = cloudResourcesPersistentSource;
             _cloudResourceAuditPersistentSource = cloudResourceAuditPersistentSource;
             _environmentsPersistentSource = environmentsPersistentSource;
             _databasesPersistentSource = databasesPersistentSource;
+            _requestsPersistentSource = requestsPersistentSource;
+        }
+
+        public void DeregisterEnvironmentResources(int environmentId, int? deploymentResultId = null)
+        {
+            if (environmentId <= 0 || _requestsPersistentSource is null)
+            {
+                return;
+            }
+
+            _cloudResourcesPersistentSource.ExecuteMutation(() =>
+            {
+                var scopedProvenance = _requestsPersistentSource.GetTerraformInventoryForEnvironment(environmentId, deploymentResultId)
+                    ?? Array.Empty<TerraformInventoryProvenanceApiModel>();
+                var allEnvironmentProvenance = deploymentResultId.HasValue
+                    ? (_requestsPersistentSource.GetTerraformInventoryForEnvironment(environmentId, null)
+                        ?? Array.Empty<TerraformInventoryProvenanceApiModel>())
+                    : scopedProvenance;
+
+                var usedFallback = deploymentResultId.HasValue && scopedProvenance.Count == 0;
+                int? fallbackComponentId = null;
+                string? fallbackProjectName = null;
+                IReadOnlyList<TerraformInventoryProvenanceApiModel> provenanceRows;
+                if (usedFallback)
+                {
+                    (fallbackComponentId, fallbackProjectName) = ResolveComponentAndProjectForResult(deploymentResultId!.Value);
+                    if (fallbackComponentId.HasValue && !string.IsNullOrWhiteSpace(fallbackProjectName))
+                    {
+                        provenanceRows = _requestsPersistentSource.GetTerraformInventoryProvenanceForComponent(
+                                environmentId,
+                                fallbackComponentId.Value,
+                                fallbackProjectName)
+                            ?? Array.Empty<TerraformInventoryProvenanceApiModel>();
+                    }
+                    else
+                    {
+                        provenanceRows = Array.Empty<TerraformInventoryProvenanceApiModel>();
+                        if (allEnvironmentProvenance.Count > 0)
+                        {
+                            logger.LogWarning(
+                                "Skipping Terraform resource deregistration fallback for environment {EnvironmentId} result {DeploymentResultId}: component or project identity could not be resolved from provenance, result, or receipt.",
+                                environmentId,
+                                deploymentResultId.Value);
+                        }
+                    }
+                }
+                else
+                {
+                    provenanceRows = scopedProvenance;
+                }
+
+                if (provenanceRows.Count == 0)
+                {
+                    return 0;
+                }
+
+                var remainingSameEnvProvenance = deploymentResultId.HasValue
+                    ? allEnvironmentProvenance
+                        .Where(p => !provenanceRows.Any(scoped =>
+                            scoped.ComponentId == p.ComponentId &&
+                            scoped.CloudResourceId == p.CloudResourceId &&
+                            scoped.DatabaseId == p.DatabaseId &&
+                            scoped.FirstSeenResultId == p.FirstSeenResultId &&
+                            scoped.LastSeenResultId == p.LastSeenResultId))
+                        .ToList()
+                    : new List<TerraformInventoryProvenanceApiModel>();
+
+                var retainedCloudResourceIds = remainingSameEnvProvenance
+                    .Select(p => p.CloudResourceId)
+                    .Where(id => id > 0)
+                    .ToHashSet();
+
+                var retainedDatabaseIds = remainingSameEnvProvenance
+                    .Where(p => p.DatabaseId.HasValue && p.DatabaseId.Value > 0)
+                    .Select(p => p.DatabaseId!.Value)
+                    .ToHashSet();
+
+                var cloudResourceIds = provenanceRows
+                    .Select(p => p.CloudResourceId)
+                    .Where(id => id > 0 && !retainedCloudResourceIds.Contains(id))
+                    .ToHashSet();
+
+                var databaseIds = provenanceRows
+                    .Where(p => p.DatabaseId.HasValue && p.DatabaseId.Value > 0 && !retainedDatabaseIds.Contains(p.DatabaseId.Value))
+                    .Select(p => p.DatabaseId!.Value)
+                    .ToHashSet();
+
+                var detachResultId = usedFallback ? null : deploymentResultId;
+                DetachResources(environmentId, detachResultId, cloudResourceIds, databaseIds);
+
+                if (!usedFallback)
+                {
+                    _requestsPersistentSource.DeleteTerraformInventoryProvenance(environmentId, deploymentResultId);
+                }
+                else
+                {
+                    _requestsPersistentSource.DeleteTerraformInventoryProvenanceForComponent(
+                        environmentId,
+                        fallbackComponentId!.Value,
+                        fallbackProjectName);
+                }
+
+                return 0;
+            });
+        }
+
+        private (int? ComponentId, string? ProjectName) ResolveComponentAndProjectForResult(int deploymentResultId)
+        {
+            var result = _requestsPersistentSource!.GetDeploymentResults(deploymentResultId);
+            if (result is not null && result.ComponentId > 0)
+            {
+                string? projectName = null;
+                if (result.RequestId > 0)
+                {
+                    projectName = _requestsPersistentSource.GetRequest(result.RequestId)?.Project;
+                }
+
+                if (string.IsNullOrWhiteSpace(projectName))
+                {
+                    projectName = _requestsPersistentSource.GetTerraformDeploymentReceipt(deploymentResultId)?.ProjectName;
+                }
+
+                return (result.ComponentId, string.IsNullOrWhiteSpace(projectName) ? null : projectName.Trim());
+            }
+
+            var receipt = _requestsPersistentSource!.GetTerraformDeploymentReceipt(deploymentResultId);
+            if (receipt is not null && receipt.ComponentId > 0)
+            {
+                var projectName = string.IsNullOrWhiteSpace(receipt.ProjectName) ? null : receipt.ProjectName.Trim();
+                return (receipt.ComponentId, projectName);
+            }
+
+            return (null, null);
+        }
+
+        private void DetachResources(
+            int environmentId,
+            int? deploymentResultId,
+            HashSet<int> cloudResourceIds,
+            HashSet<int> databaseIds)
+        {
+            var exceptions = new List<Exception>();
+
+            foreach (var cloudResourceId in cloudResourceIds)
+            {
+                try
+                {
+                    _cloudResourcesPersistentSource.DetachAndDeleteIfOrphaned(
+                        cloudResourceId,
+                        environmentId,
+                        deploymentResultId);
+                }
+                catch (Exception ex)
+                {
+                    exceptions.Add(ex);
+                    logger.LogWarning(ex,
+                        "Could not deregister cloud resource {CloudResourceId} from environment {EnvironmentId}.",
+                        cloudResourceId, environmentId);
+                }
+            }
+
+            foreach (var databaseId in databaseIds)
+            {
+                try
+                {
+                    _databasesPersistentSource.DetachAndDeleteDatabaseIfOrphaned(
+                        environmentId,
+                        databaseId,
+                        deploymentResultId);
+                }
+                catch (Exception ex)
+                {
+                    exceptions.Add(ex);
+                    logger.LogWarning(ex,
+                        "Could not deregister database {DatabaseId} from environment {EnvironmentId}.",
+                        databaseId, environmentId);
+                }
+            }
+
+            if (exceptions.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to deregister one or more resources for environment {environmentId}.",
+                    exceptions[0]);
+            }
         }
 
         public TerraformRegistrationOutcome RegisterAppliedResources(string appliedResourcesFilePath, string environmentName, string username,
             int? deploymentResultId = null)
         {
-            if (string.IsNullOrWhiteSpace(appliedResourcesFilePath) || !File.Exists(appliedResourcesFilePath))
+            if (string.IsNullOrWhiteSpace(appliedResourcesFilePath))
+                return new TerraformRegistrationOutcome();
+            var fullPath = Path.GetFullPath(appliedResourcesFilePath);
+            var directory = Path.GetDirectoryName(fullPath);
+            var fileName = Path.GetFileName(fullPath);
+            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(fileName))
+                return new TerraformRegistrationOutcome();
+            var dirInfo = new DirectoryInfo(directory);
+            if (!dirInfo.Exists)
+                return new TerraformRegistrationOutcome();
+            var fileInfo = dirInfo.EnumerateFiles(fileName).FirstOrDefault();
+            if (fileInfo is null)
                 return new TerraformRegistrationOutcome();
             try
             {
-                return RegisterSnapshot(File.ReadAllText(appliedResourcesFilePath), environmentName, username, deploymentResultId);
+                using var reader = fileInfo.OpenText();
+                return RegisterSnapshot(reader.ReadToEnd(), environmentName, username, deploymentResultId);
             }
             catch (Exception ex)
             {

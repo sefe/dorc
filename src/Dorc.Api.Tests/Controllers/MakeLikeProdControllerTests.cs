@@ -12,11 +12,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using System.Runtime.Versioning;
 using System.Security.Claims;
 
 namespace Dorc.Api.Tests.Controllers
 {
     [TestClass]
+    [SupportedOSPlatform("windows")]
     public class MakeLikeProdControllerTests
     {
         private ILogger<MakeLikeProdController> _logger;
@@ -78,7 +80,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_SetsAllRequestIdsVariable_WithSingleJobRequest()
+        public async Task Put_SetsAllRequestIdsVariable_WithSingleJobRequest()
         {
             // Arrange
             var targetEnv = "TestEnv";
@@ -113,21 +115,21 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
 
             // Act
-            var result = _controller.Put(mlpRequest);
+            var result = await _controller.Put(mlpRequest);
 
             // Assert
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(request =>
                     request.Project == "TestProject" &&
                     request.Environment == targetEnv &&
                     request.BuildUrl == "http://build.url"),
-                _user);
+                _user, Arg.Any<CancellationToken>());
             _requestSubmitter.DidNotReceiveWithAnyArgs().SubmitRequest(
                 default!, default!, default!, default!, default!, default!, default!);
             _variableResolver.Received(1).SetPropertyValue("StartingRequestId", "12345");
@@ -135,7 +137,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_MarksAllRequestDerivedVariablesAsRequestSupplied()
+        public async Task Put_MarksAllRequestDerivedVariablesAsRequestSupplied()
         {
             var request = new MakeLikeProdRequest
             {
@@ -155,7 +157,7 @@ namespace Dorc.Api.Tests.Controllers
                 .Returns(Array.Empty<BundledRequestsApiModel>());
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
 
-            _controller.Put(request);
+            await _controller.Put(request);
 
             _variableResolver.Received(1)
                 .SetRequestSuppliedPropertyValue("DataBackup", request.DataBackup);
@@ -172,7 +174,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_SetsAllRequestIdsVariable_WithMultipleRequests()
+        public async Task Put_SetsAllRequestIdsVariable_WithMultipleRequests()
         {
             // Arrange
             var targetEnv = "TestEnv";
@@ -237,15 +239,15 @@ namespace Dorc.Api.Tests.Controllers
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
             
             // First job request returns 12345
-            _requestService.CreateRequest(
+            _requestService.CreateRequestAsync(
                     Arg.Is<RequestDto>(request => request.Project == "TestProject1"),
-                    Arg.Any<ClaimsPrincipal>())
+                    Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12345 });
             
             // Second job request returns 12346
-            _requestService.CreateRequest(
+            _requestService.CreateRequestAsync(
                     Arg.Is<RequestDto>(request => request.Project == "TestProject2"),
-                    Arg.Any<ClaimsPrincipal>())
+                    Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12346 });
             
             // CopyEnvBuild returns two request IDs
@@ -257,7 +259,7 @@ namespace Dorc.Api.Tests.Controllers
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
 
             // Act
-            var result = _controller.Put(mlpRequest);
+            var result = await _controller.Put(mlpRequest);
 
             // Assert
             _variableResolver.Received(1).SetPropertyValue("StartingRequestId", "12345");
@@ -265,7 +267,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_DoesNotSetAllRequestIds_WhenNoRequestsCreated()
+        public async Task Put_DoesNotSetAllRequestIds_WhenNoRequestsCreated()
         {
             // Arrange
             var targetEnv = "TestEnv";
@@ -286,7 +288,7 @@ namespace Dorc.Api.Tests.Controllers
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
 
             // Act
-            var result = _controller.Put(mlpRequest);
+            var result = await _controller.Put(mlpRequest);
 
             // Assert
             _variableResolver.DidNotReceive().SetPropertyValue("StartingRequestId", Arg.Any<string>());
@@ -294,7 +296,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_ResolvesAllRequestIdsPlaceholder_InRequestDetails()
+        public async Task Put_ResolvesAllRequestIdsPlaceholder_InRequestDetails()
         {
             // Arrange
             var targetEnv = "TestEnv";
@@ -346,7 +348,7 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             // Return the literal $AllRequestIds$ since it's not resolved yet
@@ -360,7 +362,7 @@ namespace Dorc.Api.Tests.Controllers
             });
 
             // Act
-            var result = _controller.Put(mlpRequest);
+            var result = await _controller.Put(mlpRequest);
 
             // Assert
             // Verify that UpdateRequestDetails was called with the resolved value
@@ -368,7 +370,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_AddsAllRequestIdsProperty_EvenWhenNoPlaceholderPresent()
+        public async Task Put_AddsAllRequestIdsProperty_EvenWhenNoPlaceholderPresent()
         {
             // Arrange
             var targetEnv = "TestEnv";
@@ -414,7 +416,7 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
@@ -427,7 +429,7 @@ namespace Dorc.Api.Tests.Controllers
             });
 
             // Act
-            var result = _controller.Put(mlpRequest);
+            var result = await _controller.Put(mlpRequest);
 
             // Assert
             // Verify that UpdateRequestDetails WAS called to add AllRequestIds property
@@ -436,7 +438,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_AddsAllRequestIdsProperty_ToAllRequestsInBundle()
+        public async Task Put_AddsAllRequestIdsProperty_ToAllRequestsInBundle()
         {
             // Arrange
             var targetEnv = "TestEnv";
@@ -504,13 +506,13 @@ namespace Dorc.Api.Tests.Controllers
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
 
-            _requestService.CreateRequest(
+            _requestService.CreateRequestAsync(
                     Arg.Is<RequestDto>(request => request.Project == "TestProject1"),
-                    Arg.Any<ClaimsPrincipal>())
+                    Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12345 });
-            _requestService.CreateRequest(
+            _requestService.CreateRequestAsync(
                     Arg.Is<RequestDto>(request => request.Project == "TestProject2"),
-                    Arg.Any<ClaimsPrincipal>())
+                    Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12346 });
 
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
@@ -529,7 +531,7 @@ namespace Dorc.Api.Tests.Controllers
             });
 
             // Act
-            var result = _controller.Put(mlpRequest);
+            var result = await _controller.Put(mlpRequest);
 
             // Assert
             // Verify that UpdateRequestDetails was called for BOTH requests with AllRequestIds containing both IDs
@@ -540,7 +542,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_DoesNotDuplicateAllRequestIdsProperty_WhenAlreadyPresent()
+        public async Task Put_DoesNotDuplicateAllRequestIdsProperty_WhenAlreadyPresent()
         {
             // Arrange
             var targetEnv = "TestEnv";
@@ -589,7 +591,7 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, targetEnv).Returns(true);
             _environmentsPersistentSource.GetEnvironment(targetEnv).Returns(new EnvironmentApiModel { EnvironmentIsProd = false });
             _bundledRequestsPersistentSource.GetRequestsForBundle(bundleName).Returns(bundledRequests);
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 12345 });
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
             _variableResolver.GetPropertyValue(Arg.Any<string>()).Returns(new VariableValue { Value = "test", Type = typeof(string) });
@@ -602,7 +604,7 @@ namespace Dorc.Api.Tests.Controllers
             });
 
             // Act
-            var result = _controller.Put(mlpRequest);
+            var result = await _controller.Put(mlpRequest);
 
             // Assert
             // Verify that UpdateRequestDetails was NOT called since AllRequestIds property already exists
@@ -610,7 +612,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_Returns403WithEnvironmentAndOwner_WhenUserHasNeitherWriteNorOwner()
+        public async Task Put_Returns403WithEnvironmentAndOwner_WhenUserHasNeitherWriteNorOwner()
         {
             var mlpRequest = new MakeLikeProdRequest
             {
@@ -633,7 +635,7 @@ namespace Dorc.Api.Tests.Controllers
             _securityPrivilegesChecker.CanModifyEnvironment(_user, "Endur DV 10").Returns(false);
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "Endur DV 10").Returns(false);
 
-            var result = _controller.Put(mlpRequest) as ObjectResult;
+            var result = await _controller.Put(mlpRequest) as ObjectResult;
 
             Assert.IsNotNull(result);
             Assert.AreEqual(StatusCodes.Status403Forbidden, result.StatusCode);
@@ -643,7 +645,7 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_AllowsBundleRequest_WhenUserHasWriteOnNonProdEnvironment()
+        public async Task Put_AllowsBundleRequest_WhenUserHasWriteOnNonProdEnvironment()
         {
             var mlpRequest = new MakeLikeProdRequest
             {
@@ -664,14 +666,14 @@ namespace Dorc.Api.Tests.Controllers
             _bundledRequestsPersistentSource.GetRequestsForBundle("EndurMLPMini").Returns(new List<BundledRequestsApiModel>());
             _claimsPrincipalReader.GetUserEmail(_user).Returns("testuser@example.com");
 
-            var result = _controller.Put(mlpRequest) as OkObjectResult;
+            var result = await _controller.Put(mlpRequest) as OkObjectResult;
 
             Assert.IsNotNull(result);
             Assert.AreEqual(StatusCodes.Status200OK, result.StatusCode);
         }
 
         [TestMethod]
-        public void Put_Returns403_WhenTargetEnvironmentIsProduction()
+        public async Task Put_Returns403_WhenTargetEnvironmentIsProduction()
         {
             var mlpRequest = new MakeLikeProdRequest
             {
@@ -689,7 +691,7 @@ namespace Dorc.Api.Tests.Controllers
                 });
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "Endur PROD").Returns(true);
 
-            var result = _controller.Put(mlpRequest) as ObjectResult;
+            var result = await _controller.Put(mlpRequest) as ObjectResult;
 
             Assert.IsNotNull(result);
             Assert.AreEqual(StatusCodes.Status403Forbidden, result.StatusCode);
@@ -699,15 +701,88 @@ namespace Dorc.Api.Tests.Controllers
         }
 
         [TestMethod]
-        public void Put_ValidatesInputsTargetEnvNullPropertiesAndFailedCreateRequest()
+        public async Task Put_RejectsBlockedEphemeralEnvironmentAndReservedLifecycleProperties()
         {
-            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(null!)).StatusCode);
-            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(new MakeLikeProdRequest { TargetEnv = "", BundleName = "B1" })).StatusCode);
-            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(new MakeLikeProdRequest { TargetEnv = "Env1", BundleName = " " })).StatusCode);
+            _environmentsPersistentSource.GetEnvironment("eph-prov")
+                .Returns(new EnvironmentApiModel
+                {
+                    EnvironmentName = "eph-prov",
+                    IsEphemeral = true,
+                    EphemeralState = EphemeralEnvironmentStates.Provisioning
+                });
+
+            var conflictActionResult = await _controller.Put(new MakeLikeProdRequest
+            {
+                TargetEnv = "eph-prov",
+                BundleName = "TestBundle",
+                BundleProperties = new List<RequestProperty>()
+            });
+            Assert.IsInstanceOfType(conflictActionResult, typeof(ConflictObjectResult));
+            var conflictResult = (ConflictObjectResult)conflictActionResult;
+            Assert.AreEqual(StatusCodes.Status409Conflict, conflictResult.StatusCode);
+
+            _environmentsPersistentSource.GetEnvironment("TestEnv")
+                .Returns(new EnvironmentApiModel { EnvironmentName = "TestEnv", EnvironmentIsProd = false });
+            _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "TestEnv").Returns(true);
+            _bundledRequestsPersistentSource.GetRequestsForBundle("TestBundle")
+                .Returns(Array.Empty<BundledRequestsApiModel>());
+
+            var badBundlePropActionResult = await _controller.Put(new MakeLikeProdRequest
+            {
+                TargetEnv = "TestEnv",
+                BundleName = "TestBundle",
+                BundleProperties = new List<RequestProperty>
+                {
+                    new() { PropertyName = TerraformDestroyOperationConstants.EphemeralTargetStatePropertyName, PropertyValue = "Ready" }
+                }
+            });
+            Assert.IsInstanceOfType(badBundlePropActionResult, typeof(BadRequestObjectResult));
+            var badBundlePropResult = (BadRequestObjectResult)badBundlePropActionResult;
+            Assert.AreEqual(StatusCodes.Status400BadRequest, badBundlePropResult.StatusCode);
+
+            var jobWithReservedProp = new RequestDto
+            {
+                Project = "TestProject",
+                BuildUrl = "http://build.url",
+                BuildText = "Build 1.0",
+                Components = new List<string> { "Component1" },
+                RequestProperties = new List<RequestProperty>
+                {
+                    new() { PropertyName = TerraformDestroyOperationConstants.PropertyName, PropertyValue = "Destroy" }
+                }
+            };
+            _bundledRequestsPersistentSource.GetRequestsForBundle("TestBundle")
+                .Returns(new List<BundledRequestsApiModel>
+                {
+                    new()
+                    {
+                        Type = BundledRequestType.JobRequest,
+                        Request = System.Text.Json.JsonSerializer.Serialize(jobWithReservedProp),
+                        Sequence = 1
+                    }
+                });
+
+            var badJobPropActionResult = await _controller.Put(new MakeLikeProdRequest
+            {
+                TargetEnv = "TestEnv",
+                BundleName = "TestBundle",
+                BundleProperties = new List<RequestProperty>()
+            });
+            Assert.IsInstanceOfType(badJobPropActionResult, typeof(BadRequestObjectResult));
+            var badJobPropResult = (BadRequestObjectResult)badJobPropActionResult;
+            Assert.AreEqual(StatusCodes.Status400BadRequest, badJobPropResult.StatusCode);
+        }
+
+        [TestMethod]
+        public async Task Put_ValidatesInputsTargetEnvNullPropertiesAndFailedCreateRequest()
+        {
+            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)await _controller.Put(null!)).StatusCode);
+            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)await _controller.Put(new MakeLikeProdRequest { TargetEnv = "", BundleName = "B1" })).StatusCode);
+            Assert.AreEqual(400, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)await _controller.Put(new MakeLikeProdRequest { TargetEnv = "Env1", BundleName = " " })).StatusCode);
 
             _environmentsPersistentSource.GetEnvironment("MissingEnv").Returns((EnvironmentApiModel)null!);
             _securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(_user, "MissingEnv").Returns(true);
-            Assert.AreEqual(404, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)_controller.Put(new MakeLikeProdRequest { TargetEnv = "MissingEnv", BundleName = "B1" })).StatusCode);
+            Assert.AreEqual(404, ((Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)await _controller.Put(new MakeLikeProdRequest { TargetEnv = "MissingEnv", BundleName = "B1" })).StatusCode);
 
             _environmentsPersistentSource.GetEnvironment("Env1").Returns(new EnvironmentApiModel { EnvironmentName = "Env1", EnvironmentIsProd = false });
             _securityPrivilegesChecker.CanModifyEnvironment(_user, "Env1").Returns(true);
@@ -737,10 +812,10 @@ namespace Dorc.Api.Tests.Controllers
                     Sequence = 1
                 }
             });
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 0, Status = "Failed to submit" });
 
-            var failResult = _controller.Put(new MakeLikeProdRequest
+            var failResult = await _controller.Put(new MakeLikeProdRequest
             {
                 TargetEnv = "Env1",
                 BundleName = "FailBundle",
@@ -764,12 +839,12 @@ namespace Dorc.Api.Tests.Controllers
                     Sequence = 2
                 }
             });
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 9001, Status = "Pending" });
             _requestSubmitter.CopyEnvBuildAllComponents("SrcEnv", "Env1", "TestProj", _user)
                 .Returns(new List<int> { 9002 });
 
-            var okResult = _controller.Put(new MakeLikeProdRequest
+            var okResult = await _controller.Put(new MakeLikeProdRequest
             {
                 TargetEnv = "Env1",
                 BundleName = "CopyAllBundle",

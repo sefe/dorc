@@ -7,7 +7,7 @@ namespace Dorc.Monitor
 {
     internal interface ITerraformDispatcher
     {
-        bool Dispatch(
+        Task<bool> DispatchAsync(
             ComponentApiModel component,
             DeploymentResultApiModel deploymentResult,
             IDictionary<string, VariableValue> properties,

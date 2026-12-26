@@ -178,15 +178,32 @@ namespace Dorc.Api.Controllers
                     ? _artefactResolver.GetComponents(projectId)
                     : _artefactResolver.GetComponents(projectId, parentId);
 
+                var projectComponentLookup = (_projectsPersistentSource.GetComponentsForProject(projectId)
+                        ?? Array.Empty<ComponentApiModel>())
+                    .Where(c => c?.ComponentId != null)
+                    .GroupBy(c => c.ComponentId!.Value)
+                    .ToDictionary(g => g.Key, g => g.First());
+
                 var output = comps
-                    .Select(component => new DeployComponentDto
+                    .Select(component =>
                     {
-                        Id = component.Id,
-                        Name = component.Name,
-                        NumOfChildren = component.NumOfChildren,
-                        IsEnabled = component.IsEnabled,
-                        Description = component.Description,
-                        ParentId = component.ParentId
+                        projectComponentLookup.TryGetValue(component.Id, out var details);
+                        return new DeployComponentDto
+                        {
+                            Id = component.Id,
+                            Name = component.Name,
+                            NumOfChildren = component.NumOfChildren,
+                            IsEnabled = component.IsEnabled,
+                            Description = component.Description,
+                            ParentId = component.ParentId,
+                            ComponentType = details?.ComponentType ?? ComponentType.PowerShell,
+                            TerraformSourceType = details?.TerraformSourceType ?? TerraformSourceType.SharedFolder,
+                            ArtifactMode = details != null
+                                ? DeploymentPlans.DeploymentArtifactResolver.ResolveComponentArtifactMode(details)
+                                : DeploymentArtifactMode.OptionalBuild,
+                            TerraformTemplateName = details?.TerraformTemplateName,
+                            TerraformTemplateVersion = details?.TerraformTemplateVersion
+                        };
                     }).ToList();
 
                 return Ok(output);
@@ -261,6 +278,12 @@ namespace Dorc.Api.Controllers
                         $"Forbidden request to {deploymentRequest.EnvironmentName} from {username}");
                 }
 
+                var targetEnvironment = _environmentsPersistentSource.GetEnvironment(deploymentRequest.EnvironmentName);
+                if (IsEphemeralRequestBlockedForRestartOrResume(targetEnvironment, deploymentRequest.RequestDetails))
+                {
+                    return Conflict("Cannot submit deployments to an ephemeral environment that is tearing down or torn down.");
+                }
+
                 if (deploymentRequest.Status == DeploymentRequestStatus.Restarting.ToString())
                 {
                     return StatusCode(StatusCodes.Status200OK,
@@ -279,7 +302,8 @@ namespace Dorc.Api.Controllers
                     _log.LogWarning(ex, "Failed to archive attempt for request {RequestId} before restart", requestId);
                 }
 
-                // Always update status to Restarting so the Monitor picks it up
+                // Restore ephemeral lifecycle state before marking Restarting so the Monitor sees the active state
+                TryRestoreEphemeralLifecycleStateOnRetry(targetEnvironment, deploymentRequest.RequestDetails);
                 _requestsPersistentSource.UpdateRequestStatus(
                     requestId,
                     DeploymentRequestStatus.Restarting,
@@ -571,6 +595,12 @@ namespace Dorc.Api.Controllers
                         $"Forbidden request to {deploymentRequest.EnvironmentName}");
                 }
 
+                var targetEnvironment = _environmentsPersistentSource.GetEnvironment(deploymentRequest.EnvironmentName);
+                if (IsEphemeralRequestBlockedForRestartOrResume(targetEnvironment, deploymentRequest.RequestDetails))
+                {
+                    return Conflict("Cannot submit deployments to an ephemeral environment that is tearing down or torn down.");
+                }
+
                 // Only Paused requests can be resumed
                 if (deploymentRequest.Status != DeploymentRequestStatus.Paused.ToString())
                 {
@@ -578,6 +608,7 @@ namespace Dorc.Api.Controllers
                         $"Only Paused requests can be resumed. Current status: {deploymentRequest.Status}");
                 }
 
+                TryRestoreEphemeralLifecycleStateOnRetry(targetEnvironment, deploymentRequest.RequestDetails);
                 _requestsPersistentSource.UpdateRequestStatus(requestId, DeploymentRequestStatus.Pending);
 
                 var updated = _requestsPersistentSource.GetRequestForUser(requestId, User) ?? deploymentRequest;
@@ -608,7 +639,7 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(RequestStatusDto))]
         [SwaggerResponse(StatusCodes.Status403Forbidden, Type = typeof(string))]
         [HttpPost]
-        public IActionResult Post([FromBody] RequestDto requestDto)
+        public async Task<IActionResult> Post([FromBody] RequestDto requestDto, CancellationToken cancellationToken = default)
         {
             try
             {
@@ -628,10 +659,35 @@ namespace Dorc.Api.Controllers
                     return BadRequest("Environment name must be provided.");
                 }
 
+                if (requestDto.RequestProperties != null)
+                {
+                    var reservedProperty = requestDto.RequestProperties
+                        .FirstOrDefault(p => TerraformDestroyOperationConstants.IsReservedLifecycleProperty(p?.PropertyName));
+                    if (reservedProperty != null)
+                    {
+                        return BadRequest($"Request property '{reservedProperty.PropertyName}' is reserved for internal lifecycle operations.");
+                    }
+                }
+
                 var environment = _environmentsPersistentSource.GetEnvironment(requestDto.Environment);
                 if (environment == null)
                 {
                     return BadRequest($"Environment '{requestDto.Environment}' does not exist.");
+                }
+
+                if (IsEphemeralEnvironmentBlockedForDeployments(environment))
+                {
+                    return Conflict($"Cannot submit deployments to ephemeral environment '{environment.EnvironmentName}' while it is in '{environment.EphemeralState}' state.");
+                }
+
+                if (environment.IsEphemeral)
+                {
+                    requestDto.RequestProperties ??= new List<RequestProperty>();
+                    requestDto.RequestProperties.Add(new RequestProperty
+                    {
+                        PropertyName = TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName,
+                        PropertyValue = environment.EnvironmentId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    });
                 }
 
                 if (requestDto.Components != null && requestDto.Components.Any())
@@ -655,7 +711,8 @@ namespace Dorc.Api.Controllers
                 if (!canModifyEnv)
                 {
                     string username = _claimsPrincipalReader.GetUserFullDomainName(User);
-                    _log.LogInformation($"Forbidden request to {requestDto.Environment} from {username}");
+                    var sanitizedEnv = requestDto.Environment.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
+                    _log.LogInformation("Forbidden request to {Environment}", sanitizedEnv);
                     return StatusCode(StatusCodes.Status403Forbidden,
                             $"Forbidden request to {requestDto.Environment} from {username}");
                 }
@@ -705,7 +762,7 @@ namespace Dorc.Api.Controllers
 
                 try
                 {
-                    var result = _service.CreateRequest(requestDto, User);
+                    var result = await _service.CreateRequestAsync(requestDto, User, cancellationToken);
                     if (result == null)
                         return BadRequest("Failed to create request");
 
@@ -852,6 +909,78 @@ namespace Dorc.Api.Controllers
             {
                 _log.LogError(e, "Failed to store environment owner email for request {RequestId}", requestId);
             }
+        }
+
+        internal static bool IsEphemeralEnvironmentBlockedForDeployments(EnvironmentApiModel? environment)
+        {
+            return environment is { IsEphemeral: true } &&
+                (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Provisioning, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ProvisionFailed, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Testing, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TeardownFailed, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void TryRestoreEphemeralLifecycleStateOnRetry(EnvironmentApiModel? environment, string? requestDetailsXml)
+        {
+            if (environment is not { IsEphemeral: true })
+            {
+                return;
+            }
+
+            var restoredState = string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ProvisionFailed, StringComparison.OrdinalIgnoreCase)
+                ? EphemeralEnvironmentStates.Provisioning
+                : string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ValidationFailed, StringComparison.OrdinalIgnoreCase)
+                    ? (Dorc.PersistentData.Sources.RequestsPersistentSource.IsDeferredValidationProvisioningRequestXml(requestDetailsXml)
+                        ? EphemeralEnvironmentStates.Provisioning
+                        : EphemeralEnvironmentStates.Testing)
+                    : null;
+            if (restoredState != null)
+            {
+                _environmentsPersistentSource.TryTransitionEphemeralState(
+                    environment.EnvironmentName,
+                    new[] { environment.EphemeralState! },
+                    restoredState,
+                    environment.EnvironmentId);
+            }
+        }
+
+        private static bool IsEphemeralRequestBlockedForRestartOrResume(
+            EnvironmentApiModel? environment,
+            string? requestDetailsXml)
+        {
+            if (environment is not { IsEphemeral: true })
+            {
+                return false;
+            }
+
+            if (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TearingDown, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.TornDown, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (Dorc.PersistentData.Sources.RequestsPersistentSource.IsDestroyRequestXml(requestDetailsXml))
+            {
+                return true;
+            }
+
+            var expectedEnvironmentId = Dorc.PersistentData.Sources.RequestsPersistentSource.TryGetExpectedEphemeralEnvironmentId(requestDetailsXml);
+            if (expectedEnvironmentId != environment.EnvironmentId)
+            {
+                return true;
+            }
+
+            if (string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Provisioning, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ProvisionFailed, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.Testing, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(environment.EphemeralState, EphemeralEnvironmentStates.ValidationFailed, StringComparison.OrdinalIgnoreCase))
+            {
+                return !Dorc.PersistentData.Sources.RequestsPersistentSource.HasLifecycleTargetStatePropertyXml(requestDetailsXml);
+            }
+
+            return false;
         }
     }
 }

@@ -71,8 +71,11 @@ namespace Dorc.Api.Services
 
                 if (!buildDefs.Any())
                 {
+                    var sanitizedBuildText = dorcBuild.BuildText
+                        .Replace("\r", string.Empty, StringComparison.Ordinal)
+                        .Replace("\n", string.Empty, StringComparison.Ordinal);
                     _validationMessage = $"Found No Build Definitions in the project with name {dorcBuild.BuildText}";
-                    _log.LogDebug($"Found No Build Definitions in the project with name {dorcBuild.BuildText}");
+                    _log.LogDebug("Found No Build Definitions in the project with name {BuildText}", sanitizedBuildText);
                     return false;
                 }
 

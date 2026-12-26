@@ -121,7 +121,7 @@ namespace Dorc.Api.Controllers
         /// <param name="mlpRequest"></param>
         /// <returns></returns>
         [HttpPut]
-        public IActionResult Put([FromBody] MakeLikeProdRequest mlpRequest)
+        public async Task<IActionResult> Put([FromBody] MakeLikeProdRequest mlpRequest, CancellationToken cancellationToken = default)
         {
             try
             {
@@ -140,6 +140,9 @@ namespace Dorc.Api.Controllers
                     return StatusCode(
                         StatusCodes.Status403Forbidden,
                         $"Bundle Requests cannot be run against production environment '{mlpRequest.TargetEnv}'.");
+
+                if (RequestController.IsEphemeralEnvironmentBlockedForDeployments(targetEnv))
+                    return Conflict($"Cannot submit bundle requests to ephemeral environment '{mlpRequest.TargetEnv}' while it is in '{targetEnv!.EphemeralState}' state.");
 
                 if (!_securityPrivilegesChecker.CanModifyEnvironment(User, mlpRequest.TargetEnv) &&
                     !_securityPrivilegesChecker.IsEnvironmentOwnerOrAdmin(User, mlpRequest.TargetEnv))
@@ -164,15 +167,56 @@ namespace Dorc.Api.Controllers
                     .OrderBy(br => br.Sequence)
                     .ToList();
 
+                if (IsScriptExpressionValue(mlpRequest.DataBackup) ||
+                    IsScriptExpressionValue(mlpRequest.TargetEnv))
+                {
+                    return BadRequest("Bundle property values cannot contain script expressions ('fn:').");
+                }
+
                 _variableResolver.SetPropertyValue("CreatedByUserEmail", this.GetUserEmail(User));
                 _variableResolver.SetRequestSuppliedPropertyValue("DataBackup", mlpRequest.DataBackup);
                 _variableResolver.SetRequestSuppliedPropertyValue("TargetEnvironmentName", mlpRequest.TargetEnv);
 
                 foreach (var mlpRequestBundleProperty in mlpRequest.BundleProperties ?? Enumerable.Empty<RequestProperty>())
                 {
+                    if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(mlpRequestBundleProperty.PropertyName))
+                    {
+                        return BadRequest($"Property '{mlpRequestBundleProperty.PropertyName}' is reserved for DOrc ephemeral lifecycle management and cannot be supplied by callers.");
+                    }
+
+                    if (IsScriptExpressionValue(mlpRequestBundleProperty.PropertyValue))
+                    {
+                        return BadRequest("Bundle property values cannot contain script expressions ('fn:').");
+                    }
+
                     _variableResolver.SetRequestSuppliedPropertyValue(
                         mlpRequestBundleProperty.PropertyName,
                         mlpRequestBundleProperty.PropertyValue);
+                }
+
+                var parsedJobs = new Dictionary<BundledRequestsApiModel, RequestDto>();
+                foreach (var req in requestsForBundle.Where(r => r.Type == BundledRequestType.JobRequest))
+                {
+                    var job = System.Text.Json.JsonSerializer.Deserialize<RequestDto>(req.Request);
+                    if (job == null)
+                    {
+                        return StatusCode(
+                            StatusCodes.Status400BadRequest,
+                            $"Bundle '{mlpRequest.BundleName}' Sequence {req.Sequence} has an invalid JobRequest payload.");
+                    }
+
+                    if (job.RequestProperties != null)
+                    {
+                        foreach (var variable in job.RequestProperties)
+                        {
+                            if (TerraformDestroyOperationConstants.IsReservedLifecycleProperty(variable.PropertyName))
+                            {
+                                return BadRequest($"Property '{variable.PropertyName}' is reserved for DOrc ephemeral lifecycle management and cannot be supplied by callers.");
+                            }
+                        }
+                    }
+
+                    parsedJobs[req] = job;
                 }
 
                 var initialRequestIdNotSet = true;
@@ -185,13 +229,7 @@ namespace Dorc.Api.Controllers
                     switch (req.Type)
                     {
                         case BundledRequestType.JobRequest:
-                            var job = System.Text.Json.JsonSerializer.Deserialize<RequestDto>(req.Request);
-                            if (job == null)
-                            {
-                                return StatusCode(
-                                    StatusCodes.Status400BadRequest,
-                                    $"Bundle '{mlpRequest.BundleName}' Sequence {req.Sequence} has an invalid JobRequest payload.");
-                            }
+                            var job = parsedJobs[req];
 
                             job.RequestProperties ??= new List<RequestProperty>();
                             _bundledRequestVariableLoader.SetVariables(job.RequestProperties.ToList());
@@ -209,7 +247,7 @@ namespace Dorc.Api.Controllers
 
                             job.Environment = mlpRequest.TargetEnv;
                             job.RequestProperties = variables;
-                            var createdJobRequest = _requestService.CreateRequest(job, User);
+                            var createdJobRequest = await _requestService.CreateRequestAsync(job, User, cancellationToken);
                             if (createdJobRequest == null || createdJobRequest.Id <= 0)
                             {
                                 return StatusCode(
@@ -220,7 +258,7 @@ namespace Dorc.Api.Controllers
                             var jobRequestId = createdJobRequest.Id;
                             reqIds.Add(jobRequestId);
                             _logger.LogInformation("Bundle '{BundleName}' Sequence {Sequence}: JobRequest for project '{Project}' created request ID {RequestId}",
-                                mlpRequest.BundleName, req.Sequence, job.Project, jobRequestId);
+                                SanitizeForLog(mlpRequest.BundleName), req.Sequence, SanitizeForLog(job.Project), jobRequestId);
                             break;
                         case BundledRequestType.CopyEnvBuild:
                             var copyEnvBuildRequest = System.Text.Json.JsonSerializer.Deserialize<CopyEnvBuildRequest>(req.Request);
@@ -233,7 +271,7 @@ namespace Dorc.Api.Controllers
                                         copyEnvBuildRequest.Components.ToArray(), User);
                                     reqIds.AddRange(copyIds);
                                     _logger.LogInformation("Bundle '{BundleName}' Sequence {Sequence}: CopyEnvBuild for project '{Project}' created request IDs [{RequestIds}]",
-                                        mlpRequest.BundleName, req.Sequence, copyEnvBuildRequest.ProjectName, string.Join(",", copyIds));
+                                        SanitizeForLog(mlpRequest.BundleName), req.Sequence, SanitizeForLog(copyEnvBuildRequest.ProjectName), string.Join(",", copyIds));
                                 }
                                 else
                                 {
@@ -242,7 +280,7 @@ namespace Dorc.Api.Controllers
                                         User);
                                     reqIds.AddRange(copyIds);
                                     _logger.LogInformation("Bundle '{BundleName}' Sequence {Sequence}: CopyEnvBuildAllComponents for project '{Project}' created request IDs [{RequestIds}]",
-                                        mlpRequest.BundleName, req.Sequence, copyEnvBuildRequest.ProjectName, string.Join(",", copyIds));
+                                        SanitizeForLog(mlpRequest.BundleName), req.Sequence, SanitizeForLog(copyEnvBuildRequest.ProjectName), string.Join(",", copyIds));
                                 }
                             }
                             break;
@@ -261,7 +299,7 @@ namespace Dorc.Api.Controllers
                 {
                     var allRequestIdsValue = string.Join(",", allRequestIds);
                     _logger.LogInformation("Bundle '{BundleName}' completed with {Count} total request IDs: [{AllRequestIds}]",
-                        mlpRequest.BundleName, allRequestIds.Count, allRequestIdsValue);
+                        SanitizeForLog(mlpRequest.BundleName), allRequestIds.Count, allRequestIdsValue);
                     _variableResolver.SetPropertyValue("AllRequestIds", allRequestIdsValue);
 
                     // Update any request details that contain unresolved $AllRequestIds$ references
@@ -272,10 +310,24 @@ namespace Dorc.Api.Controllers
             }
             catch (Exception e)
             {
-                _logger.LogError(e, "An error occurred while processing MakeLikeProd request for TargetEnv: {TargetEnv}. Request: {@Request}", mlpRequest?.TargetEnv, mlpRequest);
+                _logger.LogError(
+                    e,
+                    "An error occurred while processing MakeLikeProd request for TargetEnv: {TargetEnv}, BundleName: {BundleName}",
+                    SanitizeForLog(mlpRequest?.TargetEnv),
+                    SanitizeForLog(mlpRequest?.BundleName));
                 return StatusCode(StatusCodes.Status500InternalServerError, e.Message);
             }
         }
+
+        private static bool IsScriptExpressionValue(string? value) =>
+            !string.IsNullOrWhiteSpace(value) &&
+            value.TrimStart().StartsWith("fn:", StringComparison.OrdinalIgnoreCase);
+
+        private static string SanitizeForLog(string? value) =>
+            string.IsNullOrEmpty(value)
+                ? string.Empty
+                : value.Replace("\r", string.Empty, StringComparison.Ordinal)
+                    .Replace("\n", string.Empty, StringComparison.Ordinal);
 
         private string GetUserEmail(ClaimsPrincipal user)
         {
