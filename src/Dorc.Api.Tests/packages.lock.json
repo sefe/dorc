@@ -367,25 +367,6 @@
           "Microsoft.IdentityModel.Protocols.OpenIdConnect": "7.1.2"
         }
       },
-      "Microsoft.AspNetCore.Authentication.Negotiate": {
-        "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "kQDirYAI5bZU3oClerZSngz3VSmLsthJCNM5ajUIh5c7sp9q59cv2hDcugCmkaHAElFwjMtoPxV6duiK7AnZAQ==",
-        "dependencies": {
-          "Microsoft.AspNetCore.Connections.Abstractions": "8.0.32",
-          "Microsoft.Extensions.Caching.Memory": "8.0.1",
-          "System.DirectoryServices.Protocols": "8.0.2"
-        }
-      },
-      "Microsoft.AspNetCore.Connections.Abstractions": {
-        "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "99C0Pw22j0917Hmt21Yk2IPgTf3Atx9lh9D5cnCf5TGZ7iUUfdD1kPNg/LFyxdIzE27oG2LkkgWP7eDsLILQIw==",
-        "dependencies": {
-          "Microsoft.Extensions.Features": "8.0.32",
-          "System.IO.Pipelines": "8.0.0"
-        }
-      },
       "Microsoft.AspNetCore.OpenApi": {
         "type": "Transitive",
         "resolved": "8.0.8",
@@ -718,11 +699,6 @@
           "Microsoft.Extensions.Options": "10.0.3",
           "System.Diagnostics.DiagnosticSource": "10.0.3"
         }
-      },
-      "Microsoft.Extensions.Features": {
-        "type": "Transitive",
-        "resolved": "8.0.32",
-        "contentHash": "EIAf4swX7/sUjllZ4B3qE6oHy47YK8Bkge5vYdP/pxWmsRPmmt2bNMRMKbIp0vDdnDBlXpuM28wc/n02MxKe/g=="
       },
       "Microsoft.Extensions.FileProviders.Abstractions": {
         "type": "Transitive",
@@ -2456,7 +2432,6 @@
           "IdentityModel.AspNetCore.OAuth2Introspection": "[6.2.0, )",
           "Lamar.Microsoft.DependencyInjection": "[15.0.1, )",
           "Microsoft.AspNetCore.Authentication.JwtBearer": "[8.0.13, )",
-          "Microsoft.AspNetCore.Authentication.Negotiate": "[8.0.32, )",
           "Microsoft.AspNetCore.OpenApi": "[8.0.8, )",
           "Microsoft.Azure.SignalR": "[1.32.0, )",
           "Microsoft.EntityFrameworkCore": "[9.0.10, )",
