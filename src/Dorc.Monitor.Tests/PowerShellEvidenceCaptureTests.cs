@@ -200,4 +200,55 @@ Write-Output ""PlainJoin=$($PlainArray -join '|') SecretLeak=$($SecretArray[0]) 
             Directory.Delete(tempDir, true);
         }
     }
+
+    [TestMethod]
+    public void PowerShellScriptRunner_PlainWordSecretValue_DoesNotCorruptVariableNamesInLogs()
+    {
+        var tempDir = Path.Join(AppContext.BaseDirectory, "ps-word-secret-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var scriptPath = Path.Join(tempDir, "test-word-secret.ps1");
+            File.WriteAllText(scriptPath, @"
+Write-Warning '****WARNING: Property etrm_portal_service_password not defined. Skipped.****'
+Write-Output ""Leaked=$PlaceholderPassword""
+");
+
+            var logger = Substitute.For<Dorc.Runner.Logger.IRunnerLogger>();
+            logger.FileLogger.Returns(Substitute.For<Microsoft.Extensions.Logging.ILogger>());
+            var warnings = new List<string>();
+            var infos = new List<string>();
+            logger.When(l => l.Warning(Arg.Any<string>())).Do(ci => warnings.Add(ci.Arg<string>()));
+            logger.When(l => l.Information(Arg.Any<string>())).Do(ci => infos.Add(ci.Arg<string>()));
+
+            var contract = Group();
+            contract.SensitivePropertyNames = new List<string> { "PlaceholderPassword" };
+            File.WriteAllText(Path.Join(contract.PowerShellEvidenceDirectory, "0.json"), JsonSerializer.Serialize(new PowerShellEvidence
+            {
+                RequestId = contract.DefinitionRequestId, ResultId = contract.DeployResultId,
+                DefinitionRevision = contract.DefinitionRevision, ScriptOrdinal = 0,
+                Phase = "Allocated", SourcePath = scriptPath
+            }));
+
+            var runner = new Dorc.PowerShell.PowerShellScriptRunner(logger, contract);
+            var scriptProps = new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>
+            {
+                ["PlaceholderPassword"] = new() { Value = "password", Type = typeof(string) }
+            };
+
+            var exitCode = runner.Run(tempDir, scriptPath, scriptProps, new Dictionary<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue>());
+            Directory.Delete(contract.PowerShellEvidenceDirectory, true);
+
+            Assert.AreEqual(0, exitCode);
+            var combinedWarnings = string.Join("\n", warnings);
+            var combinedInfos = string.Join("\n", infos);
+            StringAssert.Contains(combinedWarnings, "etrm_portal_service_password");
+            Assert.IsFalse(combinedWarnings.Contains("etrm_portal_service_[REDACTED]", StringComparison.Ordinal));
+            StringAssert.Contains(combinedInfos, "Leaked=[REDACTED]");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, true);
+        }
+    }
 }

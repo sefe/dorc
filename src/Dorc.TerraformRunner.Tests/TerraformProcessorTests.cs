@@ -256,6 +256,17 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
+        public async Task Plan_PlainWordSensitiveValue_DoesNotCorruptIdentifierNames()
+        {
+            _scriptGroup.CommonProperties["etrm_portal_service_password"] = new VariableValue { Value = "password", Type = typeof(string) };
+            _scriptGroup.SensitivePropertyNames.Add("etrm_portal_service_password");
+            _processor.ShowOutput = "etrm_portal_service_password = \"password\"";
+
+            Assert.IsTrue(await Plan());
+            Assert.AreEqual("etrm_portal_service_password = \"[REDACTED]\"", File.ReadAllText(Path.Join(_root, "plan.txt")));
+        }
+
+        [TestMethod]
         public async Task CatalogEffectiveDefaultConflict_FailsBeforeFetchingSourceOrRunningTerraform()
         {
             ConfigureState();
