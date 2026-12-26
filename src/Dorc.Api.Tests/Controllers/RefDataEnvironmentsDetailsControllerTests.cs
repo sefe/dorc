@@ -204,7 +204,12 @@ public class RefDataEnvironmentsDetailsControllerTests
             $"/PropertyValues?propertyName={secureArrayPropName}&environmentName={childName}", _fixture.JsonOptions);
         Assert.IsNotNull(secureArrayReadResp);
         Assert.AreEqual(1, secureArrayReadResp.Length);
-        Assert.AreEqual("[\"sec3\",\"sec4\"]", secureArrayReadResp[0].Value);
+        Assert.AreEqual(string.Empty, secureArrayReadResp[0].Value);
+
+        var propValuesSource = _fixture.HostFactory.Services.GetRequiredService<IPropertyValuesPersistentSource>();
+        var storedSecureArrayValues = propValuesSource.GetPropertyValues(secureArrayPropName, childName, decryptProperty: true);
+        Assert.HasCount(1, storedSecureArrayValues);
+        Assert.AreEqual("[\"sec3\",\"sec4\"]", storedSecureArrayValues[0].Value);
 
         var toggleIsArrayResp = await adminClient.PutAsJsonAsync("/Properties", new Dictionary<string, PropertyApiModel>
         {
