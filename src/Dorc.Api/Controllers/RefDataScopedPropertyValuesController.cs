@@ -1,4 +1,5 @@
 ﻿using Dorc.ApiModel;
+using Dorc.Core.Interfaces;
 using Dorc.PersistentData;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.AspNetCore.Authorization;
@@ -15,14 +16,17 @@ namespace Dorc.Api.Controllers
         private readonly IPropertyValuesPersistentSource _propertyValuesPersistentSource;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IRolePrivilegesChecker _rolePrivilegesChecker;
+        private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
 
         public RefDataScopedPropertyValuesController(IPropertyValuesPersistentSource propertyValuesPersistentSource,
             IEnvironmentsPersistentSource environmentsPersistentSource,
-            IRolePrivilegesChecker rolePrivilegesChecker)
+            IRolePrivilegesChecker rolePrivilegesChecker,
+            ISecurityPrivilegesChecker securityPrivilegesChecker)
         {
             _rolePrivilegesChecker = rolePrivilegesChecker;
             _environmentsPersistentSource = environmentsPersistentSource;
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
+            _securityPrivilegesChecker = securityPrivilegesChecker;
         }
 
         /// <summary>
@@ -51,16 +55,27 @@ namespace Dorc.Api.Controllers
             var getScopedPropertyValuesResponseDto = _propertyValuesPersistentSource.GetPropertyValuesForScopeByPage(limit,
                 page, operators, env, User);
 
+            var canReadSecrets = _securityPrivilegesChecker.CanReadSecrets(User, scope);
+            if (!canReadSecrets && getScopedPropertyValuesResponseDto.Items != null)
+            {
+                foreach (var prop in getScopedPropertyValuesResponseDto.Items.Where(
+                             property => property.Secure))
+                {
+                    prop.PropertyValue = null;
+                    prop.PropertyArrayValue = null;
+                }
+            }
+
             var isAdmin = _rolePrivilegesChecker.IsAdmin(User);
             var isPowerUser = _rolePrivilegesChecker.IsPowerUser(User);
-            if (!isAdmin && !isPowerUser)
-                return StatusCode(StatusCodes.Status200OK, getScopedPropertyValuesResponseDto);
-
-            foreach (var prop in getScopedPropertyValuesResponseDto.Items)
+            if ((isAdmin || isPowerUser) && getScopedPropertyValuesResponseDto.Items != null)
             {
-                if (isAdmin || string.IsNullOrEmpty(prop.PropertyValueScope))
+                foreach (var prop in getScopedPropertyValuesResponseDto.Items)
                 {
-                    prop.UserEditable = true;
+                    if (isAdmin || string.IsNullOrEmpty(prop.PropertyValueScope))
+                    {
+                        prop.UserEditable = true;
+                    }
                 }
             }
 
