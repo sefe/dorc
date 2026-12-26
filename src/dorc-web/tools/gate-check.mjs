@@ -227,7 +227,7 @@ const CASES = [
     root: fixture('icon-estate', 'clean'),
     exit: 0,
     expect:
-      '3 dorc:* icon reference(s) across 1 file(s) verified against 94 canonical IDs, 0 violation(s).',
+      '3 dorc:* icon reference(s) across 1 file(s) verified against 88 canonical IDs, 0 violation(s).',
     why: 'canonical dorc:* literals and dorcIcon() calls against DORC_ICON_NAMES'
   },
   ...[
