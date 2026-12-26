@@ -17,6 +17,11 @@ if (BROWSERS.length === 0) {
 }
 
 export default defineConfig({
+  // Pre-bundle dynamically imported Vaadin icon styles so Vite does not reload
+  // browser test pages mid-run when components import lumo icons.
+  optimizeDeps: {
+    include: ['@vaadin/vaadin-lumo-styles/icons.js']
+  },
   // Vite 8 transforms with oxc, which ignores the `esbuild` option. Test files
   // live outside tsconfig.json's `include`, so oxc's tsconfig discovery does not
   // apply the project's decorator settings to them — they must be set here.
