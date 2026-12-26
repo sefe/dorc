@@ -332,6 +332,7 @@ export class PageDeploy extends PageElement {
           .preselectedComponentId="${this.project?.ProjectId === this.initialProjectId ? this.initialComponentId : 0}"
           .project="${this.project}"
           .envName="${this.selectedEnvironmentName}"
+          .envIsProd="${this.environment?.EnvironmentIsProd ?? false}"
         ></deploy-env>
         <div></div>
       </div>

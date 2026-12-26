@@ -905,11 +905,12 @@ describe('Project & Environment Full Lifecycle UI E2E', () => {
         PropertyValue: `OverriddenAtRequest_${suffix}`
       }
     ];
-    (
-      deploy.shadowRoot?.querySelector('hegs-tree') as HTMLElement & {
-        getCheckedComponents(): Array<{ data: { name: string } }>;
-      }
-    ).getCheckedComponents = () => [{ data: { name: componentName } }];
+    const hegsTree = deploy.shadowRoot?.querySelector('hegs-tree') as HTMLElement & {
+      getCheckedComponents(): Array<{ data: { name: string } }>;
+      getCheckedComponentNames(): string[];
+    };
+    hegsTree.getCheckedComponents = () => [{ data: { name: componentName } }];
+    hegsTree.getCheckedComponentNames = () => [componentName];
 
     const deployButton = Array.from(
       deploy.shadowRoot?.querySelectorAll('vaadin-button') ?? []
