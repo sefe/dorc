@@ -200,30 +200,25 @@ This step is automated by the [build for production command](#build-for-producti
 
 ## API Client Generation
 
-The TypeScript clients under `src/apis/` are generated code, and CI enforces
-that: every build regenerates both clients from their committed specs and
+The TypeScript client under `src/apis/` is generated code, and CI enforces
+that: every build regenerates the client from its committed spec and
 fails if the result differs from what is committed (`Fail if generated
 clients are out of sync` in `.github/workflows/release.yml`). Never edit
 generated files by hand — change the spec and regenerate.
 
 Requires a Java runtime (the OpenAPI Generator CLI is installed as a dev
-dependency; each client pins its generator version in its own
+dependency; the client pins its generator version in its
 `openapitools.json`).
 
 From the `dorc-web` directory:
 
 ```bash
-npm run api-gen             # regenerate all clients from the committed specs
-npm run dorc-api-gen        # DOrc API client only (from src/apis/dorc-api/swagger.json)
-npm run ado-build-csharp-gen # Azure DevOps Build C# client (from ../Dorc.AzureDevOps/build.json)
-npm run ado-build-spec-refresh # update ../Dorc.AzureDevOps/build.json from the official upstream spec
+npm run api-gen             # regenerate the DOrc API client from the committed spec
+npm run dorc-api-gen        # alias for regenerating the DOrc API client
 ```
 
 Generation never fetches: it reads only committed specs, so the same commit
-always produces the same clients. `ado-build-spec-refresh` is the separate,
-deliberate step that adopts a new upstream Azure DevOps spec — run it, then
-`api-gen`, then commit both. CI runs it on a schedule and opens a pull
-request (`.github/workflows/ado-build-spec-refresh.yml`).
+always produces the same client.
 
 ### DOrc API Client (`src/apis/dorc-api`)
 
@@ -241,16 +236,6 @@ base URL from `AppConfig` and, under the OAuth scheme, the Bearer token
 (redirecting to `/signin.html` when the session is missing or expired). The
 per-operation `Authorization` header handling in the generated code comes
 from the spec's `oauth2` security scheme.
-
-### Azure DevOps Client (C#, `../Dorc.AzureDevOps`)
-
-The web app does not use an Azure DevOps client — build information reaches
-it through the DOrc API. The C# client the backend uses is generated from
-`src/Dorc.AzureDevOps/build.json`, whose authoritative copy lives at
-https://github.com/MicrosoftDocs/vsts-rest-api-specs
-(`specification/build/6.0/build.json`). See the generation commands above:
-`ado-build-csharp-gen` regenerates from the committed spec, and
-`ado-build-spec-refresh` is what pulls a newer one down.
 
 ## Performance Testing with K6
 

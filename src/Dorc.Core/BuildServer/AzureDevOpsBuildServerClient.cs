@@ -2,7 +2,7 @@ using System.Text.RegularExpressions;
 using Dorc.Core.AzureDevOpsServer;
 using Dorc.Core.Models;
 using Microsoft.Extensions.Logging;
-using Org.OpenAPITools.Model;
+using Microsoft.TeamFoundation.Build.WebApi;
 
 namespace Dorc.Core.BuildServer
 {
@@ -54,14 +54,14 @@ namespace Dorc.Core.BuildServer
                 new List<BuildDefinitionReference> { buildDefinitionReference }).ConfigureAwait(false);
 
             var builds = (from build in buildsFromDefinitionsAsync
-                where (!filterPinnedOnly || build.KeepForever) &&
-                      build.Status == Build.StatusEnum.Completed &&
-                      (build.Result == Build.ResultEnum.Succeeded || build.Result == Build.ResultEnum.PartiallySucceeded)
+                where (!filterPinnedOnly || build.KeepForever == true) &&
+                      build.Status == BuildStatus.Completed &&
+                      (build.Result == BuildResult.Succeeded || build.Result == BuildResult.PartiallySucceeded)
                 select new DeployableArtefact
                 {
                     Id = build.Url,
-                    Date = build.FinishTime,
-                    Name = build.KeepForever ? build.BuildNumber + " [PINNED]" : build.BuildNumber
+                    Date = build.FinishTime ?? default,
+                    Name = build.KeepForever == true ? build.BuildNumber + " [PINNED]" : build.BuildNumber
                 }).ToList();
 
             return builds.OrderByDescending(b => b.Date);
@@ -123,7 +123,7 @@ namespace Dorc.Core.BuildServer
                 if (!bDef.Any()) return null;
 
                 var buildsFromDefinitionsAsync = await client.GetBuildsFromDefinitionsAsync(serverUrl, bDef);
-                var filtered = pinnedOnly ? buildsFromDefinitionsAsync.Where(b => b.KeepForever) : buildsFromDefinitionsAsync;
+                var filtered = pinnedOnly ? buildsFromDefinitionsAsync.Where(b => b.KeepForever == true) : buildsFromDefinitionsAsync;
                 builds.AddRange(filtered);
             }
 
@@ -133,7 +133,7 @@ namespace Dorc.Core.BuildServer
                 foreach (var proj in projects)
                 {
                     var buildsFromBuildNumber = await client.GetBuildsFromBuildNumberAsync(serverUrl, buildText, proj);
-                    var filtered = pinnedOnly ? buildsFromBuildNumber.Where(b => b.KeepForever) : buildsFromBuildNumber;
+                    var filtered = pinnedOnly ? buildsFromBuildNumber.Where(b => b.KeepForever == true) : buildsFromBuildNumber;
                     builds.AddRange(filtered);
                 }
             }
