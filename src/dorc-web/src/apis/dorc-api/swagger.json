@@ -13300,6 +13300,20 @@
           "ArrayName": {
             "type": "string",
             "nullable": true
+          },
+          "LastChecked": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "IsReachable": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "UnreachableSince": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
           }
         },
         "additionalProperties": false
@@ -15362,6 +15376,20 @@
               "maxLength": 400,
               "type": "string"
             },
+            "nullable": true
+          },
+          "LastChecked": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "IsReachable": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "UnreachableSince": {
+            "type": "string",
+            "format": "date-time",
             "nullable": true
           }
         },
