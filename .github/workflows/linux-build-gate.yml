@@ -1,0 +1,439 @@
+name: Linux Build Gate
+
+# Guards HLPS SC-1 for the primary API compile graph (Dorc.Api, Dorc.Core,
+# Dorc.PersistentData): no Windows-only package refs, no win-* RuntimeIdentifier,
+# and no NEW Windows-only API usage.
+#
+# Enforcement is in FOUR layers, because each one alone is evasible:
+#   1. csproj guard — catches the dependency being declared. Not sufficient alone:
+#      a package ref can arrive transitively.
+#   2. Suppression guard — catches the two ways CA1416 is silenced:
+#      [SupportedOSPlatform("windows")] on the enclosing type (the analyzer does not
+#      fire inside one) and #pragma warning disable CA1416. Without this, layer 3 is
+#      trivially bypassed by annotating the class.
+#   3. CA1416-as-error — catches the API actually being USED. A Windows-only API
+#      compiles clean on Linux unless the warning is promoted, so a build job that
+#      merely succeeds is not a gate.
+#   4. Linux test run — the Graph parity suite has no other Linux CI home.
+#
+# System.Management IS checked (layer 1), but reported as a warning rather than an
+# error: the WMI code moves behind the Windows worker at S-005 and still carries
+# CA1416 until then. SC-1b is met when that warning stops appearing and the CA1416
+# backlog list below is empty. Dorc.Api is meanwhile gated against NEW Windows-only
+# sites via that backlog.
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'release/**'
+      - 'feature/**'
+      - 'fix/**'
+      - 'hotfix/**'
+      - 'migration/**'
+      - 'copilot/**'
+      - 'claude/**'
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+      - 'release/**'
+
+env:
+  DOTNET_VERSION: '8.0.x'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-build-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-build:
+    name: Build primary API compile graph on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          # This workflow never pushes; don't leave GITHUB_TOKEN in .git/config
+          # for later steps to read.
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Guard — evaluated PackageReferences, RuntimeIdentifiers, and CA1416 suppressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $projects = @(
+            'src/Dorc.Core/Dorc.Core.csproj',
+            'src/Dorc.PersistentData/Dorc.PersistentData.csproj',
+            'src/Dorc.Api/Dorc.Api.csproj'
+          )
+          $roots = @('src/Dorc.Api', 'src/Dorc.Core', 'src/Dorc.PersistentData')
+
+          foreach ($d in $roots) {
+            if (-not (Test-Path -LiteralPath $d -PathType Container)) {
+              Write-Host "::error::guard path $d does not exist — the gate would be a no-op. Update this workflow."
+              exit 1
+            }
+          }
+
+          $status = 0
+
+          # 1. Evaluated PackageReference, RuntimeIdentifier(s), TargetFramework(s), and NoWarn via MSBuild (catches multiline, conditional, and Directory.Build.props)
+          foreach ($proj in $projects) {
+            $json = dotnet msbuild $proj -p:Configuration=Release -getProperty:RuntimeIdentifier -getProperty:RuntimeIdentifiers -getProperty:TargetFramework -getProperty:TargetFrameworks -getProperty:NoWarn -getItem:PackageReference | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::error::dotnet msbuild property/item evaluation failed for $proj"
+              exit 1
+            }
+            $data = $json | ConvertFrom-Json
+
+            $noWarnIds = @()
+            if ($data.Properties.NoWarn) {
+              $noWarnIds = ($data.Properties.NoWarn -split '[;,\s]+' | Where-Object { $_ })
+            }
+            if ($noWarnIds -contains 'CA1416') {
+              Write-Host "::error::CA1416 is suppressed in evaluated NoWarn on $proj (Release)."
+              $status = 1
+            }
+
+            $tfms = @()
+            if ($data.Properties.TargetFramework) { $tfms += $data.Properties.TargetFramework }
+            if ($data.Properties.TargetFrameworks) {
+              $tfms += ($data.Properties.TargetFrameworks -split ';' | Where-Object { $_ -and $_.Trim() })
+            }
+            foreach ($tfm in $tfms) {
+              if ($tfm.Trim() -match '(?i)-windows') {
+                Write-Host "::error::Windows TargetFramework '$($tfm.Trim())' evaluated on $proj (Release). SC-1 requires Linux support."
+                $status = 1
+              }
+            }
+
+            $rids = @()
+            if ($data.Properties.RuntimeIdentifier) { $rids += $data.Properties.RuntimeIdentifier }
+            if ($data.Properties.RuntimeIdentifiers) {
+              $rids += ($data.Properties.RuntimeIdentifiers -split ';' | Where-Object { $_ -and $_.Trim() })
+            }
+            foreach ($rid in $rids) {
+              if ($rid.Trim() -match '^win') {
+                Write-Host "::error::Windows RuntimeIdentifier '$($rid.Trim())' evaluated on $proj (Release). SC-1 requires Linux support."
+                $status = 1
+              }
+            }
+
+            foreach ($pkg in @($data.Items.PackageReference)) {
+              $id = $pkg.Identity
+              if ($id -match '^System\.DirectoryServices(\.|$)') {
+                Write-Host "::error::Direct PackageReference '$id' evaluated on $proj. SC-1 regression."
+                $status = 1
+              }
+              elseif ($id -eq 'System.Management') {
+                Write-Host "::warning::Direct PackageReference 'System.Management' evaluated on $proj — expected until S-005; blocks SC-1b."
+              }
+            }
+          }
+
+          # 2. C# syntax scan for CA1416 suppression routes (pragmas, SupportedOSPlatform("windows*"), SuppressMessage)
+          #    Compared against an explicit baseline of specific existing suppressions; an empty baseline rejects every match.
+          $suppressionBaseline = @(
+            'src/Dorc.Core/DaemonStatusProbe.cs|SupportedOSPlatform|DaemonStatusProbe'
+            'src/Dorc.Api/Services/ClaimsTransformer.cs|SupportedOSPlatform|ClaimsTransformer'
+            'src/Dorc.Api/Controllers/AccountController.cs|SupportedOSPlatform|AccountController'
+            'src/Dorc.Api/Controllers/BundledRequestsController.cs|SupportedOSPlatform|BundledRequestsController'
+            'src/Dorc.Api/Controllers/MakeLikeProdController.cs|SupportedOSPlatform|MakeLikeProdController'
+            'src/Dorc.Api/Controllers/ResetAppPasswordController.cs|SupportedOSPlatform|ResetAppPasswordController'
+          )
+          $baselineSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+          foreach ($entry in $suppressionBaseline) { [void]$baselineSet.Add($entry) }
+
+          function Strip-CSharpComments {
+            param([string]$code)
+            $sb = [System.Text.StringBuilder]::new($code.Length)
+            $i = 0
+            $len = $code.Length
+            while ($i -lt $len) {
+              $c = $code[$i]
+              $next = if ($i + 1 -lt $len) { $code[$i + 1] } else { [char]0 }
+              if ($c -eq '/' -and $next -eq '/') {
+                while ($i -lt $len -and $code[$i] -ne "`n") { $i++ }
+                continue
+              }
+              if ($c -eq '/' -and $next -eq '*') {
+                $i += 2
+                while ($i + 1 -lt $len -and -not ($code[$i] -eq '*' -and $code[$i + 1] -eq '/')) {
+                  if ($code[$i] -eq "`n") { [void]$sb.Append("`n") }
+                  $i++
+                }
+                $i += 2
+                continue
+              }
+              if ($c -eq '@' -and $next -eq '"') {
+                [void]$sb.Append('@"')
+                $i += 2
+                while ($i -lt $len) {
+                  [void]$sb.Append($code[$i])
+                  if ($code[$i] -eq '"') {
+                    if ($i + 1 -lt $len -and $code[$i + 1] -eq '"') {
+                      [void]$sb.Append('"')
+                      $i += 2
+                      continue
+                    }
+                    $i++
+                    break
+                  }
+                  $i++
+                }
+                continue
+              }
+              if ($c -eq '"') {
+                [void]$sb.Append('"')
+                $i++
+                while ($i -lt $len) {
+                  $ch = $code[$i]
+                  [void]$sb.Append($ch)
+                  if ($ch -eq '\' -and $i + 1 -lt $len) {
+                    $i++
+                    [void]$sb.Append($code[$i])
+                    $i++
+                    continue
+                  }
+                  $i++
+                  if ($ch -eq '"') { break }
+                }
+                continue
+              }
+              [void]$sb.Append($c)
+              $i++
+            }
+            return $sb.ToString()
+          }
+
+          $repoRoot = (Get-Location).Path
+          $scanRoots = @($roots) + (@('src/Includes', 'src/Dorc.OpenSearchData') | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+          $foundSuppressions = [System.Collections.Generic.List[string]]::new()
+          foreach ($root in $scanRoots) {
+            foreach ($file in Get-ChildItem -Path $root -Recurse -Filter '*.cs' -File) {
+              if ($file.FullName -match '[/\\](obj|bin)[/\\]') { continue }
+              $rel = [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName) -replace '\\', '/'
+              $clean = Strip-CSharpComments (Get-Content -LiteralPath $file.FullName -Raw)
+
+              # Check #pragma warning disable directives (handles comma-separated lists and bare disable-all)
+              foreach ($m in [regex]::Matches($clean, '(?m)^\s*#\s*pragma\s+warning\s+disable\b([^\r\n]*)')) {
+                $ids = @($m.Groups[1].Value -split '[,\s]+' | Where-Object { $_ })
+                if ($ids.Count -eq 0 -or $ids -contains 'CA1416') {
+                  $foundSuppressions.Add("$rel|PragmaDisable|CA1416")
+                }
+              }
+
+              # Check [SupportedOSPlatform("windows...")] attributes (including assembly-level and multi-attribute lists).
+              # Match C# string literals as units when skipping attributes so ']' inside strings like [Route("[controller]")] does not end the attribute early.
+              $attrUnit = '(?:@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|[^\]"])'
+              $attrPattern = "(?s)(?<asm>\bassembly\s*:\s*)?\b(?:System\.Runtime\.Versioning\.)?SupportedOSPlatform(?:Attribute)?\s*\(\s*""windows[^""]*""\s*\)(?:(?:\s*,\s*$attrUnit+)?\s*\]\s*(?:\[$attrUnit*\]\s*)*(?:\b(?:public|internal|private|protected|static|sealed|abstract|partial|async|readonly|virtual|override|new|unsafe|extern|ref)\s+)*(?:(?:class|struct|record(?:\s+class|\s+struct)?|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:[A-Za-z_][A-Za-z0-9_<>,\.\?\s\[\]]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(|=>|\{)))?"
+              foreach ($m in [regex]::Matches($clean, $attrPattern)) {
+                $target = if ($m.Groups['asm'].Success) { 'assembly' } elseif ($m.Groups[1].Success) { $m.Groups[1].Value } elseif ($m.Groups[2].Success) { $m.Groups[2].Value } else { '<attribute>' }
+                $foundSuppressions.Add("$rel|SupportedOSPlatform|$target")
+              }
+
+              # Check [SuppressMessage(..., "CA1416...")] / [UnconditionalSuppressMessage(..., "CA1416...")]
+              foreach ($m in [regex]::Matches($clean, '(?s)\b(?:Unconditional)?SuppressMessage(?:Attribute)?\s*\([^)]*"CA1416[^"]*"[^)]*\)')) {
+                $foundSuppressions.Add("$rel|SuppressMessage|CA1416")
+              }
+            }
+          }
+
+          foreach ($s in $foundSuppressions) {
+            if (-not $baselineSet.Contains($s)) {
+              Write-Host "::error::Unbaselined CA1416 suppression found: $s. Move Windows-only code to the worker rather than suppressing CA1416."
+              $status = 1
+            }
+          }
+
+          if ($status -eq 0) {
+            Write-Host "OK — evaluated PackageReferences, RuntimeIdentifiers, and CA1416 suppressions are clean."
+          }
+          exit $status
+
+      - name: Restore
+        run: |
+          set -euo pipefail
+          dotnet restore src/Dorc.Core/Dorc.Core.csproj -p:Configuration=Release
+          dotnet restore src/Dorc.PersistentData/Dorc.PersistentData.csproj -p:Configuration=Release
+          dotnet restore src/Dorc.Api/Dorc.Api.csproj -p:Configuration=Release
+          dotnet restore src/Dorc.Core.Tests/Dorc.Core.Tests.csproj -p:Configuration=Release
+
+      - name: Guard — restored Linux compile graph transitive Windows packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Explicit temporary transitive dependency edges until PowerShell/WMI move behind the worker (S-005).
+          # Checking exact parent -> child edges prevents a new project or package from smuggling in a Windows package under an existing package name.
+          $coreEdges = @(
+            'Microsoft.PowerShell.SDK->System.DirectoryServices.Protocols',
+            'Microsoft.SqlServer.SqlManagementObjects->System.Management',
+            'Microsoft.Windows.Compatibility->System.DirectoryServices',
+            'Microsoft.Windows.Compatibility->System.DirectoryServices.AccountManagement',
+            'Microsoft.Windows.Compatibility->System.DirectoryServices.Protocols',
+            'Microsoft.Windows.Compatibility->System.Management',
+            'System.DirectoryServices.AccountManagement->System.DirectoryServices',
+            'System.DirectoryServices.AccountManagement->System.DirectoryServices.Protocols',
+            'System.Management.Automation->System.DirectoryServices',
+            'System.Management.Automation->System.Management'
+          )
+          $allowedEdgesByProject = @{
+            'src/Dorc.Core' = $coreEdges
+            'src/Dorc.PersistentData' = @(
+              'Microsoft.SqlServer.SqlManagementObjects->System.Management'
+            )
+            'src/Dorc.Api' = @($coreEdges + 'Microsoft.AspNetCore.Authentication.Negotiate->System.DirectoryServices.Protocols')
+          }
+
+          $status = 0
+          foreach ($entry in $allowedEdgesByProject.GetEnumerator()) {
+            $projDir = $entry.Key
+            $assetsPath = Join-Path $projDir 'obj/project.assets.json'
+            if (-not (Test-Path -LiteralPath $assetsPath)) {
+              Write-Host "::error::Missing restored assets file: $assetsPath"
+              exit 1
+            }
+            $assets = Get-Content -LiteralPath $assetsPath -Raw | ConvertFrom-Json
+            foreach ($libKey in $assets.libraries.PSObject.Properties.Name) {
+              $pkgId = ($libKey -split '/')[0]
+              if ($pkgId -eq 'Dorc.Core.Windows') {
+                Write-Host "::error::Windows-only project 'Dorc.Core.Windows' was restored into Linux graph for $projDir."
+                $status = 1
+              }
+            }
+
+            $observedEdges = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($fwProp in $assets.project.frameworks.PSObject.Properties) {
+              if ($fwProp.Value.dependencies) {
+                foreach ($depProp in $fwProp.Value.dependencies.PSObject.Properties) {
+                  if ($depProp.Name -match '^System\.DirectoryServices(\.|$)' -or $depProp.Name -eq 'System.Management') {
+                    [void]$observedEdges.Add("<project>->$($depProp.Name)")
+                  }
+                }
+              }
+            }
+            foreach ($tfmProp in $assets.targets.PSObject.Properties) {
+              foreach ($libProp in $tfmProp.Value.PSObject.Properties) {
+                $parent = ($libProp.Name -split '/')[0]
+                if ($libProp.Value.dependencies) {
+                  foreach ($depProp in $libProp.Value.dependencies.PSObject.Properties) {
+                    if ($depProp.Name -match '^System\.DirectoryServices(\.|$)' -or $depProp.Name -eq 'System.Management') {
+                      [void]$observedEdges.Add("$parent->$($depProp.Name)")
+                    }
+                  }
+                }
+              }
+            }
+
+            foreach ($edge in ($observedEdges | Sort-Object)) {
+              if ($entry.Value -notcontains $edge) {
+                Write-Host "::error::Unexpected Windows package dependency edge '$edge' in restored Linux graph for $projDir."
+                $status = 1
+              } else {
+                Write-Host "::warning::Temporary transitive Windows dependency edge '$edge' in $projDir (explicitly baselined until S-005)."
+              }
+            }
+          }
+          if ($status -eq 0) {
+            Write-Host "OK — restored Linux compile graph matches explicit transitive dependency edge baseline."
+          }
+          exit $status
+
+      # CA1416 promoted to an error: this is what actually catches Windows-only APIs
+      # being used again. Dorc.Core carries one accepted site (DaemonStatusProbe,
+      # guarded via OperatingSystem.IsWindows() in CoreRegistry.cs, removed at S-005).
+      - name: Build Dorc.Core (Release, CA1416 = error)
+        run: dotnet build src/Dorc.Core/Dorc.Core.csproj -c Release --no-restore --nologo -warnaserror:CA1416
+
+      - name: Build Dorc.PersistentData (Release, CA1416 = error)
+        run: dotnet build src/Dorc.PersistentData/Dorc.PersistentData.csproj -c Release --no-restore --nologo -warnaserror:CA1416
+
+      # Dorc.Api still holds the pre-S-005 WMI/Registry/ClaimsTransformer backlog, so CA1416
+      # is baselined per (project, source file, call-site API member) with exact occurrence counts.
+      # Adding any new unguarded Windows-only call site — even inside an existing backlog file — fails the gate.
+      - name: Build Dorc.Api (Release, CA1416 gated per call-site baseline)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build src/Dorc.Api/Dorc.Api.csproj -c Release --no-restore --nologo 2>&1 | Tee-Object -FilePath api-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Exact per-(project|source|member) call-site counts awaiting S-005/S-007.
+          # When empty, any CA1416 warning fails the gate.
+          $baselineCounts = @{
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Program.cs|ClaimsTransformer' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryHive.LocalMachine' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryKey.OpenRemoteBaseKey(RegistryHive, string)' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryKey.OpenSubKey(string)' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryKey.GetValue(string?)' = 2
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|AuthenticationLevel.Default' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions.Authentication' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions.EnablePrivileges' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions.Impersonation' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ImpersonationLevel.Impersonate' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementBaseObject.this[string]' = 3
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObject' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObject.InvokeMethod(string, ManagementBaseObject, InvokeMethodOptions)' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObjectSearcher' = 2
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementObjectSearcher.Get()' = 2
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementPath' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementScope' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementScope.Connect()' = 1
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ManagementScope.IsConnected' = 2
+            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ObjectQuery' = 2
+          }
+
+          $repoRoot = (Get-Location).Path
+          $seenSites = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+          $actualCounts = @{}
+          $pattern = '^\s*(?<file>[^(]+)\((?<line>\d+),(?<col>\d+)\):\s+warning CA1416:.*?''(?<member>[^'']+)''.*?\[(?<proj>[^\]]+)\]\s*$'
+
+          foreach ($line in Get-Content -LiteralPath api-build.log) {
+            if ($line -notmatch 'warning CA1416:') { continue }
+            if ($line -notmatch $pattern) {
+              Write-Host "::error::Unparseable CA1416 warning line: $line"
+              exit 1
+            }
+            $srcRel = [System.IO.Path]::GetRelativePath($repoRoot, $Matches['file'].Trim()) -replace '\\', '/'
+            $projRel = [System.IO.Path]::GetRelativePath($repoRoot, $Matches['proj'].Trim()) -replace '\\', '/'
+            $member = $Matches['member']
+            $siteId = "$projRel|$srcRel|$($Matches['line'])|$($Matches['col'])|$member"
+            if (-not $seenSites.Add($siteId)) { continue }
+
+            $key = "$projRel|$srcRel|$member"
+            if (-not $actualCounts.ContainsKey($key)) { $actualCounts[$key] = 0 }
+            $actualCounts[$key]++
+          }
+
+          $status = 0
+          foreach ($entry in $actualCounts.GetEnumerator()) {
+            $allowed = if ($baselineCounts.ContainsKey($entry.Key)) { $baselineCounts[$entry.Key] } else { 0 }
+            if ($entry.Value -gt $allowed) {
+              Write-Host "::error::New CA1416 call site(s) exceeding baseline for '$($entry.Key)': found $($entry.Value), baselined $allowed."
+              $status = 1
+            }
+          }
+          if ($status -eq 0) {
+            Write-Host "OK — no new Windows-only CA1416 call sites in Dorc.Api."
+          }
+          exit $status
+
+      # The Graph parity suite is the evidence base for SC-6 / SC-9 / SC-10 and
+      # otherwise only runs on windows-latest in release.yml. Run it on Linux too.
+      - name: Test Dorc.Core.Tests on Linux
+        run: dotnet test src/Dorc.Core.Tests/Dorc.Core.Tests.csproj -c Release --no-restore --nologo
