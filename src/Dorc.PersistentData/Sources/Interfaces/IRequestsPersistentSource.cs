@@ -59,6 +59,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         bool UpdateResultStatus(DeploymentResultApiModel deploymentResultModel, DeploymentResultStatus status,
             DeploymentResultStatus expectedCurrentStatus);
         bool UpdateResultLog(DeploymentResultApiModel deploymentResultModel, string log);
+        bool AppendResultLog(DeploymentResultApiModel deploymentResultModel, string log);
         bool TryConfirmTerraformPlan(DeploymentResultApiModel result, TerraformPlanApproval approval);
         bool TryDeclineTerraformPlan(DeploymentResultApiModel result, string user, DateTimeOffset declinedAt);
         TerraformPlanApproval? GetTerraformPlanApproval(int deploymentResultId);
@@ -90,6 +91,7 @@ namespace Dorc.PersistentData.Sources.Interfaces
         void UpdateEnvironmentOwnerEmail(int requestId, string email);
         void ArchiveCurrentAttempt(int requestId);
         IEnumerable<DeploymentRequestAttemptApiModel> GetAttemptsForRequest(int requestId);
+        string? GetLatestAttemptResultLog(int requestId, int deploymentResultId);
         int GetNextAttemptNumber(int requestId);
     }
 }

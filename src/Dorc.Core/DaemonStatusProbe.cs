@@ -110,7 +110,7 @@ namespace Dorc.Core
             string errorMessage = $"No deployment credential is available for daemon status check on environment '{environment.EnvironmentName}'. Credentials are read from {_credentialSource.Description}.";
             _logger.LogError(
                 "No deployment credential is available for daemon status check on environment '{EnvironmentName}'. Credentials are read from {Source}.",
-                environment.EnvironmentName, _credentialSource.Description);
+                LogText.SingleLine(environment.EnvironmentName), _credentialSource.Description);
             foreach (var daemon in daemons)
             {
                 daemon.Status = null;
@@ -133,7 +133,7 @@ namespace Dorc.Core
             {
                 _logger.LogError(
                     "No deployment credential is available for daemon discovery on environment '{EnvironmentName}'. Credentials are read from {Source}.",
-                    environment.EnvironmentName, _credentialSource.Description);
+                    LogText.SingleLine(environment.EnvironmentName), _credentialSource.Description);
                 return [];
             }
 
@@ -181,7 +181,8 @@ namespace Dorc.Core
             return _credentialSource.Resolve(
                 environment.EnvironmentIsProd
                     ? DeploymentTier.Production
-                    : DeploymentTier.NonProduction);
+                    : DeploymentTier.NonProduction,
+                environment.ExecutionIdentityReference);
         }
 
         private List<DaemonStatus> BuildDaemonList(EnvironmentApiModel? environment,
@@ -196,12 +197,6 @@ namespace Dorc.Core
                     try
                     {
                         var daemons = _daemonsPersistentSource.GetDaemonsForServer(serverApiModel.ServerId);
-
-                        // No mappings yet - fall back to all daemons so discovery can happen
-                        if (!daemons.Any())
-                        {
-                            daemons = _daemonsPersistentSource.GetDaemons();
-                        }
 
                         foreach (var daemonApiModel in daemons)
                         {
@@ -394,21 +389,39 @@ namespace Dorc.Core
                 _environmentsPersistentSource.GetEnvironment(daemonStatus.EnvName, principal);
             if (environment == null)
             {
-                throw new InvalidOperationException($"Environment '{daemonStatus.EnvName}' does not exist.");
+                _logger.LogError("Environment '{EnvironmentName}' was not found for daemon action.",
+                    LogText.SingleLine(daemonStatus.EnvName));
+                return null;
             }
 
-            var envServers = _serversPersistentSource.GetServersForEnvId(environment.EnvironmentId)?.ToList();
-            if (envServers == null ||
-                !envServers.Any(s => string.Equals(s.Name, daemonStatus.ServerName, StringComparison.OrdinalIgnoreCase)))
+            if (!TryResolveMappedTarget(environment, daemonStatus, out var matchedServer, out var matchedDaemon))
             {
-                throw new UnauthorizedAccessException(
-                    $"Server '{daemonStatus.ServerName}' does not belong to environment '{environment.EnvironmentName}'.");
+                var serverName = LogText.SingleLine(daemonStatus.ServerName);
+                var daemonName = LogText.SingleLine(daemonStatus.DaemonName);
+                var environmentName = LogText.SingleLine(environment.EnvironmentName);
+                _logger.LogError(
+                    "Refusing daemon action for unmapped target server '{ServerName}' / daemon '{DaemonName}' on environment '{EnvironmentName}'.",
+                    serverName,
+                    daemonName,
+                    environmentName);
+                throw new UnmappedDaemonTargetException(
+                    $"Service '{daemonName}' on server '{serverName}' must be mapped to environment '{environmentName}' before it can be controlled.");
             }
 
             using var credential = GetCredential(environment);
 
             if (credential == null)
             {
+                if (!string.IsNullOrWhiteSpace(environment.ExecutionIdentityReference))
+                {
+                    var safeEnv = LogText.SingleLine(environment.EnvironmentName);
+                    var safeIdentity = LogText.SingleLine(environment.ExecutionIdentityReference);
+                    var safeSource = LogText.SingleLine(_credentialSource.Description);
+                    var refusal = $"Daemon action refused: execution identity '{safeIdentity}' for environment '{safeEnv}' could not be resolved from {safeSource}. Bound environments do not fall back to the shared tier account.";
+                    _logger.LogError("{Refusal}", refusal);
+                    throw new InvalidOperationException(refusal);
+                }
+
                 _logger.LogError("No deployment credential is available for daemon action.");
                 return null;
             }
@@ -418,48 +431,83 @@ namespace Dorc.Core
             using var safeAccessTokenHandle = WindowsLogon.LogOn(
                 credential, domainName, LogonType.Interactive, LogonProvider.Default);
 
-            using (safeAccessTokenHandle)
-            {
-                return WindowsIdentity.RunImpersonated(
-                    safeAccessTokenHandle,
-                    () =>
+            return WindowsIdentity.RunImpersonated(
+                safeAccessTokenHandle,
+                () =>
+                {
+                    using var sc = new ServiceController(matchedDaemon.Name, matchedServer.Name);
+                    switch (daemonStatus.Status)
                     {
-                        using var sc = new ServiceController(daemonStatus.DaemonName, daemonStatus.ServerName);
-                        switch (daemonStatus.Status)
-                        {
-                            case "Starting":
-                                {
-                                    sc.Start();
-                                    sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
-                                    return GetDaemonStatus(daemonStatus.EnvName, daemonStatus.ServerName, daemonStatus.DaemonName);
-                                }
-                            case "Stopping":
+                        case "Starting":
+                            {
+                                sc.Start();
+                                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+                                return GetDaemonStatus(environment.EnvironmentName, matchedServer.Name, matchedDaemon.Name);
+                            }
+                        case "Stopping":
+                            {
+                                sc.Stop();
+                                sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
+                                return GetDaemonStatus(environment.EnvironmentName, matchedServer.Name, matchedDaemon.Name);
+                            }
+                        case "Restarting":
+                            {
+                                if (sc.CanStop)
                                 {
                                     sc.Stop();
                                     sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
-                                    return GetDaemonStatus(daemonStatus.EnvName, daemonStatus.ServerName, daemonStatus.DaemonName);
+                                    sc.Start();
+                                    sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+                                    return GetDaemonStatus(environment.EnvironmentName, matchedServer.Name, matchedDaemon.Name);
                                 }
-                            case "Restarting":
-                                {
-                                    if (sc.CanStop)
-                                    {
-                                        sc.Stop();
-                                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
-                                        sc.Start();
-                                        sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
-                                        return GetDaemonStatus(daemonStatus.EnvName, daemonStatus.ServerName, daemonStatus.DaemonName);
-                                    }
 
-                                    return new DaemonStatus();
-                                }
-                            default:
-                                {
-                                    return new DaemonStatus();
-                                }
-                        }
+                                return new DaemonStatus();
+                            }
+                        default:
+                            {
+                                return new DaemonStatus();
+                            }
                     }
-                );
+                }
+            );
+        }
+
+        private bool TryResolveMappedTarget(
+            EnvironmentApiModel environment,
+            DaemonStatus daemonStatus,
+            out ServerApiModel matchedServer,
+            out DaemonApiModel matchedDaemon)
+        {
+            matchedServer = null!;
+            matchedDaemon = null!;
+
+            var servers = _serversPersistentSource.GetServersForEnvId(environment.EnvironmentId);
+            var server = servers.FirstOrDefault(s =>
+                (!daemonStatus.ServerId.HasValue || s.ServerId == daemonStatus.ServerId.Value) &&
+                (string.IsNullOrWhiteSpace(daemonStatus.ServerName)
+                    ? daemonStatus.ServerId.HasValue
+                    : string.Equals(s.Name, daemonStatus.ServerName, StringComparison.OrdinalIgnoreCase)));
+
+            if (server == null || string.IsNullOrWhiteSpace(server.Name))
+            {
+                return false;
             }
+
+            var daemons = _daemonsPersistentSource.GetDaemonsForServer(server.ServerId);
+            var daemon = daemons.FirstOrDefault(d =>
+                (!daemonStatus.DaemonId.HasValue || d.Id == daemonStatus.DaemonId.Value) &&
+                (string.IsNullOrWhiteSpace(daemonStatus.DaemonName)
+                    ? daemonStatus.DaemonId.HasValue
+                    : string.Equals(d.Name, daemonStatus.DaemonName, StringComparison.OrdinalIgnoreCase)));
+
+            if (daemon == null || string.IsNullOrWhiteSpace(daemon.Name))
+            {
+                return false;
+            }
+
+            matchedServer = server;
+            matchedDaemon = daemon;
+            return true;
         }
 
         private DaemonStatus? GetDaemonStatus(string envName, string server, string daemonName)

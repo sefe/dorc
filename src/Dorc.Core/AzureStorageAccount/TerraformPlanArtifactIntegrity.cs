@@ -31,6 +31,15 @@ namespace Dorc.Core.AzureStorageAccount
                 throw new InvalidOperationException("Approved Terraform artifacts have changed. Replan and obtain a fresh approval.");
         }
 
+        public static void VerifyExecutionPrincipal(TerraformDeploymentReceipt? receipt, string currentPrincipalSid)
+        {
+            if (receipt == null || string.IsNullOrWhiteSpace(receipt.ExecutionPrincipalSid))
+                throw new InvalidOperationException("The approved Terraform plan does not record a plan-time execution principal. Replan and obtain a fresh approval.");
+            if (string.IsNullOrWhiteSpace(currentPrincipalSid) ||
+                !string.Equals(receipt.ExecutionPrincipalSid, currentPrincipalSid, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The environment's execution principal has changed since the Terraform plan was created. Replan and obtain a fresh approval.");
+        }
+
         private static string HashFile(string path)
         {
             using var stream = File.OpenRead(path);

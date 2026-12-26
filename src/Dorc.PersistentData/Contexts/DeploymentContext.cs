@@ -231,6 +231,7 @@ namespace Dorc.PersistentData.Contexts
                 entity.Property(x => x.PlanContentSha256).HasMaxLength(64).IsUnicode(false);
                 entity.Property(x => x.SourceSha256).HasMaxLength(64).IsUnicode(false);
                 entity.Property(x => x.PlanSha256).HasMaxLength(64).IsUnicode(false);
+                entity.Property(x => x.ExecutionPrincipalSid).HasMaxLength(256);
             });
 
             modelBuilder.Entity<TerraformPlanApproval>(entity =>
