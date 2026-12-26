@@ -20,7 +20,10 @@ import { LitElement, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { html } from 'lit/html.js';
 import '../components/grid-button-groups/access-control-controls';
-import { AccessSecureApiModel, UserElementApiModel } from '../apis/dorc-api';
+import {
+  AccessSecureApiModel,
+  DirectoryPrincipalApiModel
+} from '../apis/dorc-api';
 import { AccessControlApi, AccessControlType } from '../apis/dorc-api';
 import { AccessControlApiModel } from '../apis/dorc-api';
 import '@vaadin/notification';
@@ -50,7 +53,7 @@ export class AddEditAccessControl extends LitElement {
 
   searchADValue = '';
 
-  @property({ type: Array }) searchResults!: UserElementApiModel[];
+  @property({ type: Array }) searchResults!: DirectoryPrincipalApiModel[];
 
   @property({ type: Boolean }) searchingUsers = false;
 
@@ -337,8 +340,8 @@ export class AddEditAccessControl extends LitElement {
     if (user !== undefined) {
       const existing = this.Privileges?.find(
         item =>
-          (item.Sid && item.Sid === user.Sid) ||
-          (item.Pid && item.Pid === user.Pid)
+          (item.Sid && item.Sid === user.OnPremisesSid) ||
+          (item.Pid && item.Pid === user.PrincipalId)
       );
       if (existing) {
         Notification.show(`User is already in the list`, {
@@ -353,15 +356,15 @@ export class AddEditAccessControl extends LitElement {
         Name: user.DisplayName,
         Allow: 0,
         Deny: 0,
-        Pid: user.Pid,
-        Sid: user.Sid
+        Pid: user.PrincipalId,
+        Sid: user.OnPremisesSid
       };
       this.Privileges?.push(acam);
       this.Privileges = JSON.parse(JSON.stringify(this.Privileges));
     }
   }
 
-  searchResultsRenderer = (item: UserElementApiModel) => {
+  searchResultsRenderer = (item: DirectoryPrincipalApiModel) => {
     if (!item) {
       return html``;
     }
@@ -379,14 +382,24 @@ export class AddEditAccessControl extends LitElement {
     `;
   };
 
-  renderUserId(item: UserElementApiModel): unknown {
+  // Called with both a directory search result and an existing access-control row. Those
+  // now carry different property names (PrincipalId/OnPremisesSid vs Pid/Sid), so the two
+  // shapes are normalised here. Before the rename, structural typing quietly allowed the
+  // AccessControlApiModel case and read `Username`, which that type does not have — so the
+  // display-name comparison below was always true for grid rows.
+  renderUserId(
+    item: DirectoryPrincipalApiModel | AccessControlApiModel
+  ): unknown {
     if (!item) {
       return html``;
     }
-    const pid = item.Pid ?? '';
-    const sid = item.Sid ?? '';
+    const principal = item as Partial<DirectoryPrincipalApiModel>;
+    const access = item as Partial<AccessControlApiModel>;
+    const pid = principal.PrincipalId ?? access.Pid ?? '';
+    const sid = principal.OnPremisesSid ?? access.Sid ?? '';
+    const label = principal.Username ?? '';
 
-    const hasAdditionalId = pid && pid !== item.Username;
+    const hasAdditionalId = pid && pid !== label;
     const additionalId = hasAdditionalId ? pid : sid;
 
     return additionalId
@@ -402,7 +415,7 @@ export class AddEditAccessControl extends LitElement {
     this.searchingUsers = true;
     const api = new AccessControlApi(dorcApiConfiguration);
     api.accessControlSearchUsersGet({ search: this.searchADValue }).subscribe(
-      (data: Array<UserElementApiModel>) => {
+      (data: Array<DirectoryPrincipalApiModel>) => {
         this.searchResults = data;
         this.searchingUsers = false;
         const combo = this.shadowRoot?.getElementById(

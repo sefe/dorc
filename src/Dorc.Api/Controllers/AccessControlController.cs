@@ -20,11 +20,11 @@ namespace Dorc.Api.Controllers
         private const int AC_ALLOW_OWNER = 4;
 
         private readonly IAccessControlPersistentSource _accessControlPersistentSource;
-        private readonly IActiveDirectorySearcher _adSearcher;
+        private readonly IPrincipalDirectory _adSearcher;
         private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
 
         public AccessControlController(IAccessControlPersistentSource accessControlPersistentSource,
-            IActiveDirectorySearcher adSearcher,
+            IPrincipalDirectory adSearcher,
             ISecurityPrivilegesChecker securityPrivilegesChecker)
         {
             _securityPrivilegesChecker = securityPrivilegesChecker;
@@ -87,7 +87,7 @@ namespace Dorc.Api.Controllers
         /// </summary>
         /// <param name="search"></param>
         /// <returns></returns>
-        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<UserElementApiModel>))]
+        [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<DirectoryPrincipalApiModel>))]
         [Route("SearchUsers")]
         [HttpGet]
         public IActionResult SearchUsers(string search)
@@ -98,11 +98,12 @@ namespace Dorc.Api.Controllers
         }
 
         /// <summary>
-        /// Update an Access control
+        /// Update an Access control. New entries must specify at least one of <c>Sid</c> or <c>Pid</c>.
         /// </summary>
         /// <param name="accessControl"></param>
         /// <returns></returns>
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(AccessSecureApiModel))]
+        [SwaggerResponse(StatusCodes.Status400BadRequest, Type = typeof(string), Description = "Invalid access control payload (including new entries missing both Sid and Pid)")]
         [HttpPut]
         public IActionResult Put(AccessSecureApiModel accessControl)
         {
@@ -179,6 +180,11 @@ namespace Dorc.Api.Controllers
                             return StatusCode(StatusCodes.Status400BadRequest,
                                 "Changing the principal (Sid/Pid) of an existing access control entry is not allowed.");
                         }
+                    }
+                    else if (string.IsNullOrWhiteSpace(privilege.Sid) && string.IsNullOrWhiteSpace(privilege.Pid))
+                    {
+                        return StatusCode(StatusCodes.Status400BadRequest,
+                            "New access control entries must specify either Sid or Pid.");
                     }
                 }
 

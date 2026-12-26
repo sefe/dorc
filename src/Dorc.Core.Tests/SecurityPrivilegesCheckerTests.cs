@@ -81,7 +81,7 @@ namespace Dorc.Core.Tests
 
             var accessControlPersistentSource = Substitute.For<IAccessControlPersistentSource>();
             var claimsReader = Substitute.For<IClaimsPrincipalReader>();
-            claimsReader.GetSidsForUser(Arg.Any<System.Security.Principal.IPrincipal>())
+            claimsReader.GetIdentifiersForUser(Arg.Any<System.Security.Principal.IPrincipal>())
                 .Returns(new List<string> { "admin-sid" });
 
             // Real SecurityObjectFilter with an Admin user who also has Owner + Write on the ACL, but NOT ReadSecrets (2)

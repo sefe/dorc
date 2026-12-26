@@ -16,10 +16,10 @@ import type { AjaxResponse } from 'rxjs/ajax';
 import { BaseAPI, throwIfNullOrUndefined, encodeURI } from '../runtime';
 import type { OperationOpts, HttpHeaders, HttpQuery } from '../runtime';
 import type {
+    DirectoryPrincipalApiModel,
     EnvironmentOwnerApiModel,
     UserAccountType,
     UserApiModel,
-    UserElementApiModel,
 } from '../models';
 
 export interface RefDataEnvironmentsUsersGetRequest {
@@ -154,9 +154,9 @@ export class RefDataEnvironmentsUsersApi extends BaseAPI {
 
     /**
      */
-    refDataEnvironmentsUsersSearchUsersSearchGet({ search }: RefDataEnvironmentsUsersSearchUsersSearchGetRequest): Observable<Array<UserElementApiModel>>
-    refDataEnvironmentsUsersSearchUsersSearchGet({ search }: RefDataEnvironmentsUsersSearchUsersSearchGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<UserElementApiModel>>>
-    refDataEnvironmentsUsersSearchUsersSearchGet({ search }: RefDataEnvironmentsUsersSearchUsersSearchGetRequest, opts?: OperationOpts): Observable<Array<UserElementApiModel> | AjaxResponse<Array<UserElementApiModel>>> {
+    refDataEnvironmentsUsersSearchUsersSearchGet({ search }: RefDataEnvironmentsUsersSearchUsersSearchGetRequest): Observable<Array<DirectoryPrincipalApiModel>>
+    refDataEnvironmentsUsersSearchUsersSearchGet({ search }: RefDataEnvironmentsUsersSearchUsersSearchGetRequest, opts?: OperationOpts): Observable<AjaxResponse<Array<DirectoryPrincipalApiModel>>>
+    refDataEnvironmentsUsersSearchUsersSearchGet({ search }: RefDataEnvironmentsUsersSearchUsersSearchGetRequest, opts?: OperationOpts): Observable<Array<DirectoryPrincipalApiModel> | AjaxResponse<Array<DirectoryPrincipalApiModel>>> {
         throwIfNullOrUndefined(search, 'search', 'refDataEnvironmentsUsersSearchUsersSearchGet');
 
         const headers: HttpHeaders = {
@@ -169,7 +169,7 @@ export class RefDataEnvironmentsUsersApi extends BaseAPI {
             ),
         };
 
-        return this.request<Array<UserElementApiModel>>({
+        return this.request<Array<DirectoryPrincipalApiModel>>({
             url: '/RefDataEnvironmentsUsers/SearchUsers/{search}'.replace('{search}', encodeURI(search)),
             method: 'GET',
             headers,

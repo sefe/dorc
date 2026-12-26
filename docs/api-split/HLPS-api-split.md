@@ -167,9 +167,11 @@ The matrix below is derived from the `IActiveDirectorySearcher` contract *and* i
 - Replacing WMI with SSH / PowerShell-remoting / REST agents (separate HLPS if/when desired). Worker is permanent (D-1).
 - Folder reorganisation by "function" (`Identity/`, `Build/`, `Orchestration/`) inside the existing API.
 - Changing the public Swagger/REST surface of `Dorc.Api` in shape, **except the two deltas
-  carved out in Round 6 under U-20**: `UserElementApiModel.SamAccountName` (additive, nullable)
-  and the `GetServerOperatingFromTarget` 400 body reshaped from string to object, whose
-  `[SwaggerResponse]` annotation is corrected to match. Both are listed in release notes.
+  carved out in Round 6 under U-20** (`UserElementApiModel.SamAccountName`, additive/nullable,
+  and the `GetServerOperatingFromTarget` 400 body reshaped from string to object) **and the
+  scoped S-011 principal-naming rename** (`DirectoryPrincipalApiModel` replacing `Pid` with
+  `PrincipalId` and `Sid` with `OnPremisesSid` on the search/lookup endpoints, requiring
+  coordinated updates in clients that consume those endpoints). All are listed in release notes.
   (Behaviour envelope on Linux installs is covered by C-1 and SC-4.)
 - Hardening the shared-secret storage to DPAPI / Azure Key Vault. Separate concern (M-1/D-3 acknowledged).
 - Log-injection findings in `BundledRequestsController`, `MakeLikeProdController`, `ResetAppPasswordController`, `Dorc.Api/Services/RequestService.cs` (was `Deployment/Requests.cs`, which does not exist at `aebd286`) — see SC-8b.
@@ -196,11 +198,11 @@ reject from the panel:
 
 ## 5. Constraints
 
-- **C-1 No client-side compile-time change.** Existing API consumers (`dorc-web`, `Dorc.Api.Client`, CLI tools) compile and ship unchanged. Behavioural changes are scoped: on Windows installs the moved endpoints are unchanged (SC-3), but Round 6 records a
+- **C-1 No client-side compile-time change (except scoped S-011).** Existing API consumers (`dorc-web`, `Dorc.Api.Client`, CLI tools) compile and ship unchanged, **except for the scoped S-011 principal-naming rename** (`DirectoryPrincipalApiModel`: `Pid` → `PrincipalId`, `Sid` → `OnPremisesSid`), which requires coordinated client updates for consumers of the directory-search endpoints. Behavioural changes are scoped: on Windows installs the moved endpoints are unchanged (SC-3), but Round 6 records a
   non-empty Windows-install delta that release notes must carry: the two REST-surface changes
-  under U-20, the `ActiveDirectoryRoles` removal and its `role`-claim prerequisite (U-12), and
+  under U-20, the S-011 `DirectoryPrincipalApiModel` rename, the `ActiveDirectoryRoles` removal and its `role`-claim prerequisite (U-12), and
   the requirement for `Application.Read.All` consent (U-9). "Nil" was wrong; on Linux installs the WMI / registry / password-reset endpoints return a documented `503` (SC-4). Customer-facing release notes must call out this behavioural envelope.
-- **C-2 No bundled refactor.** Naming, folder layout, and DI cleanup do not ride along on this HLPS.
+- **C-2 No bundled refactor (except scoped S-011).** Naming, folder layout, and DI cleanup do not ride along on this HLPS, except the standalone S-011 principal-naming PR which is isolated on its own reviewable surface.
 - **C-3 Single host on Windows.** On Windows installs, the worker process ships and runs alongside the primary as a separate MSI component, bound to loopback only.
 - **C-4 Customer infrastructure.** Every DORC install requires an Entra ID tenant + app registration with Graph permissions. Document required permissions (U-9) and the AD-to-Entra migration path (U-10) before release.
 - **C-5 Bounded functional change.** Endpoints behave identically pre- and post-split for the parity matrix in §4. Known semantic gaps outside the matrix (foreign security principals, well-known SIDs, local-machine SIDs — none currently relied on) are documented and any future use is gated on a follow-up HLPS.
@@ -218,7 +220,7 @@ reject from the panel:
 - **SC-2** `Dorc.Api.WindowsWorker` builds, runs on Windows only, binds to `127.0.0.1`, and rejects operation calls missing `X-Worker-Key` with a documented `401` body. `/health` is the explicit unauthenticated liveness exception.
 - **SC-3** On Windows installs with the worker present: WMI, registry, and password-reset endpoints behave identically to today (verified by parity tests against pre-split fixtures).
 - **SC-4** On Linux installs (no worker): WMI / registry / password-reset endpoints return `503 Service Unavailable` with body `{"error":"windows_worker_unavailable", "endpoint":"<name>"}`. This is the documented behavioural envelope referenced in C-1.
-- **SC-5** Existing client apps (`dorc-web`, `Dorc.Api.Client`) require no code changes to compile and ship. Behavioural-envelope changes (SC-4) are handled by surfaced error messages, not by client logic changes.
+- **SC-5** Existing client apps (`dorc-web`, `Dorc.Api.Client`) require no code changes to compile and ship, **except for the scoped S-011 `DirectoryPrincipalApiModel` field rename** (`PrincipalId` / `OnPremisesSid`) updated alongside the API. Behavioural-envelope changes (SC-4) are handled by surfaced error messages, not by client logic changes.
 - **SC-6** All existing unit and integration tests pass at parity with pre-split coverage; new contract tests cover the primary↔worker HTTP surface; new tests cover the Graph-backed AD code path against the parity matrix in §4.
 - **SC-7** MSI installer adds the worker as a Windows-only component without breaking existing upgrade paths.
 - **SC-8a** LDAP-injection findings on PR #424 (`DirectorySearchController` ×2) are eliminated by the Graph migration removing the LDAP code path. Verified by re-running the security scan post-merge.
