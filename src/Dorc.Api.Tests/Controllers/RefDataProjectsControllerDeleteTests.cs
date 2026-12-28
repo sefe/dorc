@@ -390,8 +390,8 @@ namespace Dorc.Api.Tests.Controllers
 
             Assert.AreEqual("S-1-5-21-999", userId);
             CollectionAssert.Contains(sids, "S-1-5-21-999");
-            adReader.Received(1).GetUserData("testuser");
-            adReader.Received(1).GetSidsForUser("testuser");
+            adReader.Received(2).GetSidsForUser("testuser");
+            adReader.DidNotReceiveWithAnyArgs().GetUserData(default!);
         }
     }
 }

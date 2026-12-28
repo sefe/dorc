@@ -62,10 +62,10 @@ public class RefDataEnvironmentsDetailsControllerTests
             .GetProperty("authorizationCode");
 
         Assert.AreEqual(
-            "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/authorize",
+            "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/authorize",
             authorizationCode.GetProperty("authorizationUrl").GetString());
         Assert.AreEqual(
-            "https://login.microsoftonline.com/test-tenant/oauth2/v2.0/token",
+            "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/oauth2/v2.0/token",
             authorizationCode.GetProperty("tokenUrl").GetString());
         Assert.IsTrue(authorizationCode.GetProperty("scopes")
             .TryGetProperty("api://22222222-2222-2222-2222-222222222222/dorc.manage", out _));
