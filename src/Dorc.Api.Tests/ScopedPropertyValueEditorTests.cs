@@ -148,7 +148,19 @@ namespace Dorc.Api.Tests
                     }
                 });
 
-            Assert.Throws<NonEnoughRightsException>(() => testService.GetPropertyValues(propertyName, environmentName, new GenericPrincipal(new GenericIdentity("test-user"), null)));
+            // A result set consisting entirely of secure values used to raise a rights
+            // exception while a partially-secure one redacted, so the same caller saw masked
+            // data or an error depending on what happened to be in the set. Redaction is now
+            // uniform - which matters far more once restricting the privilege to service
+            // principals makes this the path every human takes.
+            var redacted = testService
+                .GetPropertyValues(propertyName, environmentName,
+                    new GenericPrincipal(new GenericIdentity("test-user"), null))
+                .ToList();
+
+            Assert.AreEqual(1, redacted.Count);
+            Assert.AreEqual(string.Empty, redacted[0].Value);
+            Assert.AreEqual(propertyName, redacted[0].Property.Name);
         }
 
         [TestMethod]
@@ -1483,6 +1495,213 @@ namespace Dorc.Api.Tests
                 new PropertyValueDto { Property = new PropertyApiModel { Name = "PutThrow" }, PropertyValueFilter = null }
             }, user).Single();
             Assert.AreEqual("put failed", putThrow.Status);
+        }
+
+        [TestMethod]
+        public void PostAndPutPropertyValues_ErrorAndConflictResponses_RedactSecureValuesUnlessCanReadSecrets()
+        {
+            var mockedApiSecurityService = Substitute.For<ISecurityPrivilegesChecker>();
+            var mockedPropertiesPersistentSource = Substitute.For<IPropertiesPersistentSource>();
+            var mockedEnvironmentsPersistentSource = Substitute.For<IEnvironmentsPersistentSource>();
+            var mockedPropertyValuesPersistentSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockedAuditsPersistentSource = Substitute.For<IPropertyValuesAuditPersistentSource>();
+            var mockedPrivilegesChecker = Substitute.For<IRolePrivilegesChecker>();
+            var mockedPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
+            var mockedLog = new MockedLog<ScopedPropertyValueEditor>();
+            var mockedClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+
+            var user = new ClaimsPrincipal(new ClaimsIdentity("TestAuth"));
+            const string envName = "DevEnv";
+            const string secretProp = "SecretProp";
+            const string plainSecret = "PlainSecretLeakCandidate!";
+
+            mockedPropertiesPersistentSource.GetProperty(secretProp)
+                .Returns(new PropertyApiModel { Id = 1, Name = secretProp, Secure = true });
+            mockedApiSecurityService.CanReadSecrets(user, Arg.Any<string>()).Returns(false);
+
+            var testService = new ScopedPropertyValueEditor(
+                mockedApiSecurityService,
+                mockedPropertyEncryptor,
+                mockedPropertiesPersistentSource,
+                mockedEnvironmentsPersistentSource,
+                mockedPropertyValuesPersistentSource,
+                mockedAuditsPersistentSource,
+                mockedPrivilegesChecker,
+                mockedLog,
+                mockedClaimsPrincipalReader);
+
+            PropertyValueDto MakeDto(bool secure = true, string env = envName) => new()
+            {
+                Property = new PropertyApiModel { Name = secretProp, Secure = secure },
+                PropertyValueFilter = env,
+                Value = plainSecret
+            };
+
+            // 1. POST: environment does not exist -> redacted
+            mockedEnvironmentsPersistentSource.GetEnvironment("MissingEnv", user).Returns((EnvironmentApiModel)null!);
+            var postMissingEnv = testService.PostPropertyValues(new[] { MakeDto(env: "MissingEnv") }, user).Single();
+            StringAssert.Contains(postMissingEnv.Status, "does not exist");
+            Assert.AreEqual(string.Empty, ((PropertyValueDto)postMissingEnv.Item).Value);
+
+            // 2. POST: lacking CanModifyPropertyValue -> redacted
+            mockedEnvironmentsPersistentSource.GetEnvironment(envName, user).Returns(new EnvironmentApiModel { EnvironmentName = envName });
+            mockedApiSecurityService.CanModifyPropertyValue(user, envName).Returns(false);
+            var postNoPerm = testService.PostPropertyValues(new[] { MakeDto() }, user).Single();
+            StringAssert.Contains(postNoPerm.Status, "permissions");
+            Assert.AreEqual(string.Empty, ((PropertyValueDto)postNoPerm.Item).Value);
+
+            // 3. POST: already exists -> redacted when CanReadSecrets is false, preserved when CanReadSecrets is true
+            mockedApiSecurityService.CanModifyPropertyValue(user, envName).Returns(true);
+            mockedPropertyValuesPersistentSource.GetPropertyValuesByName(secretProp).Returns(new[]
+            {
+                new PropertyValueDto
+                {
+                    Id = 77,
+                    Property = new PropertyApiModel { Id = 1, Name = secretProp, Secure = true },
+                    PropertyValueFilter = envName,
+                    PropertyValueFilterId = 5,
+                    Value = "ENC(existing)"
+                }
+            });
+
+            var postExistsNoRead = testService.PostPropertyValues(new[] { MakeDto() }, user).Single();
+            StringAssert.Contains(postExistsNoRead.Status, "already exists");
+            Assert.AreEqual(string.Empty, ((PropertyValueDto)postExistsNoRead.Item).Value);
+
+            mockedApiSecurityService.CanReadSecrets(user, envName).Returns(true);
+            var postExistsWithRead = testService.PostPropertyValues(new[] { MakeDto() }, user).Single();
+            StringAssert.Contains(postExistsWithRead.Status, "already exists");
+            Assert.AreEqual(plainSecret, ((PropertyValueDto)postExistsWithRead.Item).Value);
+            mockedApiSecurityService.CanReadSecrets(user, envName).Returns(false);
+
+            // 4. PUT: lacking CanModifyPropertyValue -> redacted
+            mockedApiSecurityService.CanModifyPropertyValue(user, envName).Returns(false);
+            var putNoPerm = testService.PutPropertyValues(new[] { MakeDto() }, user).Single();
+            StringAssert.Contains(putNoPerm.Status, "permissions");
+            Assert.AreEqual(string.Empty, ((PropertyValueDto)putNoPerm.Item).Value);
+
+            // 5. PUT: metadata mismatch (caller sends Secure=false against DB Secure=true) -> still redacted
+            mockedApiSecurityService.CanModifyPropertyValue(user, envName).Returns(true);
+            var putMismatch = testService.PutPropertyValues(new[] { MakeDto(secure: false) }, user).Single();
+            StringAssert.Contains(putMismatch.Status, "secure values don't match");
+            Assert.AreEqual(string.Empty, ((PropertyValueDto)putMismatch.Item).Value);
+
+            // 6. PUT: variable value does not exist -> redacted
+            mockedPropertyValuesPersistentSource.GetPropertyValuesByName(secretProp).Returns(Array.Empty<PropertyValueDto>());
+            var putNotFound = testService.PutPropertyValues(new[] { MakeDto() }, user).Single();
+            StringAssert.Contains(putNotFound.Status, "does not exist");
+            Assert.AreEqual(string.Empty, ((PropertyValueDto)putNotFound.Item).Value);
+
+            // 7. POST: unhandled exception from persistent source -> redacted
+            mockedPropertyValuesPersistentSource
+                .When(s => s.AddPropertyValue(Arg.Any<PropertyValueDto>()))
+                .Do(_ => throw new InvalidOperationException("simulated db failure"));
+            var postException = testService.PostPropertyValues(new[] { MakeDto() }, user).Single();
+            Assert.AreEqual("simulated db failure", postException.Status);
+            Assert.AreEqual(string.Empty, ((PropertyValueDto)postException.Item).Value);
+        }
+
+        [TestMethod]
+        public void GetPropertyValues_UnscopedQuery_RedactsSecureValuesUnlessAuthorizedOnSourceEnv()
+        {
+            var user = new GenericPrincipal(new GenericIdentity("service-principal"), null);
+            var mockedApiSecurityService = Substitute.For<ISecurityPrivilegesChecker>();
+            var mockedPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
+            var mockedPropertyValuesPersistentSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockedClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+            mockedClaimsPrincipalReader.GetUserLogin(user).Returns("service-principal");
+            mockedClaimsPrincipalReader.GetSidsForUser(user).Returns(new List<string>());
+
+            mockedApiSecurityService.CanReadSecrets(user, "AllowedEnv").Returns(true);
+            mockedApiSecurityService.CanReadSecrets(user, "RestrictedEnv").Returns(false);
+            mockedPropertyEncryptor.DecryptValue("cipher-allowed").Returns("plain-allowed");
+            mockedPropertyEncryptor.DecryptValue("cipher-restricted").Returns("plain-restricted");
+
+            mockedPropertyValuesPersistentSource
+                .GetPropertyValuesForUser(string.Empty, "SecretKey", "service-principal", string.Empty)
+                .Returns(new[]
+                {
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "SecretKey", Secure = true },
+                        PropertyValueFilter = "AllowedEnv",
+                        Value = "cipher-allowed"
+                    },
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "SecretKey", Secure = true },
+                        PropertyValueFilter = "RestrictedEnv",
+                        Value = "cipher-restricted"
+                    }
+                });
+
+            var sut = new ScopedPropertyValueEditor(
+                mockedApiSecurityService,
+                mockedPropertyEncryptor,
+                Substitute.For<IPropertiesPersistentSource>(),
+                Substitute.For<IEnvironmentsPersistentSource>(),
+                mockedPropertyValuesPersistentSource,
+                Substitute.For<IPropertyValuesAuditPersistentSource>(),
+                Substitute.For<IRolePrivilegesChecker>(),
+                new MockedLog<ScopedPropertyValueEditor>(),
+                mockedClaimsPrincipalReader);
+
+            var results = sut.GetPropertyValues("SecretKey", string.Empty, user).ToList();
+
+            Assert.AreEqual(2, results.Count);
+            Assert.AreEqual("plain-allowed", results.Single(r => r.PropertyValueFilter == "AllowedEnv").Value);
+            Assert.AreEqual(string.Empty, results.Single(r => r.PropertyValueFilter == "RestrictedEnv").Value);
+        }
+
+        [TestMethod]
+        public void GetPropertyValues_CrossEnvironmentInheritance_RedactsParentSecretWhenCallerLacksParentReadSecrets()
+        {
+            var user = new GenericPrincipal(new GenericIdentity("service-principal"), null);
+            var mockedApiSecurityService = Substitute.For<ISecurityPrivilegesChecker>();
+            var mockedPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
+            var mockedPropertyValuesPersistentSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockedClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+            mockedClaimsPrincipalReader.GetUserLogin(user).Returns("service-principal");
+            mockedClaimsPrincipalReader.GetSidsForUser(user).Returns(new List<string>());
+
+            mockedApiSecurityService.CanReadSecrets(user, "ChildEnv").Returns(true);
+            mockedApiSecurityService.CanReadSecrets(user, "ParentEnv").Returns(false);
+            mockedPropertyEncryptor.DecryptValue("cipher-parent").Returns("plain-parent");
+            mockedPropertyEncryptor.DecryptValue("cipher-child").Returns("plain-child");
+
+            mockedPropertyValuesPersistentSource
+                .GetPropertyValuesForUser("ChildEnv", string.Empty, "service-principal", string.Empty)
+                .Returns(new[]
+                {
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "ParentSecret", Secure = true },
+                        PropertyValueFilter = "ParentEnv",
+                        Value = "cipher-parent"
+                    },
+                    new PropertyValueDto
+                    {
+                        Property = new PropertyApiModel { Name = "ChildSecret", Secure = true },
+                        PropertyValueFilter = "ChildEnv",
+                        Value = "cipher-child"
+                    }
+                });
+
+            var sut = new ScopedPropertyValueEditor(
+                mockedApiSecurityService,
+                mockedPropertyEncryptor,
+                Substitute.For<IPropertiesPersistentSource>(),
+                Substitute.For<IEnvironmentsPersistentSource>(),
+                mockedPropertyValuesPersistentSource,
+                Substitute.For<IPropertyValuesAuditPersistentSource>(),
+                Substitute.For<IRolePrivilegesChecker>(),
+                new MockedLog<ScopedPropertyValueEditor>(),
+                mockedClaimsPrincipalReader);
+
+            var results = sut.GetPropertyValues(string.Empty, "ChildEnv", user).ToList();
+
+            Assert.AreEqual(string.Empty, results.Single(r => r.Property.Name == "ParentSecret").Value);
+            Assert.AreEqual("plain-child", results.Single(r => r.Property.Name == "ChildSecret").Value);
         }
     }
 }
