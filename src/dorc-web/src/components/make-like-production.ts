@@ -179,6 +179,7 @@ export class MakeLikeProduction extends LitElement {
               @value-changed="${this._dataSourceBundleNameChanged}"
             ></vaadin-combo-box>
             <vaadin-combo-box
+              id="data-source-combo-box"
               label="Data Source"
               class="block"
               .items="${this.dataBackups}"
@@ -277,6 +278,12 @@ export class MakeLikeProduction extends LitElement {
   public reset() {
     this.dataBackupsRequestVersion++;
     this.selectedDataBackup = '';
+    const dataSourceComboBox = this.renderRoot?.querySelector<ComboBox>(
+      '#data-source-combo-box'
+    );
+    if (dataSourceComboBox) {
+      dataSourceComboBox.value = '';
+    }
     this.selectedBundleName = '';
     this.dataBackups = undefined;
     this.propertyOverrides = [];
