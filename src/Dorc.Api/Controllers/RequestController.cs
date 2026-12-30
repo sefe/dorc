@@ -128,12 +128,12 @@ namespace Dorc.Api.Controllers
         [SwaggerResponse(StatusCodes.Status200OK, Type = typeof(List<DeployArtefactDto>))]
         [Route("Builds")]
         [HttpGet]
-        public IActionResult GetBuilds(int projectId, string? environment, string? buildDefinitionName)
+        public async Task<IActionResult> GetBuilds(int projectId, string? environment, string? buildDefinitionName, CancellationToken cancellationToken)
         {
             try
             {
                 var artifacts =
-                    _artefactResolver.GetBuildsAsync(projectId, environment, buildDefinitionName).Result;
+                    await _artefactResolver.GetBuildsAsync(projectId, environment, buildDefinitionName, cancellationToken);
 
                 if (artifacts == null)
                 {
@@ -144,6 +144,11 @@ namespace Dorc.Api.Controllers
                     .Select(artifact => new DeployArtefactDto { Id = artifact.Id, Name = artifact.Name }).ToList();
 
                 return Ok(output);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _log.LogInformation("api/Request/Builds cancelled by client");
+                throw;
             }
             catch (Exception e)
             {

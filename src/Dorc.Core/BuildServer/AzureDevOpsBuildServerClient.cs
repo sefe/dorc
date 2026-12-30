@@ -39,19 +39,20 @@ namespace Dorc.Core.BuildServer
         }
 
         public async Task<IEnumerable<DeployableArtefact>> GetBuildsAsync(string serverUrl, string projectPaths,
-            string buildRegex, string definitionName, bool filterPinnedOnly)
+            string buildRegex, string definitionName, bool filterPinnedOnly, CancellationToken cancellationToken = default)
         {
             var client = CreateClient(serverUrl);
 
             var (azureDevOpsProjectName, azureDevOpsBuildDefinitionName) = ParseDefinitionName(definitionName);
 
-            var buildDefsForProject = client.GetBuildDefinitionsForProjects(serverUrl, projectPaths, buildRegex);
+            var buildDefsForProject = await client.GetBuildDefinitionsForProjectsAsync(
+                serverUrl, projectPaths, buildRegex, cancellationToken).ConfigureAwait(false);
 
             var buildDefinitionReference = buildDefsForProject.First(def =>
                 def.Name.Equals(azureDevOpsBuildDefinitionName) && def.Project.Name.Equals(azureDevOpsProjectName));
 
             var buildsFromDefinitionsAsync = await client.GetBuildsFromDefinitionsAsync(serverUrl,
-                new List<BuildDefinitionReference> { buildDefinitionReference }).ConfigureAwait(false);
+                new List<BuildDefinitionReference> { buildDefinitionReference }, cancellationToken: cancellationToken).ConfigureAwait(false);
 
             var builds = (from build in buildsFromDefinitionsAsync
                 where (!filterPinnedOnly || build.KeepForever) &&
@@ -68,19 +69,20 @@ namespace Dorc.Core.BuildServer
         }
 
         public async Task<string> GetBuildArtifactDownloadUrlAsync(string serverUrl, string projectPaths,
-            string buildRegex, string definitionName, string buildUrl)
+            string buildRegex, string definitionName, string buildUrl, CancellationToken cancellationToken = default)
         {
             var client = CreateClient(serverUrl);
 
             var (azureDevOpsProjectName, azureDevOpsBuildDefinitionName) = ParseDefinitionName(definitionName);
 
-            var buildDefsForProject = client.GetBuildDefinitionsForProjects(serverUrl, projectPaths, buildRegex);
+            var buildDefsForProject = await client.GetBuildDefinitionsForProjectsAsync(
+                serverUrl, projectPaths, buildRegex, cancellationToken).ConfigureAwait(false);
 
             var buildDefinitionReference = buildDefsForProject.First(def =>
                 def.Name.Equals(azureDevOpsBuildDefinitionName) && def.Project.Name.Equals(azureDevOpsProjectName));
 
             var buildsFromDefinitionsAsync = await client.GetBuildsFromDefinitionsAsync(serverUrl,
-                new List<BuildDefinitionReference> { buildDefinitionReference }).ConfigureAwait(false);
+                new List<BuildDefinitionReference> { buildDefinitionReference }, cancellationToken: cancellationToken).ConfigureAwait(false);
 
             var buildValue = buildsFromDefinitionsAsync.FirstOrDefault(build =>
                 build.Url.Equals(buildUrl) || build.Uri.ToString().Equals(buildUrl));
@@ -107,12 +109,13 @@ namespace Dorc.Core.BuildServer
         }
 
         public async Task<BuildServerBuildInfo?> ValidateBuildAsync(string serverUrl, string projectPaths,
-            string buildRegex, string? buildText, string? buildNum, string? vstsUrl, bool pinnedOnly)
+            string buildRegex, string? buildText, string? buildNum, string? vstsUrl, bool pinnedOnly, CancellationToken cancellationToken = default)
         {
             var client = CreateClient(serverUrl);
             var builds = new List<Build>();
 
-            var buildDefsForProject = client.GetBuildDefinitionsForProjects(serverUrl, projectPaths, buildRegex);
+            var buildDefsForProject = await client.GetBuildDefinitionsForProjectsAsync(
+                serverUrl, projectPaths, buildRegex, cancellationToken).ConfigureAwait(false);
 
             if (buildText != null && buildText.Contains(";"))
             {
@@ -122,7 +125,7 @@ namespace Dorc.Core.BuildServer
                     .ToList();
                 if (!bDef.Any()) return null;
 
-                var buildsFromDefinitionsAsync = await client.GetBuildsFromDefinitionsAsync(serverUrl, bDef);
+                var buildsFromDefinitionsAsync = await client.GetBuildsFromDefinitionsAsync(serverUrl, bDef, cancellationToken: cancellationToken);
                 var filtered = pinnedOnly ? buildsFromDefinitionsAsync.Where(b => b.KeepForever) : buildsFromDefinitionsAsync;
                 builds.AddRange(filtered);
             }
@@ -132,7 +135,7 @@ namespace Dorc.Core.BuildServer
                 var projects = projectPaths.Split(';');
                 foreach (var proj in projects)
                 {
-                    var buildsFromBuildNumber = await client.GetBuildsFromBuildNumberAsync(serverUrl, buildText, proj);
+                    var buildsFromBuildNumber = await client.GetBuildsFromBuildNumberAsync(serverUrl, buildText, proj, cancellationToken: cancellationToken);
                     var filtered = pinnedOnly ? buildsFromBuildNumber.Where(b => b.KeepForever) : buildsFromBuildNumber;
                     builds.AddRange(filtered);
                 }

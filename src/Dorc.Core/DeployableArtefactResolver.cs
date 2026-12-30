@@ -107,7 +107,7 @@ namespace Dorc.Core
             }
         }
 
-        public async Task<IEnumerable<DeployableArtefact>> GetBuildsAsync(int? projectId, string environment, string buildDefinitionName)
+        public async Task<IEnumerable<DeployableArtefact>> GetBuildsAsync(int? projectId, string environment, string buildDefinitionName, CancellationToken cancellationToken = default)
         {
             try
             {
@@ -130,7 +130,7 @@ namespace Dorc.Core
                     var buildClient = _buildServerClientFactory.Create(project.SourceControlType);
                     var builds = await buildClient.GetBuildsAsync(project.ArtefactsUrl,
                         project.ArtefactsSubPaths, project.ArtefactsBuildRegex,
-                        buildDefinitionName, filterOnlyPinned);
+                        buildDefinitionName, filterOnlyPinned, cancellationToken);
                     output = builds.ToList();
                 }
                 else if (IsFileShareProject(project))
