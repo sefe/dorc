@@ -43,7 +43,7 @@ namespace Dorc.PersistentData.Sources
                 return context.BundledRequests.Where(br => br.ProjectId == project.Id).AsNoTracking().Select(requests =>
                     MapToBundledRequestApiModel(requests)).ToList();
 
-            logger.LogWarning($"Project with name {projectName} not found");
+            logger.LogWarning("Project with name {ProjectName} not found", SanitizeForLog(projectName));
             return new List<BundledRequestsApiModel>();
         }
 
@@ -55,7 +55,7 @@ namespace Dorc.PersistentData.Sources
             if (bundledRequest != null)
                 return MapToBundledRequestApiModel(bundledRequest);
 
-            logger.LogWarning($"Bundled request with ID {id} not found.");
+            logger.LogWarning("Bundled request with ID {Id} not found.", id);
             return null;
         }
 
@@ -72,7 +72,11 @@ namespace Dorc.PersistentData.Sources
 
             if (exists)
             {
-                logger.LogWarning($"A bundled request with ProjectId {model.ProjectId}, BundleName '{model.BundleName}', and RequestName '{model.RequestName}' already exists.");
+                logger.LogWarning(
+                    "A bundled request with ProjectId {ProjectId}, BundleName '{BundleName}', and RequestName '{RequestName}' already exists.",
+                    model.ProjectId,
+                    SanitizeForLog(model.BundleName),
+                    SanitizeForLog(model.RequestName));
                 return; // Do not add the duplicate entry
             }
 
@@ -106,7 +110,7 @@ namespace Dorc.PersistentData.Sources
             }
             else
             {
-                logger.LogWarning($"Bundle with name {model.BundleName} not found for update");
+                logger.LogWarning("Bundle with name {BundleName} not found for update", SanitizeForLog(model.BundleName));
             }
         }
 
@@ -126,8 +130,31 @@ namespace Dorc.PersistentData.Sources
             else
             {
                 // Log a warning if the bundled request was not found
-                logger.LogWarning($"Bundled request with ID {id} not found for deletion.");
+                logger.LogWarning("Bundled request with ID {Id} not found for deletion.", id);
             }
+        }
+
+        private static string? SanitizeForLog(string? value)
+        {
+            if (value is null) return null;
+            const int maxLength = 512;
+            var length = value.Length > maxLength ? maxLength : value.Length;
+            if (length > 0 && length < value.Length && char.IsHighSurrogate(value[length - 1]))
+            {
+                length--;
+            }
+
+            Span<char> buffer = length <= 256 ? stackalloc char[length] : new char[length];
+            for (var i = 0; i < length; i++)
+            {
+                var c = value[i];
+                buffer[i] = char.IsControl(c) || c == '\u2028' || c == '\u2029'
+                    || System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format
+                    ? '_'
+                    : c;
+            }
+
+            return new string(buffer).Replace("\r", "_").Replace("\n", "_");
         }
 
 
