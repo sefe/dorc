@@ -217,11 +217,7 @@ export class EnvControlCenter extends PageEnvBase {
             ?hidden="${!this.isEndur}"
             .disabled="${
               this.environment?.EnvironmentIsProd ||
-              !(
-                this.environment?.UserEditable ||
-                this.isEnvOwner ||
-                this.isAdmin
-              )
+              !(this.isEnvOwner || this.isAdmin)
             }"
           >
             <vaadin-icon icon="dorc:password-reset" slot="prefix"></vaadin-icon

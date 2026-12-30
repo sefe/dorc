@@ -58,6 +58,10 @@
 		<Json:JsonFile Id="OnePasswordBaseUrl" ElementPath="$.AppSettings.OnePassword.BaseUrl" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.BASE.URL]" />
 		<Json:JsonFile Id="OnePasswordApiKey" ElementPath="$.AppSettings.OnePassword.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.APIKEY]" />
 		<Json:JsonFile Id="OnePasswordVaultId" ElementPath="$.AppSettings.OnePassword.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.VAULT.ID]" />
+		<Json:JsonFile Id="OnePasswordProdApiKeyApi" ElementPath="$.AppSettings.OnePassword.Prod.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.APIKEY]" />
+		<Json:JsonFile Id="OnePasswordProdVaultIdApi" ElementPath="$.AppSettings.OnePassword.Prod.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.VAULT.ID]" />
+		<Json:JsonFile Id="OnePasswordNonProdApiKeyApi" ElementPath="$.AppSettings.OnePassword.NonProd.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.APIKEY]" />
+		<Json:JsonFile Id="OnePasswordNonProdVaultIdApi" ElementPath="$.AppSettings.OnePassword.NonProd.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.VAULT.ID]" />
 		<Json:JsonFile Id="OnePasswordItemId" ElementPath="$.AppSettings.OnePassword.ItemId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.ITEM.ID]" />
 		<Json:JsonFile Id="OpenSearchSettingsUriConfig" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.ConnectionUri" Value="[OPENSEARCH.URI]"  />
 		<Json:JsonFile Id="OpenSearchSettingsUserNameConfig" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.UserName" Value="[OPENSEARCH.USERNAME]"  />
@@ -81,6 +85,11 @@
 		     "separate approver required for production tier" — the fail-safe default. -->
 		<Json:JsonFile Id="TerraformSeparateApproverRequiredApi" ElementPath="$.AppSettings.TerraformSeparateApproverRequired" Value="[DORC.TERRAFORM.SEPARATE.APPROVER.REQUIRED]" File="[#DeployApiWebConfig]" />
 		<Json:JsonFile Id="TerraformCatalogManifestsDirectoryApi" ElementPath="$.Terraform.Catalog.ManifestsDirectory" Value="[DORC.TERRAFORM.CATALOG.MANIFESTS.DIRECTORY]" File="[#DeployApiWebConfig]" />
+		<Json:JsonFile Id="DeploymentCredentialsFromVaultApi" ElementPath="$.AppSettings.DeploymentCredentialsFromVault" Value="[DORC.DEPLOYMENT.CREDENTIALS.FROM.VAULT]" File="[#DeployApiWebConfig]" />
+		<Json:JsonFile Id="ProdDeployUsernameItemIdApi" ElementPath="$.AppSettings.ProdDeployUsernameItemId" Value="[DORC.PROD.DEPLOY.USERNAME.ITEMID]" File="[#DeployApiWebConfig]" />
+		<Json:JsonFile Id="ProdDeployPasswordItemIdApi" ElementPath="$.AppSettings.ProdDeployPasswordItemId" Value="[DORC.PROD.DEPLOY.PASSWORD.ITEMID]" File="[#DeployApiWebConfig]" />
+		<Json:JsonFile Id="NonProdDeployUsernameItemIdApi" ElementPath="$.AppSettings.NonProdDeployUsernameItemId" Value="[DORC.NONPROD.DEPLOY.USERNAME.ITEMID]" File="[#DeployApiWebConfig]" />
+		<Json:JsonFile Id="NonProdDeployPasswordItemIdApi" ElementPath="$.AppSettings.NonProdDeployPasswordItemId" Value="[DORC.NONPROD.DEPLOY.PASSWORD.ITEMID]" File="[#DeployApiWebConfig]" />
 
 		<!-- Kafka cluster configuration (S-014: binding path is root $.Kafka.*; AuthMode forced to SaslSsl per-env) -->
 		<Json:JsonFile Id="KafkaEnabledApi" ElementPath="$.Kafka.Enabled" Value="[KAFKA.ENABLED]" File="[#DeployApiWebConfig]" />
@@ -157,6 +166,10 @@
 		  <Json:JsonFile Id="OnePasswordBaseUrlProd" ElementPath="$.AppSettings.OnePassword.BaseUrl" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.BASE.URL]" />
 		  <Json:JsonFile Id="OnePasswordApiKeyProd" ElementPath="$.AppSettings.OnePassword.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.APIKEY]" />
 		  <Json:JsonFile Id="OnePasswordVaultIdProd" ElementPath="$.AppSettings.OnePassword.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.VAULT.ID]" />
+		  <Json:JsonFile Id="OnePasswordProdApiKeyApiProd" ElementPath="$.AppSettings.OnePassword.Prod.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.APIKEY]" />
+		  <Json:JsonFile Id="OnePasswordProdVaultIdApiProd" ElementPath="$.AppSettings.OnePassword.Prod.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.PROD.VAULT.ID]" />
+		  <Json:JsonFile Id="OnePasswordNonProdApiKeyApiProd" ElementPath="$.AppSettings.OnePassword.NonProd.ApiKey" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.APIKEY]" />
+		  <Json:JsonFile Id="OnePasswordNonProdVaultIdApiProd" ElementPath="$.AppSettings.OnePassword.NonProd.VaultId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.NONPROD.VAULT.ID]" />
 		  <Json:JsonFile Id="OnePasswordItemIdProd" ElementPath="$.AppSettings.OnePassword.ItemId" File="[#DeployApiWebConfig]" Value="[ONE.PASSWORD.ITEM.ID]" />
 		  <Json:JsonFile Id="OpenSearchSettingsUriConfigProd" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.ConnectionUri" Value="[OPENSEARCH.URI]"  />
 		  <Json:JsonFile Id="OpenSearchSettingsUserNameConfigProd" File="[#DeployApiWebConfig]" ElementPath="$.OpenSearchSettings.UserName" Value="[OPENSEARCH.USERNAME]"  />
@@ -180,6 +193,11 @@
 			     "separate approver required for production tier" — the fail-safe default. -->
 			<Json:JsonFile Id="TerraformSeparateApproverRequiredApiProd" ElementPath="$.AppSettings.TerraformSeparateApproverRequired" Value="[DORC.TERRAFORM.SEPARATE.APPROVER.REQUIRED]" File="[#DeployApiWebConfig]" />
 			<Json:JsonFile Id="TerraformCatalogManifestsDirectoryApiProd" ElementPath="$.Terraform.Catalog.ManifestsDirectory" Value="[DORC.TERRAFORM.CATALOG.MANIFESTS.DIRECTORY]" File="[#DeployApiWebConfig]" />
+			<Json:JsonFile Id="DeploymentCredentialsFromVaultApiProd" ElementPath="$.AppSettings.DeploymentCredentialsFromVault" Value="[DORC.DEPLOYMENT.CREDENTIALS.FROM.VAULT]" File="[#DeployApiWebConfig]" />
+			<Json:JsonFile Id="ProdDeployUsernameItemIdApiProd" ElementPath="$.AppSettings.ProdDeployUsernameItemId" Value="[DORC.PROD.DEPLOY.USERNAME.ITEMID]" File="[#DeployApiWebConfig]" />
+			<Json:JsonFile Id="ProdDeployPasswordItemIdApiProd" ElementPath="$.AppSettings.ProdDeployPasswordItemId" Value="[DORC.PROD.DEPLOY.PASSWORD.ITEMID]" File="[#DeployApiWebConfig]" />
+			<Json:JsonFile Id="NonProdDeployUsernameItemIdApiProd" ElementPath="$.AppSettings.NonProdDeployUsernameItemId" Value="[DORC.NONPROD.DEPLOY.USERNAME.ITEMID]" File="[#DeployApiWebConfig]" />
+			<Json:JsonFile Id="NonProdDeployPasswordItemIdApiProd" ElementPath="$.AppSettings.NonProdDeployPasswordItemId" Value="[DORC.NONPROD.DEPLOY.PASSWORD.ITEMID]" File="[#DeployApiWebConfig]" />
 
 			<!-- Kafka cluster configuration (S-014: binding path is root $.Kafka.*; AuthMode forced to SaslSsl per-env) -->
 			<Json:JsonFile Id="KafkaEnabledApiProd" ElementPath="$.Kafka.Enabled" Value="[KAFKA.ENABLED]" File="[#DeployApiWebConfig]" />
