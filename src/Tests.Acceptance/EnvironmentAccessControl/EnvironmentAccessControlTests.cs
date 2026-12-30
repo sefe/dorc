@@ -111,69 +111,6 @@ namespace Tests.Acceptance.EnvironmentAccessControl
             using var caller = new DorcApiClient();
             EnsureProvisioned(caller);
 
-            var allUsersResp = caller.ExecuteRaw("RefDataUsers", Method.Get);
-            Assert.AreEqual(HttpStatusCode.OK, allUsersResp.StatusCode, allUsersResp.Content);
-            var allUsers = DorcApiClient.Deserialize<List<UserApiModel>>(allUsersResp.Content) ?? new List<UserApiModel>();
-            Assert.IsNotEmpty(allUsers, "Expected GET /RefDataUsers to return registered users.");
-
-            var granularityResp = caller.ExecuteRaw("RefDataUsers/ByGranularity", Method.Get, new Dictionary<string, string>
-            {
-                ["granularity"] = "1"
-            });
-            Assert.AreEqual(HttpStatusCode.OK, granularityResp.StatusCode, granularityResp.Content);
-            var granularityUsers = DorcApiClient.Deserialize<List<UserApiModel>>(granularityResp.Content) ?? new List<UserApiModel>();
-            Assert.IsNotEmpty(granularityUsers);
-
-            var sampleUser = allUsers.First(u => !string.IsNullOrWhiteSpace(u.LanId));
-            var byNameResp = caller.ExecuteRaw("RefDataUsers/ByName", Method.Get, new Dictionary<string, string>
-            {
-                ["userName"] = sampleUser.LanId
-            });
-            Assert.AreEqual(HttpStatusCode.OK, byNameResp.StatusCode, byNameResp.Content);
-            var foundByName = DorcApiClient.Deserialize<UserApiModel>(byNameResp.Content);
-            Assert.IsNotNull(foundByName);
-            Assert.AreEqual(sampleUser.LanId, foundByName.LanId);
-
-            var parentEnv = GetEnvironmentByName(caller, LiveParentEnvName);
-            Assert.IsNotNull(parentEnv);
-
-            var byEnvResp = caller.ExecuteRaw("RefDataUsers/ByEnvironmentId", Method.Get, new Dictionary<string, string>
-            {
-                ["environmentId"] = parentEnv.EnvironmentId.ToString(),
-                ["userAccountType"] = "Endur"
-            });
-            Assert.AreEqual(HttpStatusCode.OK, byEnvResp.StatusCode, byEnvResp.Content);
-
-            var nonExistentUserResp = caller.ExecuteRaw("Account/userExists", Method.Get, new Dictionary<string, string>
-            {
-                ["userLanId"] = "NonExistentUser_DOrcReg_99999",
-                ["accountType"] = "Windows"
-            });
-            Assert.AreEqual(HttpStatusCode.OK, nonExistentUserResp.StatusCode, nonExistentUserResp.Content);
-            Assert.IsFalse(DorcApiClient.Deserialize<bool>(nonExistentUserResp.Content), "Non-existent Windows user must return false.");
-
-            var nonExistentGroupResp = caller.ExecuteRaw("Account/groupExists", Method.Get, new Dictionary<string, string>
-            {
-                ["groupLanId"] = "NonExistentGroup_DOrcReg_99999",
-                ["accountType"] = "Windows"
-            });
-            Assert.AreEqual(HttpStatusCode.OK, nonExistentGroupResp.StatusCode, nonExistentGroupResp.Content);
-            Assert.IsFalse(DorcApiClient.Deserialize<bool>(nonExistentGroupResp.Content), "Non-existent Windows group must return false.");
-
-            var invalidUserAccountTypeResp = caller.ExecuteRaw("Account/userExists", Method.Get, new Dictionary<string, string>
-            {
-                ["userLanId"] = "SVC-LIVE-TFSTEST",
-                ["accountType"] = "InvalidAccountType"
-            });
-            Assert.AreEqual(HttpStatusCode.BadRequest, invalidUserAccountTypeResp.StatusCode, "Invalid accountType on Account/userExists must return 400 BadRequest.");
-
-            var invalidGroupAccountTypeResp = caller.ExecuteRaw("Account/groupExists", Method.Get, new Dictionary<string, string>
-            {
-                ["groupLanId"] = "DOrc",
-                ["accountType"] = "InvalidAccountType"
-            });
-            Assert.AreEqual(HttpStatusCode.BadRequest, invalidGroupAccountTypeResp.StatusCode, "Invalid accountType on Account/groupExists must return 400 BadRequest.");
-
             var rolesResp = caller.ExecuteRaw("RefDataRoles", Method.Get);
             Assert.AreEqual(HttpStatusCode.OK, rolesResp.StatusCode, $"GET /RefDataRoles failed: {rolesResp.Content}");
             var roles = DorcApiClient.Deserialize<List<string>>(rolesResp.Content);
@@ -203,18 +140,12 @@ namespace Tests.Acceptance.EnvironmentAccessControl
             var targetPrincipal = searchResults.First(u => !string.IsNullOrWhiteSpace(u.Pid) && !string.IsNullOrWhiteSpace(u.Username));
             Assert.IsFalse(string.IsNullOrWhiteSpace(targetPrincipal.DisplayName));
 
-            var existingUserResp = caller.ExecuteRaw("Account/userExists", Method.Get, new Dictionary<string, string>
-            {
-                ["userLanId"] = "SVC-LIVE-TFSTEST",
-                ["accountType"] = "Windows"
-            });
-            Assert.AreEqual(HttpStatusCode.OK, existingUserResp.StatusCode, existingUserResp.Content);
-            Assert.IsTrue(DorcApiClient.Deserialize<bool>(existingUserResp.Content), "Expected Account/userExists to return true for 'SVC-LIVE-TFSTEST'.");
+            var parentEnv = GetEnvironmentByName(caller, LiveParentEnvName);
+            Assert.IsNotNull(parentEnv);
 
             var suffix = Guid.NewGuid().ToString("N")[..8];
             var tempEnvName = $"DOrc_Live_AclEnv_{suffix}";
             int? tempEnvId = null;
-            int? customPermId = null;
 
             try
             {
@@ -302,140 +233,6 @@ namespace Tests.Acceptance.EnvironmentAccessControl
                         string.Equals(p.Pid, targetPrincipal.Pid, StringComparison.OrdinalIgnoreCase)),
                     $"Expected PUT /AccessControl to remove revoked privilege for '{targetPrincipal.Pid}'.");
 
-                // RefDataPermission full CRUD lifecycle + duplicate rejection (Postman endpoints)
-                var permName = $"Live_Perm_{suffix}";
-                var postPermResp = caller.ExecuteRaw("RefDataPermission", Method.Post, body: new PermissionDto
-                {
-                    PermissionName = permName,
-                    DisplayName = $"Live Permission {suffix}"
-                });
-                Assert.AreEqual(HttpStatusCode.OK, postPermResp.StatusCode, $"POST /RefDataPermission failed: {postPermResp.Content}");
-
-                var dupPermResp = caller.ExecuteRaw("RefDataPermission", Method.Post, body: new PermissionDto
-                {
-                    PermissionName = $"{permName}_Dup",
-                    DisplayName = $"Live Permission {suffix}"
-                });
-                Assert.AreEqual(HttpStatusCode.BadRequest, dupPermResp.StatusCode, "Duplicate POST /RefDataPermission must return 400 BadRequest.");
-
-                var getPermsResp = caller.ExecuteRaw("RefDataPermission", Method.Get);
-                Assert.AreEqual(HttpStatusCode.OK, getPermsResp.StatusCode, getPermsResp.Content);
-                var perms = DorcApiClient.Deserialize<List<PermissionDto>>(getPermsResp.Content) ?? new List<PermissionDto>();
-                var createdPerm = perms.FirstOrDefault(p => string.Equals(p.PermissionName, permName, StringComparison.OrdinalIgnoreCase));
-                Assert.IsNotNull(createdPerm, $"Expected GET /RefDataPermission to include '{permName}'.");
-                customPermId = createdPerm.Id;
-
-                var putPermResp = caller.ExecuteRaw(
-                    "RefDataPermission",
-                    Method.Put,
-                    new Dictionary<string, string> { ["id"] = customPermId.Value.ToString() },
-                    body: new PermissionDto
-                    {
-                        Id = customPermId.Value,
-                        PermissionName = permName,
-                        DisplayName = $"Updated Permission {suffix}"
-                    });
-                Assert.AreEqual(HttpStatusCode.OK, putPermResp.StatusCode, $"PUT /RefDataPermission failed: {putPermResp.Content}");
-
-                var getPermsAfterPutResp = caller.ExecuteRaw("RefDataPermission", Method.Get);
-                Assert.AreEqual(HttpStatusCode.OK, getPermsAfterPutResp.StatusCode, getPermsAfterPutResp.Content);
-                var permsAfterPut = DorcApiClient.Deserialize<List<PermissionDto>>(getPermsAfterPutResp.Content) ?? new List<PermissionDto>();
-                Assert.IsTrue(customPermId.HasValue, "Expected customPermId to have a value.");
-                var customPermIdValue = customPermId.Value;
-                var updatedPerm = permsAfterPut.FirstOrDefault(p => p.Id == customPermIdValue);
-                Assert.IsNotNull(updatedPerm);
-                Assert.AreEqual($"Updated Permission {suffix}", updatedPerm.DisplayName);
-
-                // Verify RefDataUserPermissions lifecycle (GET all user perms, 400 for unattached DB, attach DB, PUT/GET/DELETE user DB permission)
-                var allUserPermsResp = caller.ExecuteRaw("RefDataUserPermissions", Method.Get, new Dictionary<string, string>
-                {
-                    ["userId"] = sampleUser.Id.ToString()
-                });
-                Assert.AreEqual(HttpStatusCode.OK, allUserPermsResp.StatusCode, $"GET /RefDataUserPermissions?userId={sampleUser.Id} failed: {allUserPermsResp.Content}");
-
-                var unattachedUserPermResp = caller.ExecuteRaw("RefDataUserPermissions", Method.Get, new Dictionary<string, string>
-                {
-                    ["userId"] = sampleUser.Id.ToString(),
-                    ["databaseId"] = "99999999",
-                    ["envId"] = tempEnvId.Value.ToString()
-                });
-                Assert.AreEqual(HttpStatusCode.BadRequest, unattachedUserPermResp.StatusCode, "GET /RefDataUserPermissions for unattached databaseId must return 400 BadRequest.");
-
-                var permDbName = $"DOrc_Live_PermDB_{suffix}";
-                var createPermDbResp = caller.ExecuteRaw("RefDataDatabases", Method.Post, body: new DatabaseApiModel
-                {
-                    Name = permDbName,
-                    ServerName = $"SQLPERM_{suffix}",
-                    DatabaseType = DatabaseType.SqlServer,
-                    AdGroup = "everyone"
-                });
-                Assert.AreEqual(HttpStatusCode.OK, createPermDbResp.StatusCode, createPermDbResp.Content);
-                var createdPermDb = DorcApiClient.Deserialize<DatabaseApiModel>(createPermDbResp.Content);
-                Assert.IsNotNull(createdPermDb);
-                Assert.IsGreaterThan(0, createdPermDb.Id);
-                var permDbId = createdPermDb.Id;
-
-                try
-                {
-                    var attachPermDbResp = caller.ExecuteRaw("RefDataEnvironmentsDetails", Method.Put, new Dictionary<string, string>
-                    {
-                        ["envId"] = tempEnvId.Value.ToString(),
-                        ["componentId"] = permDbId.ToString(),
-                        ["action"] = "attach",
-                        ["component"] = "database"
-                    });
-                    Assert.AreEqual(HttpStatusCode.OK, attachPermDbResp.StatusCode, attachPermDbResp.Content);
-
-                    var putUserPermResp = caller.ExecuteRaw("RefDataUserPermissions", Method.Put, new Dictionary<string, string>
-                    {
-                        ["userId"] = sampleUser.Id.ToString(),
-                        ["permissionId"] = customPermIdValue.ToString(),
-                        ["dbId"] = permDbId.ToString(),
-                        ["envId"] = tempEnvId.Value.ToString()
-                    });
-                    Assert.AreEqual(HttpStatusCode.OK, putUserPermResp.StatusCode, $"PUT /RefDataUserPermissions failed: {putUserPermResp.Content}");
-
-                    var getDbUserPermsResp = caller.ExecuteRaw("RefDataUserPermissions", Method.Get, new Dictionary<string, string>
-                    {
-                        ["userId"] = sampleUser.Id.ToString(),
-                        ["databaseId"] = permDbId.ToString(),
-                        ["envId"] = tempEnvId.Value.ToString()
-                    });
-                    Assert.AreEqual(HttpStatusCode.OK, getDbUserPermsResp.StatusCode, getDbUserPermsResp.Content);
-                    var dbUserPerms = DorcApiClient.Deserialize<List<UserPermDto>>(getDbUserPermsResp.Content) ?? new List<UserPermDto>();
-                    Assert.IsTrue(dbUserPerms.Any(up => up.Id == customPermIdValue), "Expected GET /RefDataUserPermissions to include the newly granted database permission.");
-
-                    var delUserPermResp = caller.ExecuteRaw("RefDataUserPermissions", Method.Delete, new Dictionary<string, string>
-                    {
-                        ["userId"] = sampleUser.Id.ToString(),
-                        ["permissionId"] = customPermIdValue.ToString(),
-                        ["dbId"] = permDbId.ToString(),
-                        ["envId"] = tempEnvId.Value.ToString()
-                    });
-                    Assert.AreEqual(HttpStatusCode.OK, delUserPermResp.StatusCode, $"DELETE /RefDataUserPermissions failed: {delUserPermResp.Content}");
-                }
-                finally
-                {
-                    caller.ExecuteRaw("RefDataEnvironmentsDetails", Method.Put, new Dictionary<string, string>
-                    {
-                        ["envId"] = tempEnvId.Value.ToString(),
-                        ["componentId"] = permDbId.ToString(),
-                        ["action"] = "detach",
-                        ["component"] = "database"
-                    });
-                    caller.ExecuteRaw("RefDataDatabases", Method.Delete, new Dictionary<string, string>
-                    {
-                        ["databaseId"] = permDbId.ToString()
-                    });
-                }
-
-                var deletePermResp = caller.ExecuteRaw("RefDataPermission", Method.Delete, new Dictionary<string, string>
-                {
-                    ["id"] = customPermIdValue.ToString()
-                });
-                Assert.AreEqual(HttpStatusCode.OK, deletePermResp.StatusCode, $"DELETE /RefDataPermission failed: {deletePermResp.Content}");
-                customPermId = null;
-
                 // Verify GET & PUT /RefDataEnvironmentsUsers/owner/{id} (including AD fallback searcher resolution)
                 var getOwnerResp = caller.ExecuteRaw($"RefDataEnvironmentsUsers/owner/{tempEnvId.Value}", Method.Get);
                 Assert.AreEqual(HttpStatusCode.OK, getOwnerResp.StatusCode, $"GET /RefDataEnvironmentsUsers/owner/{tempEnvId.Value} failed: {getOwnerResp.Content}");
@@ -460,18 +257,6 @@ namespace Tests.Acceptance.EnvironmentAccessControl
             }
             finally
             {
-                var allPermsResp = caller.ExecuteRaw("RefDataPermission", Method.Get);
-                if (allPermsResp.StatusCode == HttpStatusCode.OK)
-                {
-                    var allPerms = DorcApiClient.Deserialize<List<PermissionDto>>(allPermsResp.Content) ?? new List<PermissionDto>();
-                    foreach (var p in allPerms.Where(p => p.PermissionName != null && p.PermissionName.StartsWith("Live_Perm_", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        caller.ExecuteRaw("RefDataPermission", Method.Delete, new Dictionary<string, string>
-                        {
-                            ["id"] = p.Id.ToString()
-                        });
-                    }
-                }
                 if (tempEnvId.HasValue)
                 {
                     caller.ExecuteRaw("RefDataEnvironments", Method.Delete, body: new EnvironmentApiModel

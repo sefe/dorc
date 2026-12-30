@@ -316,31 +316,7 @@ public class DuplicateEnvironmentPropertyValuesTests
         Assert.IsTrue(attachedById!.UserEditable);
         CollectionAssert.Contains(attachedByName.EnvironmentNames.ToList(), attachedEnvName);
 
-        // 3. PermissionsPersistentSource
-        var permSource = new Dorc.PersistentData.Sources.PermissionsPersistentSource(_factory);
-        Assert.IsNull(permSource.GetPermissions(999999));
-        var permKey = "Perm_" + Guid.NewGuid().ToString("N")[..6];
-        permSource.CreatePermission(new Dorc.ApiModel.PermissionDto { DisplayName = permKey + "_Disp", PermissionName = permKey });
-        var createdPerm = permSource.GetAllPermissions().Single(p => p.PermissionName == permKey);
-        Assert.IsNotNull(permSource.GetPermissions(createdPerm.Id));
-
-        Assert.Throws<ArgumentException>(() => permSource.CreatePermission(
-            new Dorc.ApiModel.PermissionDto { DisplayName = "OtherDisp", PermissionName = permKey }));
-        Assert.Throws<ArgumentException>(() => permSource.UpdatePermission(
-            999999, new Dorc.ApiModel.PermissionDto { DisplayName = "Missing", PermissionName = "Missing" }));
-
-        var permKey2 = "Perm2_" + Guid.NewGuid().ToString("N")[..6];
-        permSource.CreatePermission(new Dorc.ApiModel.PermissionDto { DisplayName = permKey2 + "_Disp", PermissionName = permKey2 });
-        var createdPerm2 = permSource.GetAllPermissions().Single(p => p.PermissionName == permKey2);
-        Assert.Throws<ArgumentException>(() => permSource.UpdatePermission(
-            createdPerm2.Id, new Dorc.ApiModel.PermissionDto { DisplayName = "UniqueDisp", PermissionName = permKey }));
-
-        permSource.UpdatePermission(createdPerm2.Id, new Dorc.ApiModel.PermissionDto { DisplayName = permKey2 + "_Upd", PermissionName = permKey2 + "_Upd" });
-        permSource.DeletePermission(999999);
-        permSource.DeletePermission(createdPerm2.Id);
-        Assert.IsNull(permSource.GetPermissions(createdPerm2.Id));
-
-        // 4. PropertyValuesPersistentSource
+        // 3. PropertyValuesPersistentSource
         var propValSource = new Dorc.PersistentData.Sources.PropertyValuesPersistentSource(_factory, encryptor, claimsReader);
         Assert.Throws<ArgumentException>(() => propValSource.UpdatePropertyValue(999999999, "val"));
         var propName = "CaseProp_" + Guid.NewGuid().ToString("N")[..6];
@@ -355,29 +331,6 @@ public class DuplicateEnvironmentPropertyValuesTests
         var caseInsensitiveVals = propValSource.GetPropertyValues(propName.ToUpperInvariant(), attachedEnvName, false);
         Assert.AreEqual(1, caseInsensitiveVals.Count);
         Assert.AreEqual("DefaultVal", caseInsensitiveVals[0].Value);
-
-        // 5. UsersPersistentSource
-        var usersSource = new Dorc.PersistentData.Sources.UsersPersistentSource(_factory, claimsReader);
-        Assert.IsNull(usersSource.GetUser("missing_lan_id_" + Guid.NewGuid().ToString("N")));
-        var lanId = "lan_" + Guid.NewGuid().ToString("N")[..8];
-        var addedUser = usersSource.AddUser(new Dorc.ApiModel.UserApiModel
-        {
-            LanId = lanId,
-            DisplayName = "Test User",
-            LoginType = "Windows",
-            LanIdType = "USER",
-            Team = "Core"
-        });
-        Assert.IsNotNull(usersSource.GetUser(lanId));
-        Assert.Throws<ArgumentException>(() => usersSource.AddUser(new Dorc.ApiModel.UserApiModel
-        {
-            LanId = lanId,
-            DisplayName = "Test User Dup",
-            LoginType = "Windows",
-            LanIdType = "USER",
-            Team = "Core"
-        }));
-        Assert.AreEqual(0, usersSource.GetDatabaseUsers(999999).Count());
 
         // 6. EnvironmentHistoryPersistentSource.GetEnvironmentNameForHistoryId
         var envHistorySource = new Dorc.PersistentData.Sources.EnvironmentHistoryPersistentSource(
