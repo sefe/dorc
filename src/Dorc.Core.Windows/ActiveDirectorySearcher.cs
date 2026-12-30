@@ -11,14 +11,15 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Dorc.Core
+namespace Dorc.Core.Windows
 {
     [SupportedOSPlatform("windows")]
     public class ActiveDirectorySearcher : IActiveDirectorySearcher
     {
         private readonly DirectoryEntry _activeDirectoryRoot;
+        private readonly string _domainName;
         private readonly ILogger _log;
-        private static readonly string[] adProps = { "cn", "displayname", "objectsid", "mail" };
+        private static readonly string[] adProps = { "cn", "displayname", "objectsid", "mail", "sAMAccountName" };
 
         public ActiveDirectorySearcher(string domainName, ILogger<ActiveDirectorySearcher> log)
         {
@@ -26,17 +27,23 @@ namespace Dorc.Core
 
             var context = new DirectoryContext(DirectoryContextType.Domain, domainName);
             var d = Domain.GetDomain(context);
+            _domainName = string.IsNullOrWhiteSpace(d.Name) ? domainName : d.Name;
             var de = d.GetDirectoryEntry();
             var ldapRoot = $"LDAP://{de.Properties["DistinguishedName"].Value}";
             _activeDirectoryRoot = new DirectoryEntry(ldapRoot);
+        }
+
+        internal static bool IsValidPickerSearchName(string? objectName)
+        {
+            return !string.IsNullOrEmpty(objectName)
+                && Regex.IsMatch(objectName, @"\A[a-zA-Z0-9'_&. @()-]+\z");
         }
 
         public List<UserElementApiModel> Search(string objectName)
         {
             var output = new List<UserElementApiModel>();
 
-            // restrict the username and password to letters and parenthesis only
-            if (!Regex.IsMatch(objectName, "^[a-zA-Z-_. ()]+$"))
+            if (!IsValidPickerSearchName(objectName))
             {
                 return output;
             }
@@ -122,11 +129,15 @@ namespace Dorc.Core
                 displayName = GetSafeString(de.Properties, "cn");
             }
 
+            var samAccountName = GetSafeString(de.Properties, "SAMAccountName");
+
             return new UserElementApiModel()
             {
-                Username = GetSafeString(de.Properties, "SAMAccountName"),
+                Username = samAccountName,
+                SamAccountName = samAccountName,
                 DisplayName = displayName,
                 Sid = GetSidString((byte[])de.Properties["objectSid"].Value),
+                OnPremisesDomainName = _domainName,
                 IsGroup = de.Properties["objectClass"]?.Contains("group") == true,
                 Email = de.Properties["mail"].Value != null ? de.Properties["mail"].Value?.ToString() : de.Properties["UserPrincipalName"].Value?.ToString()
             };

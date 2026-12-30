@@ -300,11 +300,8 @@ public sealed class DorcApiFixture : IDisposable
                     Email = $"{call.Arg<string>()}@sefe.eu"
                 });
 
-                var fakeGroupReaderFactory = Substitute.For<IUserGroupsReaderFactory>();
-                fakeGroupReaderFactory.GetOAuthUserGroupsReader().Returns(fakeGroupReader);
-                fakeGroupReaderFactory.GetWinAuthUserGroupsReader().Returns(fakeGroupReader);
-                services.RemoveAll<IUserGroupsReaderFactory>();
-                services.AddSingleton(fakeGroupReaderFactory);
+                services.RemoveAll<IUserGroupReader>();
+                services.AddSingleton(fakeGroupReader);
 
                 var fakeSearcher = Substitute.For<IActiveDirectorySearcher>();
                 static string ResolveDeterministicUserId(string identifier)
@@ -347,14 +344,13 @@ public sealed class DorcApiFixture : IDisposable
                     new() { DisplayName = "Admin User", Username = "admin.user@sefe.eu", Pid = "admin-oid", Sid = "admin-oid", Email = "admin.user@sefe.eu" }
                 });
 
-                var fakeSearcherFactory = Substitute.For<IDirectorySearcherFactory>();
-                fakeSearcherFactory.GetOAuthDirectorySearcher().Returns(fakeSearcher);
-                fakeSearcherFactory.GetEntraSearcher().Returns(fakeSearcher);
-                fakeSearcherFactory.GetActiveDirectorySearcher().Returns(fakeSearcher);
-                services.RemoveAll<IDirectorySearcherFactory>();
-                services.AddSingleton(fakeSearcherFactory);
                 services.RemoveAll<IActiveDirectorySearcher>();
                 services.AddSingleton(fakeSearcher);
+
+                var fakeEntraUserResolver = Substitute.For<IEntraUserResolver>();
+                fakeEntraUserResolver.GetUserDataById(Arg.Any<string>()).Returns(call => fakeSearcher.GetUserDataById(call.Arg<string>()));
+                services.RemoveAll<IEntraUserResolver>();
+                services.AddSingleton(fakeEntraUserResolver);
 
                 var fakeLogService = Substitute.For<IDeploymentLogService>();
                 fakeLogService.GetLogsForSingleResult(Arg.Any<int>(), Arg.Any<int>()).Returns("Mocked OpenSearch full log");

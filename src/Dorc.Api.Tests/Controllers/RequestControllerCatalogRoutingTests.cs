@@ -35,8 +35,7 @@ public class RequestControllerCatalogRoutingTests
         _security = Substitute.For<ISecurityPrivilegesChecker>();
         _requests = Substitute.For<IRequestsPersistentSource>();
         var environments = Substitute.For<IEnvironmentsPersistentSource>();
-        var directoryFactory = Substitute.For<IDirectorySearcherFactory>();
-        directoryFactory.GetEntraSearcher().Returns(Substitute.For<IActiveDirectorySearcher>());
+        var directorySearcher = Substitute.For<IEntraUserResolver>();
         _projects.GetProject(Project).Returns(new ProjectApiModel { ProjectName = Project });
         environments.GetEnvironment(Environment).Returns(new EnvironmentApiModel { EnvironmentName = Environment });
         _security.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), Environment).Returns(true);
@@ -46,7 +45,7 @@ public class RequestControllerCatalogRoutingTests
             _service, _security, NullLogger<RequestController>.Instance,
             Substitute.For<IDeployableArtefactResolver>(), _requests,
             _projects, Substitute.For<IClaimsPrincipalReader>(), Substitute.For<IDeploymentEventsPublisher>(),
-            Substitute.For<IConfigurationSettings>(), environments, directoryFactory,
+            Substitute.For<IConfigurationSettings>(), environments, directorySearcher,
             Substitute.For<IDeploymentLogService>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
