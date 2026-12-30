@@ -55,5 +55,27 @@ namespace Dorc.Core.Tests
             Assert.Throws<InvalidOperationException>(() =>
                 TerraformPlanArtifactIntegrity.Verify(approval, 7, 42, "not-read", "not-read"));
         }
+
+        [TestMethod]
+        public void VerifyExecutionPrincipal_AcceptsMatchingSidAndRejectsMissingOrChangedSid()
+        {
+            var receipt = new TerraformDeploymentReceipt
+            {
+                DeploymentResultId = 42,
+                ExecutionPrincipalSid = "S-1-5-21-100-200-300-1001"
+            };
+
+            TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(receipt, "S-1-5-21-100-200-300-1001");
+            TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(receipt, "s-1-5-21-100-200-300-1001");
+
+            Assert.Throws<InvalidOperationException>(() =>
+                TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(null, "S-1-5-21-100-200-300-1001"));
+            Assert.Throws<InvalidOperationException>(() =>
+                TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(new TerraformDeploymentReceipt(), "S-1-5-21-100-200-300-1001"));
+            Assert.Throws<InvalidOperationException>(() =>
+                TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(receipt, "S-1-5-21-100-200-300-2002"));
+            Assert.Throws<InvalidOperationException>(() =>
+                TerraformPlanArtifactIntegrity.VerifyExecutionPrincipal(receipt, "   "));
+        }
     }
 }

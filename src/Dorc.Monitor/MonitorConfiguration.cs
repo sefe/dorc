@@ -58,6 +58,17 @@ namespace Dorc.Monitor
             }
         }
 
+        public string PlanStorageInstanceScope
+        {
+            get
+            {
+                var serviceName = configurationRoot.GetSection(appSettings)["ServiceName"];
+                return string.IsNullOrWhiteSpace(serviceName)
+                    ? (IsProduction ? "prod" : "nonprod")
+                    : serviceName;
+            }
+        }
+
         public string DOrcConnectionString
         {
             get

@@ -44,6 +44,8 @@ internal sealed class PipeBackedScriptDispatcher : IScriptDispatcher
             int deploymentResultId,
             bool isProduction,
             string environmentName,
+            string? executionIdentityReference,
+            RequestExecutionIdentityAdoption identityAdoption,
             StringBuilder componentResultLogBuilder,
             CancellationToken cancellationToken)
         {
