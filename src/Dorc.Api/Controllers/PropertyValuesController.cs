@@ -25,6 +25,7 @@ namespace Dorc.Api.Controllers
         private readonly IVariableResolver _variableResolver;
         private readonly IEnvironmentsPersistentSource _environmentsPersistentSource;
         private readonly IVariableScopeOptionsResolver _variableScopeOptionsResolver;
+        private readonly ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private readonly IActiveDirectorySearcher _directorySearcher;
         private readonly ILogger<PropertyValuesController> _logger;
 
@@ -33,6 +34,7 @@ namespace Dorc.Api.Controllers
             [FromKeyedServices("VariableResolver")] IVariableResolver variableResolver,
             IEnvironmentsPersistentSource environmentsPersistentSource,
             IVariableScopeOptionsResolver variableScopeOptionsResolver,
+            ISecurityPrivilegesChecker securityPrivilegesChecker,
             IDirectorySearcherFactory directorySearcherFactory,
             ILogger<PropertyValuesController> logger)
         {
@@ -41,6 +43,7 @@ namespace Dorc.Api.Controllers
             _variableResolver = variableResolver;
             _propertyValuesPersistentSource = propertyValuesPersistentSource;
             _scopedPropertyValueEditor = scopedPropertyValueEditor;
+            _securityPrivilegesChecker = securityPrivilegesChecker;
             _directorySearcher = directorySearcherFactory.GetEntraSearcher();
             _logger = logger;
         }
@@ -153,6 +156,16 @@ namespace Dorc.Api.Controllers
         {
             try
             {
+                bool? environmentCanReadSecrets = null;
+                if (!string.IsNullOrWhiteSpace(environmentName))
+                {
+                    if (!_environmentsPersistentSource.EnvironmentExists(environmentName))
+                        return StatusCode(StatusCodes.Status400BadRequest,
+                            $"'environmentName' must include a valid environment name, '{environmentName}' not located");
+
+                    environmentCanReadSecrets = _securityPrivilegesChecker.CanReadSecrets(User, environmentName);
+                }
+
                 var propertyValues = _scopedPropertyValueEditor.GetPropertyValues(propertyName, environmentName,
                     User)
                     .OrderBy(pv => !string.IsNullOrEmpty(pv.PropertyValueFilter))
@@ -161,6 +174,39 @@ namespace Dorc.Api.Controllers
                 if (!propertyValues.Any())
                 {
                     return NotFound();
+                }
+
+                if (environmentCanReadSecrets.HasValue)
+                {
+                    if (!environmentCanReadSecrets.Value)
+                    {
+                        foreach (var pv in propertyValues.Where(
+                                     propertyValue => propertyValue?.Property?.Secure == true))
+                        {
+                            pv.Value = null;
+                        }
+                    }
+                }
+                else
+                {
+                    var canReadCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var pv in propertyValues.Where(
+                                 propertyValue => propertyValue?.Property?.Secure == true))
+                    {
+                        var scopeName = pv.PropertyValueFilter;
+                        var canReadForScope = false;
+                        if (!string.IsNullOrWhiteSpace(scopeName) &&
+                            !canReadCache.TryGetValue(scopeName, out canReadForScope))
+                        {
+                            canReadForScope = _securityPrivilegesChecker.CanReadSecrets(User, scopeName);
+                            canReadCache[scopeName] = canReadForScope;
+                        }
+
+                        if (!canReadForScope)
+                        {
+                            pv.Value = null;
+                        }
+                    }
                 }
 
                 return Ok(propertyValues);
