@@ -258,7 +258,7 @@ namespace Dorc.Api.Tests
             var mockedLoggerFactory = Substitute.For<ILoggerFactory>();
             var mockRequestSubmitter = Substitute.For<IDeploymentRequestSubmitter>();
             Func<GitHubDeployableBuild> mockedGitHubDeployableBuildFactory = () => null!;
-            IDeployableBuildFactory factory = new DeployableBuildFactory(mockedFileSystemHelper, mockedLoggerFactory, mockedProjectsPds, mockRequestSubmitter, mockRequestsPersistentSource, mockedGitHubDeployableBuildFactory);
+            IDeployableBuildFactory factory = new DeployableBuildFactory(mockedFileSystemHelper, mockedLoggerFactory, mockedProjectsPds, mockRequestSubmitter, mockRequestsPersistentSource, mockedGitHubDeployableBuildFactory, Substitute.For<Dorc.PersistentData.Security.ISourceHostAllowList>());
             var test4Service = new RequestService(mockedLogger, factory, mockedProjectsPds,
                 Substitute.For<ITemplateCatalog>(), Substitute.For<IPropertiesPersistentSource>());
             Exception expectedException1 = null;

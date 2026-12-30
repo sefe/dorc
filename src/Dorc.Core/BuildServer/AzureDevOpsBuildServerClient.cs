@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Dorc.Core.AzureDevOpsServer;
 using Dorc.Core.Models;
+using Dorc.PersistentData.Security;
 using Microsoft.Extensions.Logging;
 using Org.OpenAPITools.Model;
 
@@ -12,18 +13,28 @@ namespace Dorc.Core.BuildServer
     public class AzureDevOpsBuildServerClient : IBuildServerClient
     {
         private readonly ILoggerFactory _loggerFactory;
+        private readonly ISourceHostAllowList _sourceHosts;
         private readonly Func<string, IAzureDevOpsServerWebClient>? _clientFactory;
 
-        public AzureDevOpsBuildServerClient(ILoggerFactory loggerFactory)
-            : this(loggerFactory, null)
+        public AzureDevOpsBuildServerClient(ILoggerFactory loggerFactory, ISourceHostAllowList sourceHosts)
+            : this(loggerFactory, sourceHosts, null)
         {
         }
 
         internal AzureDevOpsBuildServerClient(
             ILoggerFactory loggerFactory,
             Func<string, IAzureDevOpsServerWebClient>? clientFactory)
+            : this(loggerFactory, null!, clientFactory)
+        {
+        }
+
+        internal AzureDevOpsBuildServerClient(
+            ILoggerFactory loggerFactory,
+            ISourceHostAllowList sourceHosts,
+            Func<string, IAzureDevOpsServerWebClient>? clientFactory)
         {
             _loggerFactory = loggerFactory;
+            _sourceHosts = sourceHosts;
             _clientFactory = clientFactory;
         }
 
@@ -186,9 +197,9 @@ namespace Dorc.Core.BuildServer
             return null;
         }
 
-        public Task<string?> TryReadArtifactFileTextAsync(string artifactDownloadUrl, string fileName)
+        public Task<string?> TryReadArtifactFileTextAsync(string serverUrl, string artifactDownloadUrl, string fileName)
         {
-            var client = CreateClient(artifactDownloadUrl);
+            var client = CreateClient(serverUrl);
             return client.TryReadArtifactFileTextAsync(artifactDownloadUrl, fileName);
         }
 
@@ -206,7 +217,7 @@ namespace Dorc.Core.BuildServer
             return _clientFactory != null
                 ? _clientFactory(serverUrl)
                 : new AzureDevOpsServerWebClient(serverUrl,
-                    _loggerFactory.CreateLogger<AzureDevOpsServerWebClient>());
+                    _loggerFactory.CreateLogger<AzureDevOpsServerWebClient>(), _sourceHosts);
         }
     }
 }

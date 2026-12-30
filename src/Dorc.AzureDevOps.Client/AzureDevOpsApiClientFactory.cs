@@ -1,4 +1,6 @@
-﻿using System.Reflection;
+using System;
+using System.Net.Http;
+using System.Reflection;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Converters;
 using Newtonsoft.Json.Serialization;
@@ -9,17 +11,18 @@ namespace Dorc.AzureDevOps.Client
     /// <summary>
     /// Builds the <see cref="ApiClient"/> the generated Azure DevOps API
     /// classes are constructed with, so every request deserializes through
-    /// <see cref="AzureDevOpsListResponseConverter"/> and tolerates newly
-    /// introduced Azure DevOps enum values (such as <c>"abandoned"</c> on
-    /// <c>Build.Status</c>) that are absent from the 6.0 OpenAPI specification.
-    /// Pass the same instance as both the synchronous and asynchronous client:
+    /// <see cref="AzureDevOpsListResponseConverter"/> with HTTP auto-redirects
+    /// disabled and tolerates newly introduced Azure DevOps enum values (such
+    /// as <c>"abandoned"</c> on <c>Build.Status</c>) that are absent from the
+    /// 6.0 OpenAPI specification. Pass the same instance as both the
+    /// synchronous and asynchronous client:
     /// <c>new BuildsApi(apiClient, apiClient, configuration)</c>.
     /// </summary>
     public static class AzureDevOpsApiClientFactory
     {
-        public static ApiClient Create(string basePath)
+        public static ApiClient Create(string basePath, Func<bool, HttpMessageHandler> httpHandlerFactory = null)
         {
-            var apiClient = new ApiClient(basePath);
+            var apiClient = new AzureDevOpsApiClient(basePath, httpHandlerFactory);
             apiClient.SerializerSettings.ContractResolver = new AzureDevOpsContractResolver
             {
                 NamingStrategy = new CamelCaseNamingStrategy
