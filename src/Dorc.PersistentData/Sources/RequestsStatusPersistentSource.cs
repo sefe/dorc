@@ -1,12 +1,12 @@
-﻿using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Security.Principal;
-using System.Globalization;
 using Dorc.ApiModel;
 using Dorc.PersistentData.Contexts;
 using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace Dorc.PersistentData.Sources
@@ -38,85 +38,7 @@ namespace Dorc.PersistentData.Sources
             {
                 var reqStatusesQueryable = GetDeploymentRequestApiModels(context, username, userSids);
 
-                if (operators.Filters != null && operators.Filters.Any())
-                {
-                    var detailFilters = operators.Filters
-                        .Where(f => f != null && (f.Path == "Project" || f.Path == "EnvironmentName" || f.Path == "BuildNumber"))
-                        .ToList();
-
-                    var hasDistinctDetailValues = detailFilters
-                        .Select(f => f.FilterValue)
-                        .Where(v => !string.IsNullOrEmpty(v))
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .Count() > 1;
-
-                    var filterLambdas =
-                        new List<Expression<Func<DeploymentRequestApiModel, bool>>>();
-                    foreach (var pagedDataFilter in operators.Filters)
-                    {
-                        if (pagedDataFilter == null)
-                            continue;
-
-                        // For env specific monitor: equality predicate on Environment, SARGable
-                        // against IX_DeploymentRequest_Environment. The sole consumer
-                        // (env-monitor.ts) always pushes a fully-qualified environment name,
-                        // so equality is row-set-equivalent to the previous substring match for
-                        // production input while removing the LIKE '%...%' table-scan cost.
-                        if (pagedDataFilter.Path == "EnvironmentNameExact")
-                        {
-                            var environmentName = pagedDataFilter.FilterValue;
-                            if (!string.IsNullOrEmpty(environmentName))
-                                reqStatusesQueryable = reqStatusesQueryable.Where(req => req.EnvironmentName == environmentName);
-                            continue;
-                        }
-
-                        if (pagedDataFilter.Path == "StartedTimeFrom" ||
-                            pagedDataFilter.Path == "StartedTimeBefore")
-                        {
-                            reqStatusesQueryable = ApplyStartedTimeFilter(
-                                reqStatusesQueryable,
-                                pagedDataFilter.Path,
-                                pagedDataFilter.FilterValue);
-                            continue;
-                        }
-
-                        if (pagedDataFilter.Path == "Project" || pagedDataFilter.Path == "EnvironmentName" ||
-                            pagedDataFilter.Path == "BuildNumber")
-                        {
-                            if (string.IsNullOrEmpty(pagedDataFilter.FilterValue))
-                                continue;
-
-                            // Project + EnvironmentName use prefix (StartsWith) -- SARGable, seeks
-                            // IX_DeploymentRequest_Project / IX_DeploymentRequest_Environment.
-                            // BuildNumber retains substring (Contains); when combined with a
-                            // SARGable Project/Environment predicate the residual scan is bounded
-                            // (HLPS SC2). BuildNumber-only filtering is explicitly out of perf scope.
-                            var predicate = pagedDataFilter.Path == "BuildNumber"
-                                ? reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path, pagedDataFilter.FilterValue)
-                                : reqStatusesQueryable.StartsWithExpression(pagedDataFilter.Path, pagedDataFilter.FilterValue);
-                            if (predicate != null)
-                            {
-                                if (hasDistinctDetailValues)
-                                    reqStatusesQueryable = reqStatusesQueryable.Where(predicate);
-                                else
-                                    filterLambdas.Add(predicate);
-                            }
-                            continue;
-                        }
-                        if (!string.IsNullOrEmpty(pagedDataFilter.Path) && !string.IsNullOrEmpty(pagedDataFilter.FilterValue))
-                        {
-                            var containsExpression = reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path,
-                                pagedDataFilter.FilterValue);
-
-                            if (containsExpression != null)
-                                reqStatusesQueryable =
-                                    reqStatusesQueryable.Where(containsExpression);
-                        }
-                    }
-
-                    if (filterLambdas.Count > 0)
-                        reqStatusesQueryable = WhereAny(reqStatusesQueryable, filterLambdas.ToArray());
-                }
+                reqStatusesQueryable = ApplyFilters(reqStatusesQueryable, operators.Filters);
 
                 if (operators.SortOrders != null && operators.SortOrders.Any())
                 {
@@ -183,7 +105,7 @@ namespace Dorc.PersistentData.Sources
             _log.LogDebug($"Initialising Context...Done");
             _log.LogDebug($"Execute SQL");
             context.DeploymentResults
-            .Where(dr => dr.Id==deploymentResultId)
+            .Where(dr => dr.Id == deploymentResultId)
             .ExecuteUpdate(setters =>
                 setters.SetProperty(u => u.Log, u => u.Log + System.Environment.NewLine + log));
             _log.LogDebug($"Execute SQL...Done");
@@ -224,7 +146,7 @@ namespace Dorc.PersistentData.Sources
                                            UncLogPath = req.UncLogPath,
                                            CancelledBy = req.CancelledBy,
                                            CancelledTime = req.CancelledTime,
-                                           UserEditable = isOwner  || isPermissioned
+                                           UserEditable = isOwner || isPermissioned
                                        };
 
             //var sql = reqStatusesQueryable.ToString();
@@ -259,6 +181,91 @@ namespace Dorc.PersistentData.Sources
                 }
 
             return orderedQuery;
+        }
+
+        internal static IQueryable<DeploymentRequestApiModel> ApplyFilters(
+            IQueryable<DeploymentRequestApiModel> reqStatusesQueryable,
+            IList<PagedDataFilter>? filters)
+        {
+            if (filters == null || !filters.Any())
+            {
+                return reqStatusesQueryable;
+            }
+
+            var detailFilters = filters
+                .Where(f => f != null && (f.Path == "Project" || f.Path == "EnvironmentName" || f.Path == "BuildNumber"))
+                .ToList();
+
+            var hasDistinctDetailValues = detailFilters
+                .Select(f => f.FilterValue)
+                .Where(v => !string.IsNullOrEmpty(v))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count() > 1;
+
+            var filterLambdas =
+                new List<Expression<Func<DeploymentRequestApiModel, bool>>>();
+            foreach (var pagedDataFilter in filters.Where(f => f != null))
+            {
+                // For env specific monitor: equality predicate on Environment, SARGable
+                // against IX_DeploymentRequest_Environment. The sole consumer
+                // (env-monitor.ts) always pushes a fully-qualified environment name,
+                // so equality is row-set-equivalent to the previous substring match for
+                // production input while removing the LIKE '%...%' table-scan cost.
+                if (pagedDataFilter.Path == "EnvironmentNameExact")
+                {
+                    var environmentName = pagedDataFilter.FilterValue;
+                    if (!string.IsNullOrEmpty(environmentName))
+                        reqStatusesQueryable = reqStatusesQueryable.Where(req => req.EnvironmentName == environmentName);
+                    continue;
+                }
+
+                if (pagedDataFilter.Path == "StartedTimeFrom" ||
+                    pagedDataFilter.Path == "StartedTimeBefore")
+                {
+                    reqStatusesQueryable = ApplyStartedTimeFilter(
+                        reqStatusesQueryable,
+                        pagedDataFilter.Path,
+                        pagedDataFilter.FilterValue);
+                    continue;
+                }
+
+                if (pagedDataFilter.Path == "Project" || pagedDataFilter.Path == "EnvironmentName" ||
+                    pagedDataFilter.Path == "BuildNumber")
+                {
+                    if (string.IsNullOrEmpty(pagedDataFilter.FilterValue))
+                        continue;
+
+                    // All three detail fields use Contains (substring match) to match
+                    // Build#, Components, and Username filter behaviour (issue #743).
+                    // Note: substring Contains is non-SARGable on IX_DeploymentRequest_Project /
+                    // IX_DeploymentRequest_Environment; EnvironmentNameExact above preserves the
+                    // SARGable index seek for the environment-specific monitor.
+                    var predicate = reqStatusesQueryable.ContainsExpression(pagedDataFilter.Path, pagedDataFilter.FilterValue);
+                    if (predicate != null)
+                    {
+                        if (hasDistinctDetailValues)
+                            reqStatusesQueryable = reqStatusesQueryable.Where(predicate);
+                        else
+                            filterLambdas.Add(predicate);
+                    }
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(pagedDataFilter.Path) && !string.IsNullOrEmpty(pagedDataFilter.FilterValue))
+                {
+                    var containsExpression = reqStatusesQueryable.ContainsExpression(
+                        pagedDataFilter.Path,
+                        pagedDataFilter.FilterValue);
+
+                    if (containsExpression != null)
+                        reqStatusesQueryable = reqStatusesQueryable.Where(containsExpression);
+                }
+            }
+
+            if (filterLambdas.Count > 0)
+                reqStatusesQueryable = WhereAny(reqStatusesQueryable, filterLambdas.ToArray());
+
+            return reqStatusesQueryable;
         }
 
         internal static IQueryable<DeploymentRequestApiModel> ApplyStartedTimeFilter(
