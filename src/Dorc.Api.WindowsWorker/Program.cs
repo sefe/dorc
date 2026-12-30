@@ -1,5 +1,6 @@
 using Dorc.Api.WindowsWorker;
 using Dorc.Api.WindowsWorker.Authentication;
+using Dorc.Api.WindowsWorker.Services;
 
 var app = Program.BuildWorkerApp(args);
 app.Run();
@@ -25,6 +26,7 @@ public partial class Program
 
         builder.Services.AddControllers();
         builder.Services.AddHealthChecks();
+        builder.Services.AddSingleton<IRemoteServerOperatingSystemReader, RemoteRegistryOperatingSystemReader>();
 
         builder.Services
             .AddAuthentication(WorkerKeyAuthenticationOptions.SchemeName)

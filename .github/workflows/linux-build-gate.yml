@@ -373,13 +373,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Exact per-(project|source|member) call-site counts awaiting S-005/S-007.
+          # S-004 moved RefDataServersController's registry probe to the worker, removing its 4 entries.
           # When empty, any CA1416 warning fails the gate.
           $baselineCounts = @{
             'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Program.cs|ClaimsTransformer' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryHive.LocalMachine' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryKey.OpenRemoteBaseKey(RegistryHive, string)' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryKey.OpenSubKey(string)' = 1
-            'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Controllers/RefDataServersController.cs|RegistryKey.GetValue(string?)' = 2
             'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|AuthenticationLevel.Default' = 1
             'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions' = 1
             'src/Dorc.Api/Dorc.Api.csproj|src/Dorc.Api/Services/WmiUtil.cs|ConnectionOptions.Authentication' = 1
