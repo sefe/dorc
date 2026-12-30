@@ -46,6 +46,7 @@ public class RequestControllerCatalogRoutingTests
             _service, _security, NullLogger<RequestController>.Instance,
             Substitute.For<IDeployableArtefactResolver>(), _requests,
             _projects, Substitute.For<IClaimsPrincipalReader>(), Substitute.For<IDeploymentEventsPublisher>(),
+            Substitute.For<IEmailNotificationService>(), Substitute.For<IServiceNowService>(),
             Substitute.For<IConfigurationSettings>(), environments, directoryFactory,
             Substitute.For<IDeploymentLogService>())
         {
@@ -83,7 +84,7 @@ public class RequestControllerCatalogRoutingTests
     }
 
     [TestMethod]
-    public void Post_AllCatalogWithoutAnyBuildMetadata_SubmitsVerifiedCatalogRequest()
+    public async Task Post_AllCatalogWithoutAnyBuildMetadata_SubmitsVerifiedCatalogRequest()
     {
         _projects.GetComponentsForProject(Project).Returns(new[]
         {
@@ -91,7 +92,7 @@ public class RequestControllerCatalogRoutingTests
         });
         var request = Request("cosmos", "storage");
 
-        var result = _controller.Post(request);
+        var result = await _controller.Post(request);
 
         Assert.IsInstanceOfType<OkObjectResult>(result);
         Assert.AreEqual(BuildDetails.CatalogSentinel, request.BuildUrl);
@@ -101,14 +102,14 @@ public class RequestControllerCatalogRoutingTests
     }
 
     [TestMethod]
-    public void Post_MixedComponentsWithoutBuildMetadata_RejectsBeforeSubmission()
+    public async Task Post_MixedComponentsWithoutBuildMetadata_RejectsBeforeSubmission()
     {
         _projects.GetComponentsForProject(Project).Returns(new[]
         {
             CatalogComponent("cosmos"), new ComponentApiModel { ComponentName = "legacy" }
         });
 
-        var result = _controller.Post(Request("cosmos", "legacy"));
+        var result = await _controller.Post(Request("cosmos", "legacy"));
 
         Assert.IsInstanceOfType<BadRequestObjectResult>(result);
         StringAssert.Contains((string)((BadRequestObjectResult)result).Value!, "build artifact");
@@ -118,7 +119,7 @@ public class RequestControllerCatalogRoutingTests
     [DataTestMethod]
     [DataRow(null, null, "Either BuildText or BuildUrl must be provided.")]
     [DataRow("build", null, "BuildNum must be provided.")]
-    public void Post_NonCatalogWithoutRequiredBuildMetadata_RetainsValidation(
+    public async Task Post_NonCatalogWithoutRequiredBuildMetadata_RetainsValidation(
         string? buildText, string? buildNum, string expectedMessage)
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { new ComponentApiModel { ComponentName = "legacy" } });
@@ -126,7 +127,7 @@ public class RequestControllerCatalogRoutingTests
         request.BuildText = buildText!;
         request.BuildNum = buildNum!;
 
-        var result = _controller.Post(request);
+        var result = await _controller.Post(request);
 
         Assert.IsInstanceOfType<BadRequestObjectResult>(result);
         Assert.AreEqual(expectedMessage, ((BadRequestObjectResult)result).Value);
@@ -134,26 +135,26 @@ public class RequestControllerCatalogRoutingTests
     }
 
     [TestMethod]
-    public void Post_LegacyWithBuildMetadataAndNoUrl_PreservesArtifactFallback()
+    public async Task Post_LegacyWithBuildMetadataAndNoUrl_PreservesArtifactFallback()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { new ComponentApiModel { ComponentName = "legacy" } });
         var request = Request("legacy");
         request.BuildText = "build";
         request.BuildNum = "123";
 
-        Assert.IsInstanceOfType<OkObjectResult>(_controller.Post(request));
+        Assert.IsInstanceOfType<OkObjectResult>(await _controller.Post(request));
         Assert.IsNull(request.BuildUrl);
         _service.Received(1).CreateRequest(request, Arg.Any<ClaimsPrincipal>());
     }
 
     [TestMethod]
-    public void Post_ArtifactBackedCatalogWithoutBuildNumber_RetainsValidation()
+    public async Task Post_ArtifactBackedCatalogWithoutBuildNumber_RetainsValidation()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") });
         var request = Request("cosmos");
         request.BuildUrl = "https://example.test/build";
 
-        var result = _controller.Post(request);
+        var result = await _controller.Post(request);
 
         Assert.IsInstanceOfType<BadRequestObjectResult>(result);
         Assert.AreEqual("BuildNum must be provided.", ((BadRequestObjectResult)result).Value);
@@ -161,23 +162,23 @@ public class RequestControllerCatalogRoutingTests
     }
 
     [TestMethod]
-    public void Post_ClientSuppliedSentinel_CannotBypassCatalogVerification()
+    public async Task Post_ClientSuppliedSentinel_CannotBypassCatalogVerification()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { new ComponentApiModel { ComponentName = "legacy" } });
         var request = Request("legacy");
         request.BuildUrl = BuildDetails.CatalogSentinel;
 
-        Assert.IsInstanceOfType<BadRequestObjectResult>(_controller.Post(request));
+        Assert.IsInstanceOfType<BadRequestObjectResult>(await _controller.Post(request));
         _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
     }
 
     [TestMethod]
-    public void Post_NoEnvironmentAuthority_DoesNotResolveCatalogBindings()
+    public async Task Post_NoEnvironmentAuthority_DoesNotResolveCatalogBindings()
     {
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") });
         _security.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), Environment).Returns(false);
 
-        var result = _controller.Post(Request("cosmos"));
+        var result = await _controller.Post(Request("cosmos"));
 
         Assert.AreEqual(StatusCodes.Status403Forbidden, ((ObjectResult)result).StatusCode);
         _projects.Received(1).GetComponentsForProject(Project);
@@ -185,15 +186,15 @@ public class RequestControllerCatalogRoutingTests
     }
 
     [TestMethod]
-    public void Post_ConcurrentMissingComponentAndNullCatalogBinding_HaveSameOpaqueRejection()
+    public async Task Post_ConcurrentMissingComponentAndNullCatalogBinding_HaveSameOpaqueRejection()
     {
         var incomplete = CatalogComponent("cosmos");
         incomplete.TerraformTemplateVersion = null;
         _projects.GetComponentsForProject(Project).Returns(new[] { incomplete });
-        var missingBinding = (BadRequestObjectResult)_controller.Post(Request("cosmos"));
+        var missingBinding = (BadRequestObjectResult)await _controller.Post(Request("cosmos"));
         _projects.GetComponentsForProject(Project).Returns(new[] { CatalogComponent("cosmos") }, Array.Empty<ComponentApiModel>());
 
-        var missingComponent = (BadRequestObjectResult)_controller.Post(Request("cosmos"));
+        var missingComponent = (BadRequestObjectResult)await _controller.Post(Request("cosmos"));
 
         Assert.AreEqual(missingBinding.Value, missingComponent.Value);
         _service.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);

@@ -10,6 +10,7 @@
         public string ArtefactsSubPaths { get; set; }
         public string ArtefactsBuildRegex { get; set; }
         public string TerraformGitRepoUrl { get; set; }
+        public string NotificationEmail { get; set; }
         public System.Collections.Generic.List<TerraformStateBackendApiModel> TerraformStateBackends { get; set; }
         public string LeanIXUrl { get; set; }
         /// <summary>Two-letter business vertical code (e.g. "tr") per the organisation's Kafka messaging standard; seeds catalog input suggestions.</summary>

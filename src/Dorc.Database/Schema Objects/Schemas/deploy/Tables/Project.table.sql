@@ -8,6 +8,7 @@
     [ArtefactsBuildRegex]   NVARCHAR(MAX)    NULL,
     [SourceDatabaseId]      INT NULL,
     [TerraformGitRepoUrl]   NVARCHAR (512)   NULL,
+    [NotificationEmail]     NVARCHAR (512)   NULL,
     [TerraformStateBackendsJson] NVARCHAR (MAX) NULL,
     [SourceControlType]     INT              NOT NULL DEFAULT 0,
     [LeanIXUrl]             NVARCHAR (512)   NULL,
