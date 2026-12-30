@@ -89,8 +89,13 @@ export class DaemonControls extends LitElement {
     `;
   }
 
+  private get isUnsupported() {
+    return this.daemonDetails?.Status?.toLowerCase() === 'unsupported';
+  }
+
   get startDisabled() {
     return (
+      this.isUnsupported ||
       this.daemonDetails?.Status?.toLowerCase() === 'running' ||
       this.userEditable !== true
     );
@@ -98,6 +103,7 @@ export class DaemonControls extends LitElement {
 
   get stopDisabled() {
     return (
+      this.isUnsupported ||
       this.daemonDetails?.Status?.toLowerCase() === 'stopped' ||
       this.userEditable !== true
     );
@@ -105,6 +111,7 @@ export class DaemonControls extends LitElement {
 
   get restartDisabled() {
     return (
+      this.isUnsupported ||
       this.daemonDetails?.Status?.toLowerCase() === 'stopped' ||
       this.userEditable !== true
     );
