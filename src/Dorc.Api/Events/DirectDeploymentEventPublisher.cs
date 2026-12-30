@@ -18,7 +18,7 @@ namespace Dorc.Api.Events
         }
 
         public async Task PublishNewRequestAsync(DeploymentRequestEventData eventData)
-            => await _hub.Clients.All.OnDeploymentRequestStarted(eventData);
+            => await _hub.Clients.Group(DeploymentsHub.SubscribersGroupName).OnDeploymentRequestStarted(eventData);
 
         public async Task PublishRequestStatusChangedAsync(DeploymentRequestEventData eventData)
         {

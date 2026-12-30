@@ -54,7 +54,7 @@ export class ServerDaemonsApi extends BaseAPI {
             // oauth required
             ...(this.configuration.accessToken != null
                 ? { Authorization: typeof this.configuration.accessToken === 'function'
-                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    ? this.configuration.accessToken('oauth2', ['api://22222222-2222-2222-2222-222222222222/dorc.manage'])
                     : this.configuration.accessToken }
                 : undefined
             ),
@@ -77,7 +77,7 @@ export class ServerDaemonsApi extends BaseAPI {
             // oauth required
             ...(this.configuration.accessToken != null
                 ? { Authorization: typeof this.configuration.accessToken === 'function'
-                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    ? this.configuration.accessToken('oauth2', ['api://22222222-2222-2222-2222-222222222222/dorc.manage'])
                     : this.configuration.accessToken }
                 : undefined
             ),
@@ -106,7 +106,7 @@ export class ServerDaemonsApi extends BaseAPI {
             // oauth required
             ...(this.configuration.accessToken != null
                 ? { Authorization: typeof this.configuration.accessToken === 'function'
-                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    ? this.configuration.accessToken('oauth2', ['api://22222222-2222-2222-2222-222222222222/dorc.manage'])
                     : this.configuration.accessToken }
                 : undefined
             ),
@@ -136,7 +136,7 @@ export class ServerDaemonsApi extends BaseAPI {
             // oauth required
             ...(this.configuration.accessToken != null
                 ? { Authorization: typeof this.configuration.accessToken === 'function'
-                    ? this.configuration.accessToken('oauth2', ['dorc-api-np.manage'])
+                    ? this.configuration.accessToken('oauth2', ['api://22222222-2222-2222-2222-222222222222/dorc.manage'])
                     : this.configuration.accessToken }
                 : undefined
             ),

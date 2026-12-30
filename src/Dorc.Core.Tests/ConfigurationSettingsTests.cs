@@ -28,4 +28,24 @@ public class ConfigurationSettingsTests
         Assert.AreEqual("C:\\Runner\\NetCore\\Dorc.Runner.exe", settings.GetDotNetCoreDeploymentRunnerPath());
         Assert.AreEqual("C:\\Runner\\Terraform\\Dorc.TerraformRunner.exe", settings.GetTerraformDeploymentRunnerPath());
     }
+
+    [TestMethod]
+    public void OAuthDirectorySettings_DefaultLegacySearchOffAndAllowExplicitAccountClaim()
+    {
+        var defaults = new ConfigurationSettings(new ConfigurationBuilder().Build());
+
+        Assert.IsFalse(defaults.GetIsUseIdentityServerAsSearcher());
+        Assert.AreEqual("samAccountName", defaults.GetOAuthOnPremisesAccountClaimType());
+
+        var configured = new ConfigurationSettings(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AppSettings:IsUseIdentityServerAsSearcher"] = "true",
+                ["AppSettings:OAuth2:OnPremisesAccountClaimType"] = "extension_onPremSam"
+            })
+            .Build());
+
+        Assert.IsTrue(configured.GetIsUseIdentityServerAsSearcher());
+        Assert.AreEqual("extension_onPremSam", configured.GetOAuthOnPremisesAccountClaimType());
+    }
 }

@@ -11,7 +11,7 @@ namespace Dorc.Monitor.Events
     {
         private readonly string? _hubUrl;
         private readonly ILogger _logger;
-        private readonly DorcApiTokenProvider _tokenProvider;
+        private readonly DorcApiTokenProvider? _tokenProvider;
         private HubConnection? _connection;
         private IDeploymentEventsHub? _hubProxy;
         private readonly SemaphoreSlim _connectionLock = new SemaphoreSlim(1, 1);
@@ -19,11 +19,13 @@ namespace Dorc.Monitor.Events
 
         public SignalRDeploymentEventPublisher(IMonitorConfiguration configuration, ILogger<SignalRDeploymentEventPublisher> logger)
         {
-            var baseUri = new Uri(configuration.RefDataApiUrl, UriKind.Absolute);
-            _hubUrl = configuration.DisableSignalR ? null : new Uri(baseUri, "hubs/deployments").ToString();
             _logger = logger;
-
-            _tokenProvider = new DorcApiTokenProvider(OAuthClientConfiguration.FromMonitorConfiguration(configuration));
+            if (!configuration.DisableSignalR)
+            {
+                var baseUri = new Uri(configuration.RefDataApiUrl, UriKind.Absolute);
+                _hubUrl = new Uri(baseUri, "hubs/deployments").ToString();
+                _tokenProvider = new DorcApiTokenProvider(OAuthClientConfiguration.FromMonitorConfiguration(configuration));
+            }
         }
 
         public Task PublishNewRequestAsync(DeploymentRequestEventData eventData) =>
@@ -73,19 +75,7 @@ namespace Dorc.Monitor.Events
                     var builder = new HubConnectionBuilder()
                         .WithUrl(_hubUrl, options =>
                         {
-                            options.AccessTokenProvider = async () =>
-                            {
-                                try
-                                {
-                                    return await _tokenProvider.GetTokenAsync();
-                                }
-                                catch (Exception ex)
-                                {
-                                    if (!_isConnectionBecomeLost)
-                                        _logger.LogError(ex, "Failed to acquire OAuth access token for SignalR connection.");
-                                    return string.Empty;
-                                }
-                            };
+                            options.AccessTokenProvider = async () => await _tokenProvider!.GetTokenAsync();
                         })
                         .WithAutomaticReconnect();
                     _connection = builder.Build();
@@ -138,7 +128,8 @@ namespace Dorc.Monitor.Events
                 await _connection.DisposeAsync();
             }
             _connectionLock.Dispose();
-            await _tokenProvider.DisposeAsync();
+            if (_tokenProvider != null)
+                await _tokenProvider.DisposeAsync();
         }
 
         private sealed class NullDeploymentsEventsClient : IDeploymentsEventsClient

@@ -167,7 +167,32 @@ public class RequestStatusesControllerTests
         using var validHubResp = await rawClient.SendAsync(validHubReq);
         Assert.AreEqual(HttpStatusCode.OK, validHubResp.StatusCode);
 
-        // 2. Hub negotiate with query ?access_token=... but missing scope claim is rejected with 403 Forbidden
+        // 2. An app-only token with the dedicated publisher role may negotiate the hub.
+        using var publisherHubReq = new HttpRequestMessage(HttpMethod.Post, "/hubs/deployments/negotiate?negotiateVersion=1&access_token=publisher-token");
+        publisherHubReq.Headers.Add("X-Test-User-Id", "publisher-oid");
+        publisherHubReq.Headers.Add("X-Test-User-Email", "publisher@sefe.eu");
+        publisherHubReq.Headers.Add("X-Test-Scope", "none");
+        publisherHubReq.Headers.Add("X-Test-App-Roles", "Dorc.Monitor.Publish");
+        using var publisherHubResp = await rawClient.SendAsync(publisherHubReq);
+        Assert.AreEqual(HttpStatusCode.OK, publisherHubResp.StatusCode);
+
+        // 3. An app-only publisher token is not a general DORC API permission.
+        using var publisherApiReq = new HttpRequestMessage(HttpMethod.Get, "/Metadata");
+        publisherApiReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "publisher-token");
+        publisherApiReq.Headers.Add("X-Test-Scope", "none");
+        publisherApiReq.Headers.Add("X-Test-App-Roles", "Dorc.Monitor.Publish");
+        using var publisherApiResp = await rawClient.SendAsync(publisherApiReq);
+        Assert.AreEqual(HttpStatusCode.Forbidden, publisherApiResp.StatusCode);
+
+        // A client granted the general API application role may call ordinary API endpoints.
+        using var apiClientReq = new HttpRequestMessage(HttpMethod.Get, "/Metadata");
+        apiClientReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "api-client-token");
+        apiClientReq.Headers.Add("X-Test-Scope", "none");
+        apiClientReq.Headers.Add("X-Test-App-Roles", "Dorc.Api.Access");
+        using var apiClientResp = await rawClient.SendAsync(apiClientReq);
+        Assert.AreEqual(HttpStatusCode.OK, apiClientResp.StatusCode);
+
+        // 4. Hub negotiate with query ?access_token=... but missing scope/role is rejected.
         using var missingScopeHubReq = new HttpRequestMessage(HttpMethod.Post, "/hubs/deployments/negotiate?negotiateVersion=1&access_token=no-scope-token");
         missingScopeHubReq.Headers.Add("X-Test-User-Id", "admin-oid");
         missingScopeHubReq.Headers.Add("X-Test-User-Email", "admin.user@sefe.eu");
@@ -175,7 +200,7 @@ public class RequestStatusesControllerTests
         using var missingScopeHubResp = await rawClient.SendAsync(missingScopeHubReq);
         Assert.AreEqual(HttpStatusCode.Forbidden, missingScopeHubResp.StatusCode);
 
-        // 3. Windows Negotiate principal without scope claim is permitted in OAuth+WinAuth mode
+        // 5. Windows Negotiate principal without scope claim is permitted in OAuth+WinAuth mode.
         using var winClient = _fixture.CreateClientForUser("win-sid", "win.user@sefe.eu", "Admin", "Negotiate");
         using var winHubResp = await winClient.PostAsync("/hubs/deployments/negotiate?negotiateVersion=1", null);
         Assert.AreEqual(HttpStatusCode.OK, winHubResp.StatusCode);

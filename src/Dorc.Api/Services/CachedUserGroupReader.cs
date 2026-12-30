@@ -72,6 +72,11 @@ namespace Dorc.Api.Services
             return data;
         }
 
+        public UserElementApiModel GetUserDataById(string id)
+        {
+            return _activeDirectorySearcher.GetUserDataById(id);
+        }
+
         public List<string> GetSidsForUser(string username)
         {
             if (_cacheExpiration.HasValue && SidCache.TryGetValue(username, out var cacheEntry) && (DateTime.Now - cacheEntry.Timestamp) < _cacheExpiration)

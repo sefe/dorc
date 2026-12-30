@@ -1,9 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dorc.ApiModel;
+using Dorc.Core;
+using Dorc.Core.Configuration;
 using Microsoft.Extensions.Configuration;
 using RestSharp;
 
@@ -86,57 +87,34 @@ namespace Tests.Acceptance.Support
             var dorcApiSection = configuration.GetSection("DorcApi");
             var clientId = dorcApiSection["ClientId"];
             var clientSecret = dorcApiSection["ClientSecret"];
-            var authority = dorcApiSection["Authority"];
             var scope = dorcApiSection["Scope"];
-            if (string.IsNullOrWhiteSpace(scope))
-            {
-                scope = "dorc-api.manage";
-            }
 
             if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
             {
                 return null;
             }
 
-            if (string.IsNullOrWhiteSpace(authority) && !string.IsNullOrWhiteSpace(apiRoot))
+            if (string.IsNullOrWhiteSpace(scope))
             {
-                authority = ResolveAuthorityFromApiConfig(apiRoot);
+                throw new InvalidOperationException("DorcApi:Scope must be configured for acceptance-test client credentials.");
             }
 
-            if (string.IsNullOrWhiteSpace(authority))
+            var tokenConfiguration = new ConfigurationBuilder()
+                .AddConfiguration(configuration)
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["DorcApi:BaseUrl"] = apiRoot.TrimEnd('/') + "/"
+                })
+                .Build();
+            var tokenProvider = new DorcApiTokenProvider(new DorcOAuthClientConfiguration(tokenConfiguration));
+            try
             {
-                return null;
+                return tokenProvider.GetTokenAsync().GetAwaiter().GetResult();
             }
-
-            using var http = new HttpClient();
-            var tokenEndpoint = new Uri(authority.TrimEnd('/') + "/connect/token", UriKind.Absolute);
-            using var form = new FormUrlEncodedContent(new[]
+            finally
             {
-                new KeyValuePair<string, string>("grant_type", "client_credentials"),
-                new KeyValuePair<string, string>("client_id", clientId),
-                new KeyValuePair<string, string>("client_secret", clientSecret),
-                new KeyValuePair<string, string>("scope", scope)
-            });
-
-            using var response = http.PostAsync(tokenEndpoint, form).GetAwaiter().GetResult();
-            response.EnsureSuccessStatusCode();
-            var tokenPayload = response.Content.ReadFromJsonAsync<TokenResponse>(JsonOptions).GetAwaiter().GetResult();
-            return tokenPayload?.AccessToken;
-        }
-
-        private static string? ResolveAuthorityFromApiConfig(string apiRoot)
-        {
-            using var http = new HttpClient();
-            var baseUri = new Uri(apiRoot.EndsWith('/') ? apiRoot : apiRoot + "/", UriKind.Absolute);
-            var apiConfigUri = new Uri(baseUri, "ApiConfig");
-            using var response = http.GetAsync(apiConfigUri).GetAwaiter().GetResult();
-            if (!response.IsSuccessStatusCode)
-            {
-                return null;
+                tokenProvider.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
-
-            var configRoot = response.Content.ReadFromJsonAsync<ApiConfigResponse>(JsonOptions).GetAwaiter().GetResult();
-            return configRoot?.OAuthAuthority;
         }
 
         public RestResponse ExecuteRaw(
@@ -178,17 +156,6 @@ namespace Tests.Acceptance.Support
             }
 
             return JsonSerializer.Deserialize<T>(rawJson, JsonOptions);
-        }
-
-        private sealed class ApiConfigResponse
-        {
-            public string? OAuthAuthority { get; set; }
-        }
-
-        private sealed class TokenResponse
-        {
-            [JsonPropertyName("access_token")]
-            public string? AccessToken { get; set; }
         }
 
         protected virtual void Dispose(bool disposing)

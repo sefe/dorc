@@ -50,7 +50,7 @@ namespace Tests.Acceptance.Support
             var authority = (apiConfig?.OAuthAuthority ?? string.Empty).Trim();
             var clientId = (apiConfig?.OAuthUiClientId ?? string.Empty).Trim();
             var scopes = string.IsNullOrWhiteSpace(apiConfig?.OAuthUiRequestedScopes)
-                ? "dorc-api.manage openid profile email"
+                ? "openid profile email offline_access api://22222222-2222-2222-2222-222222222222/dorc.manage"
                 : apiConfig!.OAuthUiRequestedScopes;
 
             var oidcUserJson = JsonSerializer.Serialize(new

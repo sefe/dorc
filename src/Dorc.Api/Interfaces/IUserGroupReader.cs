@@ -7,6 +7,7 @@ namespace Dorc.Api.Interfaces
         string? GetGroupSidIfUserIsMember(string userName, string groupName);
         string GetUserMail(string userName);
         UserElementApiModel GetUserData(string userName);
+        UserElementApiModel GetUserDataById(string id);
         List<string> GetSidsForUser(string username);
     }
 }

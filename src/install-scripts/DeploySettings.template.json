@@ -124,7 +124,7 @@
           "IsPath": false,
           "IsSecure": false,
           "Name": "DEPLOYAPI_ENDPOINT",
-          "Value": "http://DORC-URI:8080"
+          "Value": "https://[Replace with your externally reachable DORC API host]"
         },
         {
           "AccountNameProperty": "",
@@ -243,35 +243,42 @@
           "IsPath": false,
           "IsSecure": false,
           "Name": "DORC_OAUTH_AUTHORITY",
-          "Value": "https://identityserver:5200"
+          "Value": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0"
         },
         {
           "AccountNameProperty": "DORC_OAUTH_UI_CLIENT_ID",
           "IsPath": false,
           "IsSecure": false,
           "Name": "DORC_OAUTH_UI_CLIENT_ID",
-          "Value": "dorc-ui"
+          "Value": "11111111-1111-1111-1111-111111111111"
         },
         {
           "AccountNameProperty": "DORC_OAUTH_UI_REQUESTED_SCOPES",
           "IsPath": false,
           "IsSecure": false,
           "Name": "DORC_OAUTH_UI_REQUESTED_SCOPES",
-          "Value": "openid profile offline_access email dorc-api.manage"
+          "Value": "openid profile email offline_access api://22222222-2222-2222-2222-222222222222/dorc.manage"
         },
         {
           "AccountNameProperty": "DORC_OAUTH_API_RESOURCE_NAME",
           "IsPath": false,
           "IsSecure": false,
           "Name": "DORC_OAUTH_API_RESOURCE_NAME",
-          "Value": "dorc-api"
+          "Value": "22222222-2222-2222-2222-222222222222"
         },
         {
           "AccountNameProperty": "DORC_OAUTH_API_GLOBAL_SCOPE",
           "IsPath": false,
           "IsSecure": false,
           "Name": "DORC_OAUTH_API_GLOBAL_SCOPE",
-          "Value": "dorc-api.manage"
+          "Value": "dorc.manage"
+        },
+        {
+          "AccountNameProperty": "DORC_API_SCOPE",
+          "IsPath": false,
+          "IsSecure": false,
+          "Name": "DORC_API_SCOPE",
+          "Value": "api://22222222-2222-2222-2222-222222222222/.default"
         },
         {
           "AccountNameProperty": "ONE_PASSWORD_BASE_URL",
@@ -348,7 +355,7 @@
           "IsPath": false,
           "IsSecure": false,
           "Name": "DORC_API_CLIENTID",
-          "Value": "dorc-cli"
+          "Value": "[Replace with your Entra CLI application (client) ID]"
         },
         {
           "AccountNameProperty": "DORC_API_CLIENTSECRET",
@@ -356,6 +363,20 @@
           "IsSecure": true,
           "Name": "DORC_API_CLIENTSECRET",
           "Value": "[Replace with your DORC API Client Secret]"
+        },
+        {
+          "AccountNameProperty": "DORC_MONITOR_CLIENTID",
+          "IsPath": false,
+          "IsSecure": false,
+          "Name": "DORC_MONITOR_CLIENTID",
+          "Value": "[Replace with your publisher-only Monitor Application Client ID]"
+        },
+        {
+          "AccountNameProperty": "DORC_MONITOR_CLIENTSECRET",
+          "IsPath": false,
+          "IsSecure": true,
+          "Name": "DORC_MONITOR_CLIENTSECRET",
+          "Value": "[Replace with your Monitor Client Secret]"
         },
         {
           "AccountNameProperty": "AZURE_SIGNALR_USE",

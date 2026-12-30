@@ -36,8 +36,9 @@
 					<Json:JsonFile Id="GitHubTokenNonProd" ElementPath="$.AppSettings.GitHubToken" File="[#NonProdDeployMonitorExeConfig]" Value="[GITHUBTOKEN]" />
 					<Json:JsonFile Id="GitHubArtifactDownloadFolderNonProd" ElementPath="$.AppSettings.GitHubArtifactDownloadFolder" File="[#NonProdDeployMonitorExeConfig]" Value="[GITHUBARTIFACTDOWNLOADFOLDER]" />
 
-					<Json:JsonFile Id="DorcApiClientId" ElementPath="$.AppSettings.DorcApi.ClientId" File="[#NonProdDeployMonitorExeConfig]" Value="[DORC.API.CLIENTID]" />
-					<Json:JsonFile Id="DorcApiClientSecret" ElementPath="$.AppSettings.DorcApi.ClientSecret" File="[#NonProdDeployMonitorExeConfig]" Value="[DORC.API.CLIENTSECRET]" />
+					<Json:JsonFile Id="DorcApiAuthority" ElementPath="$.AppSettings.DorcApi.Authority" File="[#NonProdDeployMonitorExeConfig]" Value="[DORC.OAUTH.AUTHORITY]" />
+					<Json:JsonFile Id="DorcApiClientId" ElementPath="$.AppSettings.DorcApi.ClientId" File="[#NonProdDeployMonitorExeConfig]" Value="[DORC.MONITOR.CLIENTID]" />
+					<Json:JsonFile Id="DorcApiClientSecret" ElementPath="$.AppSettings.DorcApi.ClientSecret" File="[#NonProdDeployMonitorExeConfig]" Value="[DORC.MONITOR.CLIENTSECRET]" />
 					<Json:JsonFile Id="DorcApiScope" ElementPath="$.AppSettings.DorcApi.Scope" File="[#NonProdDeployMonitorExeConfig]" Value="[DORC.API.SCOPE]" />
 					
 					<Json:JsonFile Id="MonitorAadClientIdNonProd" ElementPath="$.AppSettings.AadClientId" File="[#NonProdDeployMonitorExeConfig]" Value="[AADCLIENTID]" />

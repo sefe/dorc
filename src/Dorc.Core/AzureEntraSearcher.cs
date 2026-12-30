@@ -7,6 +7,7 @@ using Microsoft.Graph;
 using Microsoft.Graph.Authentication;
 using Microsoft.Graph.Models;
 using Microsoft.Graph.Users.Item.CheckMemberGroups;
+using Microsoft.Kiota.Abstractions;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 
@@ -77,6 +78,7 @@ namespace Dorc.Core
 
             var graphClient = GetGraphClient();
 
+            var searchCriteria = objectName;
             objectName = EscapeODataString(objectName);
 
             try
@@ -110,6 +112,24 @@ namespace Dorc.Core
                             Email = user.Mail ?? user.UserPrincipalName
                         });
                     }
+                }
+
+                // The service principal's tenant-local object ID is the stable ACL identity.
+                var servicePrincipals = graphClient.ServicePrincipals
+                    .GetAsync(requestConfiguration =>
+                    {
+                        requestConfiguration.Headers.Add("ConsistencyLevel", "eventual");
+                        requestConfiguration.QueryParameters.Count = true;
+                        requestConfiguration.QueryParameters.Filter = BuildServicePrincipalSearchFilter(searchCriteria);
+                        requestConfiguration.QueryParameters.Select =
+                            new[] { "id", "appId", "displayName", "accountEnabled" };
+                    }).Result;
+
+                if (servicePrincipals?.Value != null)
+                {
+                    output.AddRange(servicePrincipals.Value
+                        .Where(servicePrincipal => servicePrincipal.AccountEnabled != false)
+                        .Select(MapServicePrincipal));
                 }
 
                 // Search for groups
@@ -169,21 +189,44 @@ namespace Dorc.Core
 
             var graphClient = GetGraphClient();
 
-            try
-            {
-                var user = graphClient.Users[pid]
+            return ResolveDirectoryObjectById(
+                pid,
+                () => AwaitGraphRequest(graphClient.Users[pid]
                     .GetAsync(requestConfiguration =>
                     {
                         requestConfiguration.QueryParameters.Select =
-                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled" };
-                    }).Result;
+                            new[] { "id", "displayName", "userPrincipalName", "mail", "accountEnabled", "onPremisesSamAccountName" };
+                    })),
+                () => AwaitGraphRequest(graphClient.Groups[pid]
+                    .GetAsync(requestConfiguration =>
+                    {
+                        requestConfiguration.QueryParameters.Select =
+                            new[] { "id", "displayName", "mailNickname", "mail" };
+                    })),
+                () => AwaitGraphRequest(graphClient.ServicePrincipals[pid]
+                    .GetAsync(requestConfiguration =>
+                    {
+                        requestConfiguration.QueryParameters.Select =
+                            new[] { "id", "appId", "displayName", "accountEnabled" };
+                    })),
+                _log);
+        }
 
-                // If a user is found, return the user as ActiveDirectoryElementApiModel
+        internal static UserElementApiModel ResolveDirectoryObjectById(
+            string id,
+            Func<User?> getUser,
+            Func<Microsoft.Graph.Models.Group?> getGroup,
+            Func<ServicePrincipal?> getServicePrincipal,
+            ILogger log)
+        {
+            try
+            {
+                var user = getUser();
                 if (user != null && user.AccountEnabled == true)
                 {
-                    return new UserElementApiModel()
+                    return new UserElementApiModel
                     {
-                        Username = user.UserPrincipalName,
+                        Username = user.OnPremisesSamAccountName,
                         DisplayName = user.DisplayName,
                         Pid = user.Id,
                         IsGroup = false,
@@ -191,50 +234,87 @@ namespace Dorc.Core
                     };
                 }
             }
-            catch (ServiceException ex) when (ex.ResponseStatusCode == (int)System.Net.HttpStatusCode.NotFound)
+            catch (ApiException ex) when (ex.ResponseStatusCode == (int)System.Net.HttpStatusCode.NotFound)
             {
-                // If the user is not found, swallow the exception and check for a group
+                // Continue to check the other directory object types.
             }
             catch (Exception ex)
             {
-                _log.LogError(ex, "Error getting entity from Azure Entra ID");
+                log.LogError(ex, "Error getting entity from Azure Entra ID");
                 throw;
             }
 
             try
             {
-                var group = graphClient.Groups[pid]
-                    .GetAsync(requestConfiguration =>
-                    {
-                        requestConfiguration.QueryParameters.Select =
-                            new[] { "id", "displayName", "mailNickname", "mail" };
-                    }).Result;
-
-                // If a group is found, return the group as ActiveDirectoryElementApiModel
+                var group = getGroup();
                 if (group != null)
                 {
-                    return new UserElementApiModel()
+                    return new UserElementApiModel
                     {
                         Username = group.MailNickname,
                         DisplayName = group.DisplayName,
                         Pid = group.Id,
-                        IsGroup = true, // This is a group, not a user
+                        IsGroup = true,
                         Email = group.Mail
                     };
                 }
             }
-            catch (ServiceException ex) when (ex.ResponseStatusCode == (int)System.Net.HttpStatusCode.NotFound)
+            catch (ApiException ex) when (ex.ResponseStatusCode == (int)System.Net.HttpStatusCode.NotFound)
             {
-                // Group not found, continue to throw ArgumentException
+                // Continue to check service principals.
             }
             catch (Exception ex)
             {
-                _log.LogError(ex, "Error getting entity from Azure Entra ID");
+                log.LogError(ex, "Error getting entity from Azure Entra ID");
                 throw;
             }
 
-            // If neither user nor group was found, throw an error
-            throw new ArgumentException($"Failed to locate an entity with ID: {pid}");
+            try
+            {
+                var servicePrincipal = getServicePrincipal();
+                if (servicePrincipal != null && servicePrincipal.AccountEnabled != false)
+                {
+                    return MapServicePrincipal(servicePrincipal);
+                }
+            }
+            catch (ApiException ex) when (ex.ResponseStatusCode == (int)System.Net.HttpStatusCode.NotFound)
+            {
+                // No directory object with the supplied ID was found.
+            }
+            catch (Exception ex)
+            {
+                log.LogError(ex, "Error getting service principal from Azure Entra ID");
+                throw;
+            }
+
+            throw new ArgumentException($"Failed to locate an entity with ID: {id}");
+        }
+
+        internal static UserElementApiModel MapServicePrincipal(ServicePrincipal servicePrincipal)
+        {
+            return new UserElementApiModel
+            {
+                Username = servicePrincipal.AppId ?? servicePrincipal.Id ?? string.Empty,
+                DisplayName = servicePrincipal.DisplayName ?? servicePrincipal.AppId ?? servicePrincipal.Id ?? string.Empty,
+                Pid = servicePrincipal.Id ?? string.Empty,
+                IsGroup = false,
+                Email = string.Empty
+            };
+        }
+
+        internal static string BuildServicePrincipalSearchFilter(string search)
+        {
+            var safeSearch = EscapeODataString(search);
+            var exactIds = Guid.TryParse(search, out var objectId)
+                ? $" or id eq '{objectId:D}' or appId eq '{objectId:D}'"
+                : string.Empty;
+
+            return $"accountEnabled eq true and (startsWith(displayName,'{safeSearch}'){exactIds})";
+        }
+
+        internal static T AwaitGraphRequest<T>(Task<T> request)
+        {
+            return request.GetAwaiter().GetResult();
         }
 
         internal static bool IsValidEntraSearchName(string username)

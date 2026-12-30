@@ -148,13 +148,22 @@ public sealed class DorcApiFixture : IDisposable
         HostFactory = new EmbeddedApiApplicationFactory(DatabaseConnectionString, CatalogManifestsDir, AzureStorageWorker);
     }
 
-    public HttpClient CreateClientForUser(string userId, string email, string role = "Admin", string scheme = "Bearer")
+    public HttpClient CreateClientForUser(
+        string userId,
+        string email,
+        string role = "Admin",
+        string scheme = "Bearer",
+        string? samAccountName = null)
     {
         var client = HostFactory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(scheme, "test-token");
         client.DefaultRequestHeaders.Add("X-Test-User-Id", userId);
         client.DefaultRequestHeaders.Add("X-Test-User-Email", email);
         client.DefaultRequestHeaders.Add("X-Test-User-Roles", role);
+        if (!string.IsNullOrWhiteSpace(samAccountName))
+        {
+            client.DefaultRequestHeaders.Add("X-Test-User-Sam-Account-Name", samAccountName);
+        }
         return client;
     }
 
@@ -257,10 +266,11 @@ public sealed class DorcApiFixture : IDisposable
                 {
                     ["ConnectionStrings:DOrcConnectionString"] = _connectionString,
                     ["AppSettings:AuthenticationScheme"] = "OAuth+WinAuth",
-                    ["AppSettings:OAuth2:Authority"] = "https://identityserver.local",
-                    ["AppSettings:OAuth2:ApiResourceName"] = "dorc-api-np",
-                    ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc-api-np.manage",
-                    ["AppSettings:OAuth2:UiClientId"] = "dorc-ui-np",
+                    ["AppSettings:OAuth2:Authority"] = "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0",
+                    ["AppSettings:OAuth2:UiRequestedScopes"] = "openid profile email offline_access api://22222222-2222-2222-2222-222222222222/dorc.manage",
+                    ["AppSettings:OAuth2:ApiResourceName"] = "22222222-2222-2222-2222-222222222222",
+                    ["AppSettings:OAuth2:ApiGlobalScope"] = "dorc.manage",
+                    ["AppSettings:OAuth2:UiClientId"] = "test-ui-client-id",
                     ["AppSettings:PauseDeploymentEnabled"] = "true",
                     ["AppSettings:IsUseAdSidsForAccessControl"] = "false",
                     ["Terraform:Catalog:ManifestsDirectory"] = _manifestsDir,
@@ -395,7 +405,7 @@ public sealed class DorcApiFixture : IDisposable
                 : new[] { "Admin" };
             var scope = Request.Headers.TryGetValue("X-Test-Scope", out var scopeVal)
                 ? scopeVal.ToString()
-                : "dorc-api-np.manage";
+                : "dorc.manage";
 
             var claims = new List<Claim>
             {
@@ -405,9 +415,20 @@ public sealed class DorcApiFixture : IDisposable
                 new("email", email),
                 new("name", email)
             };
+            if (Request.Headers.TryGetValue("X-Test-User-Sam-Account-Name", out var samAccountName) &&
+                !string.IsNullOrWhiteSpace(samAccountName))
+            {
+                claims.Add(new Claim("samAccountName", samAccountName.ToString()));
+            }
+            if (Request.Headers.TryGetValue("X-Test-App-Roles", out var appRoles))
+            {
+                claims.AddRange(appRoles.ToString()
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(role => new Claim("roles", role)));
+            }
             if (!string.Equals(scope, "none", StringComparison.OrdinalIgnoreCase))
             {
-                claims.Add(new Claim("scope", scope));
+                claims.Add(new Claim("scp", scope));
             }
             foreach (var role in roles)
             {

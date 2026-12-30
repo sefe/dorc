@@ -262,32 +262,45 @@ namespace Dorc.Core
 
         public List<string> GetSidsForUser(string samAccountName)
         {
-            var result = new HashSet<string>();
-            var name = samAccountName;
+            if (string.IsNullOrWhiteSpace(samAccountName))
+            {
+                return new List<string>();
+            }
 
-            DirectorySearcher ds = new DirectorySearcher();
+            using DirectorySearcher ds = new DirectorySearcher();
 
-            ds.Filter = $"(&(objectClass=user)(sAMAccountName={EscapeLdapFilter(name)}))";
-            SearchResult sr = ds.FindOne();
+            ds.Filter = $"(&(objectCategory=person)(objectClass=user)(sAMAccountName={EscapeLdapFilter(samAccountName)}))";
+            using SearchResultCollection matches = ds.FindAll();
+            if (matches.Count != 1)
+            {
+                return new List<string>();
+            }
 
-            DirectoryEntry user = sr.GetDirectoryEntry();
+            SearchResult sr = matches[0];
+            using DirectoryEntry user = sr.GetDirectoryEntry();
             user.RefreshCache(new string[] { "tokenGroups" });
 
+            var directSidBytes = user.Properties["objectSid"].Value as byte[];
+            if (directSidBytes == null)
+            {
+                return new List<string>();
+            }
+
+            var result = new List<string>
+            {
+                new SecurityIdentifier(directSidBytes, 0).ToString()
+            };
+            var seen = new HashSet<string>(result, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < user.Properties["tokenGroups"].Count; i++)
             {
                 SecurityIdentifier sid = new SecurityIdentifier((byte[])user.Properties["tokenGroups"][i], 0);
-                result.Add(sid.ToString());
+                if (seen.Add(sid.ToString()))
+                {
+                    result.Add(sid.ToString());
+                }
             }
 
-            var f = new NTAccount(samAccountName);
-            var s = (SecurityIdentifier)f.Translate(typeof(SecurityIdentifier));
-            var sidString = s.ToString();
-
-            result.Add(sidString);
-
-            var sidList = result.ToList();
-
-            return sidList;
+            return result;
         }
 
         public string? GetGroupSidIfUserIsMemberRecursive(string userName, string groupName, string domainName)

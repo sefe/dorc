@@ -25,8 +25,10 @@ public class TerraformPlanApprovalTests
     [TestMethod]
     public async Task TerraformPlanApproval_EnforcesSeparateApproverOnProd_VerifiesArtifactDigest_AndAllowsDecline()
     {
-        using var submitterClient = _fixture.CreateClientForUser("sub-oid", "submitter.user@sefe.eu", "Admin");
-        using var approverClient = _fixture.CreateClientForUser("app-oid", "approver.user@sefe.eu", "Admin");
+        using var submitterClient = _fixture.CreateClientForUser(
+            "sub-oid", "submitter.user@sefe.eu", "Admin", samAccountName: "submitter");
+        using var approverClient = _fixture.CreateClientForUser(
+            "app-oid", "approver.user@sefe.eu", "Admin", samAccountName: "approver");
 
         var projectName = "TfGateProj_" + Guid.NewGuid().ToString("N")[..8];
         var prodEnvName = "TfProdEnv_" + Guid.NewGuid().ToString("N")[..8];

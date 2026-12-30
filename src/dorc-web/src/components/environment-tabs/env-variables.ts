@@ -540,7 +540,7 @@ export class EnvVariables extends ResponsiveMixin(PageEnvBase) {
       const endpoint = `${dorcApiConfiguration.basePath}/PropertyValues/non-secure-export?environmentName=${encodeURIComponent(environmentName)}`;
       const headers: Record<string, string> = {};
       const accessToken = dorcApiConfiguration.accessToken?.('oauth2', [
-        'dorc-api-np.manage'
+        'api://22222222-2222-2222-2222-222222222222/dorc.manage'
       ]);
       if (accessToken) {
         headers.Authorization = accessToken;

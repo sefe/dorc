@@ -120,7 +120,19 @@ namespace Dorc.Monitor
                 {
                     throw new InvalidOperationException("OAuth Scope is not configured (AppSettings:DorcApi:Scope).");
                 }
+
                 return scope;
+            }
+        }
+
+        public string DorcApiAuthority
+        {
+            get
+            {
+                var authority = configurationRoot.GetSection(appSettings)["DorcApi:Authority"];
+                if (string.IsNullOrWhiteSpace(authority))
+                    throw new InvalidOperationException("OAuth Authority is not configured (AppSettings:DorcApi:Authority).");
+                return authority;
             }
         }
 
@@ -164,6 +176,7 @@ namespace Dorc.Monitor
         public string ClientSecret { get; set; }
 
         public string Scope { get; set; }
+        public string Authority { get; set; }
 
         public static IOAuthClientConfiguration FromMonitorConfiguration(IMonitorConfiguration config)
         {
@@ -172,7 +185,8 @@ namespace Dorc.Monitor
                 BaseUrl = config.RefDataApiUrl,
                 ClientId = config.DorcApiClientId,
                 ClientSecret = config.DorcApiClientSecret,
-                Scope = config.DorcApiScope
+                Scope = config.DorcApiScope,
+                Authority = config.DorcApiAuthority
             };
         }
     }

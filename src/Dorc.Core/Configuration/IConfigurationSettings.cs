@@ -13,6 +13,7 @@ namespace Dorc.Core.Configuration
         string? GetOAuthUiRequestedScopes();
         string? GetOAuthApiResourceName();
         string? GetOAuthApiGlobalScope();
+        string GetOAuthOnPremisesAccountClaimType();
         string? GetOnePasswordBaseUrl();
         string? GetOnePasswordApiKey();
         string? GetOnePasswordVaultId();
@@ -20,6 +21,7 @@ namespace Dorc.Core.Configuration
         string? GetIdentityServerClientId();
         string? GetOnePasswordIdentityServerApiSecretItemId();
         bool GetIsUseAdAsSearcher();
+        bool GetIsUseIdentityServerAsSearcher();
         bool GetIsUseAdSidsForAccessControl();
 
         string GetAzureEntraTenantId();
