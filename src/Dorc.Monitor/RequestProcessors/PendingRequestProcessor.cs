@@ -1,4 +1,4 @@
-using Dorc.ApiModel;
+﻿using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Core;
 using Dorc.Core.Configuration;
@@ -32,6 +32,7 @@ namespace Dorc.Monitor.RequestProcessors
         private readonly IDeploymentNotificationSink _notificationSink;
         private readonly IGitHubArtifactDownloader _gitHubArtifactDownloader;
         private readonly ISourceHostAllowList _sourceHosts;
+        private readonly IScriptScopeConfigValues _scriptScopeConfigValues;
         private readonly IConfigurationSettings? _configurationSettings;
         private readonly IComponentsPersistentSource _componentsPersistentSource;
 
@@ -49,6 +50,7 @@ namespace Dorc.Monitor.RequestProcessors
             IDeploymentNotificationSink notificationSink,
             IGitHubArtifactDownloader gitHubArtifactDownloader,
             ISourceHostAllowList sourceHosts,
+            IScriptScopeConfigValues scriptScopeConfigValues,
             IConfigurationSettings? configurationSettings = null,
             IComponentsPersistentSource? componentsPersistentSource = null)
         {
@@ -57,6 +59,7 @@ namespace Dorc.Monitor.RequestProcessors
             _configValuesPersistentSource = configValuesPersistentSource;
             _gitHubArtifactDownloader = gitHubArtifactDownloader;
             _sourceHosts = sourceHosts;
+            _scriptScopeConfigValues = scriptScopeConfigValues;
             _configurationSettings = configurationSettings;
             _componentsPersistentSource = componentsPersistentSource!;
             this.logger = _loggerFactory.CreateLogger<PendingRequestProcessor>();
@@ -90,7 +93,7 @@ namespace Dorc.Monitor.RequestProcessors
                     compositeCts,
                     cancellationToken);
 
-                _variableResolver = new VariableResolver(propertyValuesPersistentSource, _loggerFactory, _propertyEvaluator);
+                _variableResolver = new VariableResolver(propertyValuesPersistentSource, _loggerFactory, _propertyEvaluator, _scriptScopeConfigValues);
 
                 string? resolvedDropFolder = null;
                 try
@@ -620,6 +623,11 @@ namespace Dorc.Monitor.RequestProcessors
         {
             var commonProperties = _variableResolver.LoadProperties();
 
+            foreach (var withheldKey in commonProperties.Keys.Where(_scriptScopeConfigValues.IsWithheld).ToArray())
+            {
+                commonProperties.Remove(withheldKey);
+            }
+
             commonProperties.Add("IsProd", new VariableValue
             {
                 Value = environmentIsProd.ToString(),
@@ -638,6 +646,11 @@ namespace Dorc.Monitor.RequestProcessors
 
             foreach (var propertyPair in properties)
             {
+                if (_scriptScopeConfigValues.IsWithheld(propertyPair.Name))
+                {
+                    continue;
+                }
+
                 if (string.Equals(propertyPair.Name, PropertyValueScopeOptionsFixed.DropFolder, StringComparison.OrdinalIgnoreCase))
                 {
                     logger.LogWarning(
@@ -673,18 +686,55 @@ namespace Dorc.Monitor.RequestProcessors
 
         private void SetUpConfigValuesAsProperties(EnvironmentApiModel environment)
         {
+            var configValues = _configValuesPersistentSource.GetAllConfigValues(true).ToList();
+
+            ReportSecureConfigValuesStillReachingScripts(
+                configValues.Where(cv => AppliesToEnvironment(cv, environment)));
+
             // attempt to add any other properties that don't need defaults
-            foreach (var configValue in _configValuesPersistentSource.GetAllConfigValues(true))
+            foreach (var configValue in configValues)
             {
+                if (_scriptScopeConfigValues.IsWithheld(configValue.Key))
+                {
+                    // DOrc's own operating credentials. Every secure value was previously
+                    // decrypted and injected subject only to a coarse production flag, so these
+                    // were delivered in cleartext, as ordinary PowerShell variables, to the
+                    // deployment scripts of every environment the flag admitted.
+                    continue;
+                }
+
                 if (_variableResolver.GetPropertyValue(configValue.Key) == null)
                 {
-                    var needToSetConfigForEnv = !configValue.IsForProd.HasValue
-                        || (environment.EnvironmentIsProd && configValue.IsForProd.HasValue && configValue.IsForProd.Value)
-                        || (!environment.EnvironmentIsProd && configValue.IsForProd.HasValue && !configValue.IsForProd.Value);
-
-                    if (needToSetConfigForEnv)
+                    if (AppliesToEnvironment(configValue, environment))
                         _variableResolver.SetPropertyValue(configValue.Key, configValue.Value);
                 }
+            }
+        }
+
+        private static bool AppliesToEnvironment(ConfigValueApiModel configValue, EnvironmentApiModel environment) =>
+            !configValue.IsForProd.HasValue || configValue.IsForProd.Value == environment.EnvironmentIsProd;
+
+        /// <summary>
+        /// Records which secure values a deployment still receives.
+        ///
+        /// The withheld set is the three keys a production share scan showed no script
+        /// consumes. The rest stay published because scripts genuinely depend on them - one of
+        /// them is how scripts reach target servers at all - and they cannot be withheld until
+        /// their consumers are migrated. Reporting what is derived from the estate, rather than
+        /// from a list in code, keeps that backlog visible and catches a secure value added
+        /// after this was written.
+        /// </summary>
+        private void ReportSecureConfigValuesStillReachingScripts(IEnumerable<ConfigValueApiModel> configValues)
+        {
+            var stillPublished = _scriptScopeConfigValues.StillPublishedSecureKeys(configValues);
+
+            if (stillPublished.Count > 0)
+            {
+                logger.LogWarning(
+                    "{Count} secure configuration value(s) are still published into deployment script"
+                    + " scope: {Keys}. Each is readable by any script the deployment runs.",
+                    stillPublished.Count,
+                    string.Join(", ", stillPublished));
             }
         }
 

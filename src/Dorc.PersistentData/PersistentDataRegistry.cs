@@ -17,20 +17,30 @@ namespace Dorc.PersistentData
             For<DbContext>().Use(_ => _.GetInstance<DeploymentContext>()).Scoped();
             For<IDeploymentContext>().Use(_ => _.GetInstance<DeploymentContext>()).Scoped();
 
-            var configuration = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build();
+            var configuration = new ConfigurationBuilder()
+                .AddJsonFile("appsettings.json", optional: true)
+                .AddEnvironmentVariables()
+                .Build();
             For<IDeploymentContextFactory>().Use(ctx =>
             {
-                var configRoot = ctx.TryGetInstance<IConfigurationRoot>() ?? configuration;
-                return new DeploymentContextFactory(configRoot.GetConnectionString("DOrcConnectionString"));
+                var config = ctx.TryGetInstance<IConfiguration>()
+                    ?? ctx.TryGetInstance<IConfigurationRoot>()
+                    ?? configuration;
+                return new DeploymentContextFactory(config.GetConnectionString("DOrcConnectionString"));
             });
 
-            // Read the same way as the connection string above, preferring the host's
-            // IConfigurationRoot when registered so tests and environment overrides apply.
+            // Prefer the host's IConfiguration/IConfigurationRoot when registered so
+            // tests and environment-variable overrides apply identically in Dorc.Api and Dorc.Monitor.
             For<ISourceHostAllowList>().Use(ctx =>
-            {
-                var configRoot = ctx.TryGetInstance<IConfigurationRoot>() ?? configuration;
-                return new SourceHostAllowList(configRoot);
-            }).Singleton();
+                new SourceHostAllowList(
+                    ctx.TryGetInstance<IConfiguration>()
+                    ?? ctx.TryGetInstance<IConfigurationRoot>()
+                    ?? configuration)).Singleton();
+            For<IScriptScopeConfigValues>().Use(ctx =>
+                new ScriptScopeConfigValues(
+                    ctx.TryGetInstance<IConfiguration>()
+                    ?? ctx.TryGetInstance<IConfigurationRoot>()
+                    ?? configuration)).Singleton();
 
             For<IAccessControlPersistentSource>().Use<AccessControlPersistentSource>().Scoped();
             For<IAccountPersistentSource>().Use<AccountPersistentSource>().Scoped();
