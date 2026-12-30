@@ -278,7 +278,7 @@ export class MakeLikeProduction extends LitElement {
   public reset() {
     this.dataBackupsRequestVersion++;
     this.selectedDataBackup = '';
-    const dataSourceComboBox = this.renderRoot.querySelector<ComboBox>(
+    const dataSourceComboBox = this.renderRoot?.querySelector<ComboBox>(
       '#data-source-combo-box'
     );
     if (dataSourceComboBox) {
