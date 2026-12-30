@@ -87,7 +87,7 @@ describe('reference database list Type column', () => {
           '#grid > vaadin-grid-column'
         )
       ];
-      expect(columns).toHaveLength(6);
+      expect(columns).toHaveLength(7);
       expect(columns[0].path).toBe('ServerName');
       expect(columns[1].path).toBe('Name');
       const typeColumn = columns[2];
@@ -96,7 +96,9 @@ describe('reference database list Type column', () => {
       expect(typeColumn.flexGrow).toBe(0);
       expect(typeColumn.textAlign).toBe('center');
       expect(columns[4].width).toBe('300px');
-      expect(columns[5].width).toBe('200px');
+      expect(columns[5].header).toBe('Status');
+      expect(columns[5].width).toBe('120px');
+      expect(columns[6].width).toBe('200px');
 
       await vi.waitFor(() =>
         expect(typeColumn.renderer).toBeTypeOf('function')

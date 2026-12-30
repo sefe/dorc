@@ -1,4 +1,4 @@
-﻿using Dorc.Core.Configuration;
+using Dorc.Core.Configuration;
 using Microsoft.Extensions.Configuration;
 
 namespace Dorc.Monitor
@@ -132,6 +132,31 @@ namespace Dorc.Monitor
             }
         }
 
+        public bool EnableConnectivityCheck
+        {
+            get
+            {
+                var value = configurationRoot.GetSection(appSettings)["EnableConnectivityCheck"];
+                return !string.IsNullOrWhiteSpace(value) &&
+                       bool.TryParse(value, out bool result) &&
+                       result;
+            }
+        }
+
+        public const int MaxConnectivityCheckIntervalMinutes = 10080;
+
+        public int ConnectivityCheckIntervalMinutes
+        {
+            get
+            {
+                var raw = configurationRoot.GetSection(appSettings)["ConnectivityCheckIntervalMinutes"];
+                if (int.TryParse(raw, out var parsed) && parsed > 0)
+                {
+                    return Math.Min(parsed, MaxConnectivityCheckIntervalMinutes);
+                }
+                return 60;
+            }
+        }
         public string Environment
         {
             get
@@ -149,7 +174,7 @@ namespace Dorc.Monitor
                 {
                     return max;
                 }
-                return 0; // 0 means unlimited
+                return 0;
             }
         }
 

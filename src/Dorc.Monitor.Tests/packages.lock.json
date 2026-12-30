@@ -2521,6 +2521,7 @@
           "Dorc.AzureDevOps.Client": "[1.0.0, )",
           "Dorc.PersistentData": "[1.0.0, )",
           "Microsoft.CodeAnalysis.CSharp.Scripting": "[4.14.0, )",
+          "Microsoft.Data.SqlClient": "[6.1.2, )",
           "Microsoft.Extensions.Configuration": "[9.0.10, )",
           "Microsoft.Extensions.Configuration.Json": "[9.0.10, )",
           "Microsoft.Extensions.Http": "[9.0.10, )",

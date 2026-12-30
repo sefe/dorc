@@ -1,3 +1,4 @@
+using System;
 using System.ComponentModel.DataAnnotations;
 
 namespace Dorc.ApiModel
@@ -22,5 +23,8 @@ namespace Dorc.ApiModel
         public string AdGroup { set; get; }
         public int Id { set; get; }
         public string ArrayName { set; get; }
+        public DateTime? LastChecked { set; get; }
+        public bool? IsReachable { set; get; }
+        public DateTime? UnreachableSince { set; get; }
     }
 }

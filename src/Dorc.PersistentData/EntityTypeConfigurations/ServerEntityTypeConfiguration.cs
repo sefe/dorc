@@ -26,6 +26,24 @@ namespace Dorc.PersistentData.EntityTypeConfigurations
                 .HasMaxLength(TagLimits.MaxTagStringLength);
 
             builder
+                .Property(e => e.LastChecked)
+                .HasColumnName("LastChecked")
+                .HasConversion(
+                    v => v,
+                    v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
+
+            builder
+                .Property(e => e.IsReachable)
+                .HasColumnName("IsReachable");
+
+            builder
+                .Property(e => e.UnreachableSince)
+                .HasColumnName("UnreachableSince")
+                .HasConversion(
+                    v => v,
+                    v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
+
+            builder
                 .HasMany(s => s.Daemons)
                 .WithMany(d => d.Server)
                 .UsingEntity(

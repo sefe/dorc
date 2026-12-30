@@ -236,6 +236,13 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
           ?hidden='${this._narrowScreen}'
         ></vaadin-grid-column>
         <vaadin-grid-column
+          width='120px'
+          flex-grow='0'
+          ${columnBodyRenderer(this.connectivityStatusRenderer, [])}
+          resizable
+          header='Status'
+        ></vaadin-grid-column>
+        <vaadin-grid-column
           width='200px'
           flex-grow='0'
           resizable
@@ -676,6 +683,53 @@ export class PageServersList extends ResponsiveMixin(PageElement) {
           </button>`
       )}
     `;
+  };
+
+  private connectivityStatusRenderer = (server: ServerApiModel) => {
+    const isReachable = server.IsReachable;
+    const lastChecked = server.LastChecked
+      ? new Date(server.LastChecked)
+      : null;
+    const unreachableSince = server.UnreachableSince
+      ? new Date(server.UnreachableSince)
+      : null;
+    const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+    let statusHtml;
+    let title: string;
+
+    if (lastChecked === null) {
+      statusHtml = html`<span style="color: var(--lumo-secondary-text-color);">Not checked</span>`;
+      title = 'Connectivity has not been checked yet';
+    } else if (isReachable === true) {
+      statusHtml = html`<vaadin-icon
+          icon="dorc:check"
+          style="color: var(--lumo-success-color);"
+        ></vaadin-icon>
+        <span>Online</span>`;
+      title = `Last checked: ${lastChecked.toLocaleString()}`;
+    } else if (unreachableSince !== null && unreachableSince < oneWeekAgo) {
+      statusHtml = html`<vaadin-icon
+          icon="dorc:warning"
+          style="color: var(--lumo-error-color);"
+        ></vaadin-icon>
+        <span>Unreachable (7+ days)</span>`;
+      title = `Unreachable since: ${unreachableSince.toLocaleString()}`;
+    } else {
+      statusHtml = html`<vaadin-icon
+          icon="dorc:alert-circle"
+          style="color: var(--lumo-warning-text-color, var(--lumo-warning-color));"
+        ></vaadin-icon>
+        <span>Unreachable</span>`;
+      title = `Unreachable since: ${unreachableSince ? unreachableSince.toLocaleString() : lastChecked.toLocaleString()}`;
+    }
+
+    return html`<div
+      title="${title}"
+      style="display: flex; align-items: center; gap: 4px;"
+    >
+      ${statusHtml}
+    </div>`;
   };
 
   protected firstUpdated(_changedProperties: PropertyValues) {
