@@ -2076,19 +2076,19 @@ namespace Dorc.Monitor.Tests
 
                 // 1. exit 0 returns 0
                 WriteAllocatedEvidence(0, exitZeroScript);
-                var exitZeroCode = psRunner.Run(tempDir, exitZeroScript, props, commonProps);
+                var exitZeroCode = psRunner.Run(tempDir, exitZeroScript, props, commonProps, ScriptContentVerificationMode.Off);
                 Assert.AreEqual(0, exitZeroCode);
 
                 // 2. Non-terminating Write-Error logs redacted error message via logger.Error
                 WriteAllocatedEvidence(1, nonTerminatingErrorScript);
-                var nonTermCode = psRunner.Run(tempDir, nonTerminatingErrorScript, props, commonProps);
+                var nonTermCode = psRunner.Run(tempDir, nonTerminatingErrorScript, props, commonProps, ScriptContentVerificationMode.Off);
                 Assert.AreEqual(0, nonTermCode);
                 runnerLogger.Received().Error(Arg.Is<string>(msg =>
                     msg.Contains("[REDACTED]") && !msg.Contains("MySecret123")));
 
                 // 3. exit 7 returns -1 and logs non-zero exit code 7
                 WriteAllocatedEvidence(2, exitOneScript);
-                var exitSevenCode = psRunner.Run(tempDir, exitOneScript, props, commonProps);
+                var exitSevenCode = psRunner.Run(tempDir, exitOneScript, props, commonProps, ScriptContentVerificationMode.Off);
                 Assert.AreEqual(-1, exitSevenCode);
                 runnerLogger.Received().Error(Arg.Is<string>(msg =>
                     msg.Contains("non-zero exit code: 7")));
@@ -2105,6 +2105,7 @@ namespace Dorc.Monitor.Tests
                     DefinitionRevision = "rev1",
                     PowerShellEvidenceDirectory = tempDir,
                     PowerShellVersionNumber = "7",
+                    ContentVerification = ScriptContentVerificationMode.Off,
                     EvidenceOrdinalOffset = 0,
                     ScriptsLocation = tempDir,
                     CommonProperties = commonProps,

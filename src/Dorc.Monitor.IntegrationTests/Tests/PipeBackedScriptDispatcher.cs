@@ -67,6 +67,7 @@ internal sealed class PipeBackedScriptDispatcher : IScriptDispatcher
                 DefinitionRequestId = requestId,
                 PowerShellVersionNumber = script.PowerShellVersionNumber,
                 ScriptsLocation = scriptsLocation,
+                ContentVerification = ScriptContentVerificationMode.Off,
                 CommonProperties = properties,
                 SensitivePropertyNames = RequestPropertyRedaction
                     .GetSensitivePropertyNames(req?.RequestDetails ?? string.Empty)
