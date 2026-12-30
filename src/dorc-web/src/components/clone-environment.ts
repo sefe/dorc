@@ -27,7 +27,7 @@ export class CloneEnvironment extends LitElement {
     EnvironmentApiModel | undefined;
 
   @state() private newEnvironmentName = '';
-  @state() private copyPropertyValues = false;
+  @state() private copyVariableValues = false;
   @state() private copyServerMappings = false;
   @state() private copyDatabaseMappings = false;
   @state() private copyProjectMappings = false;
@@ -116,7 +116,7 @@ export class CloneEnvironment extends LitElement {
           this.isCloning,
           this.canClone,
           this.newEnvironmentName,
-          this.copyPropertyValues,
+          this.copyVariableValues,
           this.copyServerMappings,
           this.copyDatabaseMappings,
           this.copyProjectMappings,
@@ -130,7 +130,7 @@ export class CloneEnvironment extends LitElement {
           this.isCloning,
           this.sourceEnvironment,
           this.newEnvironmentName,
-          this.copyPropertyValues,
+          this.copyVariableValues,
           this.copyServerMappings,
           this.copyDatabaseMappings,
           this.copyProjectMappings,
@@ -177,7 +177,7 @@ export class CloneEnvironment extends LitElement {
     const request: CloneEnvironmentRequest = {
       SourceEnvironmentId: this.sourceEnvironment.EnvironmentId,
       NewEnvironmentName: this.newEnvironmentName.trim(),
-      CopyPropertyValues: this.copyPropertyValues,
+      CopyPropertyValues: this.copyVariableValues,
       CopyServerMappings: this.copyServerMappings,
       CopyDatabaseMappings: this.copyDatabaseMappings,
       CopyProjectMappings: this.copyProjectMappings,
@@ -227,7 +227,7 @@ export class CloneEnvironment extends LitElement {
 
   private _resetForm() {
     this.newEnvironmentName = '';
-    this.copyPropertyValues = false;
+    this.copyVariableValues = false;
     this.copyServerMappings = false;
     this.copyDatabaseMappings = false;
     this.copyProjectMappings = false;
@@ -283,12 +283,12 @@ export class CloneEnvironment extends LitElement {
         <div style="font-weight: bold; margin-bottom: 8px;">Clone Options</div>
 
         <vaadin-checkbox
-          .checked=${this.copyPropertyValues}
+          .checked=${this.copyVariableValues}
           @checked-changed=${(e: CustomEvent<{ value: boolean }>) => {
-            this.copyPropertyValues = e.detail.value;
+            this.copyVariableValues = e.detail.value;
           }}
         >
-          <label slot="label">Copy Property Values (Variables)</label>
+          <label slot="label">Copy Variable Values</label>
         </vaadin-checkbox>
 
         <vaadin-checkbox

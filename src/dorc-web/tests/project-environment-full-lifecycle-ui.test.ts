@@ -872,14 +872,14 @@ describe('Project & Environment Full Lifecycle UI E2E', () => {
     history.replaceState(null, '', '/');
   });
 
-  it('Phase 4: selects project, environment, build, component, and inline property override in <deploy-env>, confirms dialog, and posts /Request', async () => {
+  it('Phase 4: selects project, environment, build, component, and inline variable override in <deploy-env>, confirms dialog, and posts /Request', async () => {
     const deploy = await fixture<
       HTMLElement & {
         project: unknown;
         envName: string;
         selectedBuildId: string;
         selectedBuild: string;
-        propertyOverrides: Array<{ PropertyName: string; PropertyValue: string }>;
+        variableOverrides: Array<{ PropertyName: string; PropertyValue: string }>;
         req: { requestDto: Record<string, unknown> };
         dialogOpened: boolean;
         updateComplete: Promise<unknown>;
@@ -899,7 +899,7 @@ describe('Project & Environment Full Lifecycle UI E2E', () => {
     deploy.selectedBuildId = `file://depapp01dv/DropFolder/Build_${suffix}`;
     deploy.selectedBuild = `DOrc Lifecycle Build ${suffix}`;
     (deploy as unknown as { buildDef: string }).buildDef = 'FileShareBuild';
-    deploy.propertyOverrides = [
+    deploy.variableOverrides = [
       {
         PropertyName: `Lifecycle_RequestOverride_${suffix}`,
         PropertyValue: `OverriddenAtRequest_${suffix}`

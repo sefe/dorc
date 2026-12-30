@@ -218,6 +218,18 @@ namespace Dorc.Core.Configuration
         {
             return _configuration.GetSection("AppSettings")["TerraformDeploymentRunnerPath"];
         }
+
+        public bool GetVariablePreviewEnabled()
+        {
+            var raw = _configuration.GetSection("Features")["VariablePreview"];
+            return !bool.TryParse(raw, out var enabled) || enabled;
+        }
+
+        public bool GetWhereUsedEnabled()
+        {
+            var raw = _configuration.GetSection("Features")["WhereUsed"];
+            return !bool.TryParse(raw, out var enabled) || enabled;
+        }
         #endregion
     }
 }

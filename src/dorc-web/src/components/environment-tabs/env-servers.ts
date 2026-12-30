@@ -15,6 +15,7 @@ import { Notification } from '@vaadin/notification';
 import { PageEnvBase } from './page-env-base';
 import { RefDataServersApi, ServerApiModel } from '../../apis/dorc-api';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 import { dialogFooterRenderer, dialogRenderer } from '@vaadin/dialog/lit';
 
 @customElement('env-servers')
@@ -200,6 +201,7 @@ export class EnvServers extends PageEnvBase {
   }
 
   serverAttachSuccess(text: string) {
+    defaultVariableResolutionClientCache.clear();
     this.environmentStale();
     Notification.show(text, {
       theme: 'success',

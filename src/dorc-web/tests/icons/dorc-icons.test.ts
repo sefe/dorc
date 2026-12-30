@@ -475,7 +475,7 @@ describe('Step 4 semantic de-conflation across split action controls', () => {
     await import('../../src/components/grid-button-groups/request-controls.js');
     await import('../../src/components/grid-button-groups/daemon-controls.js');
     await import('../../src/components/grid-button-groups/access-control-controls.js');
-    await import('../../src/components/deploy/property-override-controls.js');
+    await import('../../src/components/deploy/variable-override-controls.js');
     await import('../../src/components/view-database-permissions.js');
 
     const reqControls = await fixture<HTMLElement>(
@@ -508,12 +508,12 @@ describe('Step 4 semantic de-conflation across split action controls', () => {
     ).toBe('dorc:permission-revoke');
 
     const overrideControls = await fixture<HTMLElement>(
-      html`<property-override-controls></property-override-controls>`
+      html`<variable-override-controls></variable-override-controls>`
     );
     expect(
       overrideControls.shadowRoot
         ?.querySelector(
-          'vaadin-button[aria-label="Remove Property Override"] vaadin-icon'
+          'vaadin-button[aria-label="Remove Variable Override"] vaadin-icon'
         )
         ?.getAttribute('icon')
     ).toBe('dorc:clear-value');

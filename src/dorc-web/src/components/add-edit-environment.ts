@@ -22,6 +22,7 @@ import { navigate } from '../router/router';
 import '@vaadin/horizontal-layout';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 
 @customElement('add-edit-environment')
 export class AddEditEnvironment extends LitElement {
@@ -300,7 +301,7 @@ export class AddEditEnvironment extends LitElement {
                   ?disabled=${this.readonly || ((this.environment?.EnvironmentIsProd ?? false) && (this.environment?.EnvironmentSecure ?? false))}
                   ><label slot="label"
                     >Is Secure<span class="tooltiptext"
-                      >Only use explicitly set environment properties, no
+                      >Only use explicitly set environment variables, no
                       defaults</span
                     ></label
                   >
@@ -544,6 +545,7 @@ export class AddEditEnvironment extends LitElement {
           .refDataEnvironmentsPost({ environmentApiModel: this.environment })
           .subscribe({
             next: (data: EnvironmentApiModel) => {
+              defaultVariableResolutionClientCache.clear();
               this.hasUserChanges = false;
               this.envAdded();
               Notification.show(`Created Environment ${data.EnvironmentName}`, {
@@ -567,6 +569,7 @@ export class AddEditEnvironment extends LitElement {
           .subscribe({
             next: (data: EnvironmentApiModel) => {
               if (data !== null) {
+                defaultVariableResolutionClientCache.clear();
                 this.hasUserChanges = false;
                 this.envUpdated(data);
                 const nameChanged =

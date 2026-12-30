@@ -46,4 +46,14 @@ export interface ApiConfigModel {
      * @memberof ApiConfigModel
      */
     IsProduction?: boolean;
+    /**
+     * @type {boolean}
+     * @memberof ApiConfigModel
+     */
+    VariablePreviewEnabled?: boolean;
+    /**
+     * @type {boolean}
+     * @memberof ApiConfigModel
+     */
+    WhereUsedEnabled?: boolean;
 }

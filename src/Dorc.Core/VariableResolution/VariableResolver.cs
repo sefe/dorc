@@ -38,7 +38,14 @@ namespace Dorc.Core.VariableResolution
         public IDictionary<string, VariableValue> LocalProperties()
         {
             return localProperties.Keys.AsParallel()
-                .ToDictionary(x => x, GetPropertyValue);
+                .ToDictionary(x => x, GetPropertyValue, StringComparer.OrdinalIgnoreCase);
+        }
+
+        public IDictionary<string, VariableValue> RawLocalProperties()
+        {
+            return localProperties
+                .Where(kvp => kvp.Value != null)
+                .ToDictionary(kvp => kvp.Key, kvp => kvp.Value!, StringComparer.OrdinalIgnoreCase);
         }
 
         public IDictionary<string, VariableValue> LoadProperties()
@@ -59,7 +66,7 @@ namespace Dorc.Core.VariableResolution
             var dictionary = localProperties.Keys.AsParallel()
                 .Select(x => new { Key = x, Value = GetPropertyValue(x) })
                 .Where(x => x.Value != null)
-                .ToDictionary(x => x.Key, x => x.Value!);
+                .ToDictionary(x => x.Key, x => x.Value!, StringComparer.OrdinalIgnoreCase);
 
             return dictionary;
         }

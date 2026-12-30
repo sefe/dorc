@@ -16,6 +16,7 @@ import { html } from 'lit/html.js';
 import { PageElement } from '../helpers/page-element';
 import { ResponsiveMixin } from '../helpers/responsive-mixin';
 import { ConfigValueApiModel, RefDataConfigApi } from '../apis/dorc-api';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 import { Checkbox } from '@vaadin/checkbox';
 import '../components/grid-button-groups/config-value-controls';
 import '../components/add-config-value';
@@ -92,6 +93,7 @@ export class PageConfigValuesList extends ResponsiveMixin(PageElement) {
 
     api.refDataConfigPut({ id, configValueApiModel: updated }).subscribe({
       next: () => {
+        defaultVariableResolutionClientCache.clear();
         this.getConfigValuesList();
       },
       error: (err: any) => {

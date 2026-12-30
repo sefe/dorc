@@ -8,10 +8,10 @@ namespace Tests.Acceptance.Support
     {
         private static readonly string[] SystemBrowserCandidates =
         [
-            @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            @"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             @"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+            @"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            @"C:\Program Files\Microsoft\Edge\Application\msedge.exe"
         ];
 
         private static bool _chromiumInstalled;
@@ -207,6 +207,27 @@ namespace Tests.Acceptance.Support
                 "--ignore-certificate-errors",
                 "--allow-insecure-localhost"
             };
+
+            var envExecutable = Environment.GetEnvironmentVariable("DORC_PLAYWRIGHT_EXECUTABLE_PATH");
+            if (!string.IsNullOrWhiteSpace(envExecutable) && File.Exists(envExecutable))
+            {
+                return await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
+                {
+                    Headless = true,
+                    ExecutablePath = envExecutable,
+                    Args = launchArgs
+                });
+            }
+
+            var bundledExecutable = playwright.Chromium.ExecutablePath;
+            if (!string.IsNullOrWhiteSpace(bundledExecutable) && File.Exists(bundledExecutable))
+            {
+                return await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
+                {
+                    Headless = true,
+                    Args = launchArgs
+                });
+            }
 
             foreach (var candidatePath in SystemBrowserCandidates)
             {

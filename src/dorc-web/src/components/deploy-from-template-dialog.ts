@@ -1084,7 +1084,7 @@ export class DeployFromTemplateDialog extends LitElement {
   private inputError(): string | null {
     const missing = this.missingInputs;
     if (missing.length) {
-      return `${missing.join(', ')}: not set in ${this.selectedEnvironmentName}. Override ${missing.length === 1 ? 'it' : 'them'} for this request, or add the environment propert${missing.length === 1 ? 'y' : 'ies'}.`;
+      return `${missing.join(', ')}: not set in ${this.selectedEnvironmentName}. Override ${missing.length === 1 ? 'it' : 'them'} for this request, or add the environment variable${missing.length === 1 ? '' : 's'}.`;
     }
     for (const p of this.parameters) {
       // Omitted inputs are resolved on the server, never fetched into the browser.
@@ -1436,7 +1436,7 @@ export class DeployFromTemplateDialog extends LitElement {
     return html`
       <p class="lead">
         Values come from
-        <strong>${this.selectedEnvironmentName}</strong> environment properties,
+        <strong>${this.selectedEnvironmentName}</strong> environment variables,
         then module defaults. Explicit saved component/environment inputs take
         precedence over inherited values; request overrides take precedence over
         saved inputs. Override only what should differ for this request.
@@ -1474,7 +1474,7 @@ export class DeployFromTemplateDialog extends LitElement {
       ${
         this.resolutionError
           ? html`<div class="notice" role="status">
-              Could not check ${this.selectedEnvironmentName} properties
+              Could not check ${this.selectedEnvironmentName} variables
               (${this.resolutionError}). Required values will be checked on
               submission.
             </div>`
@@ -1605,15 +1605,15 @@ export class DeployFromTemplateDialog extends LitElement {
         : status === TerraformParameterResolutionStatus.Suggested
           ? `Suggestion "${this.suggestions[p.Name]?.value ?? ''}" discarded${this.suggestions[p.Name]?.reason ? ` (${this.suggestions[p.Name].reason})` : ''}. ${p.Required ? 'Required: use the suggestion or override it.' : 'Nothing is sent for this input.'}`
           : missing
-            ? `No environment property named ${p.Name} in ${env}. Override it for this request, or add the property.`
+            ? `No environment variable named ${p.Name} in ${env}. Override it for this request, or add the variable.`
             : status === TerraformParameterResolutionStatus.Unset
               ? `Not set in ${env} and no module default; the module runs without it.`
               : status === TerraformParameterResolutionStatus.SavedConfiguration
                 ? 'Explicitly saved for this component and environment; snapshotted when a request is created.'
                 : status === TerraformParameterResolutionStatus.Environment
-                  ? `Resolved by DOrc for ${env}, including environment/global properties and configured fallbacks.`
+                  ? `Resolved by DOrc for ${env}, including environment/global variables and configured fallbacks.`
                   : status === TerraformParameterResolutionStatus.Default
-                    ? `No environment property in ${env}; the module default applies.`
+                    ? `No environment variable in ${env}; the module default applies.`
                     : 'Input source not checked.';
     return html`
       <div
@@ -1813,7 +1813,7 @@ export class DeployFromTemplateDialog extends LitElement {
             </span>`
           : this.resolutionLoading
             ? html`<span class="footer-status"
-                >Checking ${this.selectedEnvironmentName} properties…</span
+                >Checking ${this.selectedEnvironmentName} variables…</span
               >`
             : html`<span class="footer-status">
                 ${this.inputSourceSummary}

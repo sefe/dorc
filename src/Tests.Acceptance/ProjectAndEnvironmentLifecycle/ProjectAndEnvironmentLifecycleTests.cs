@@ -921,7 +921,7 @@ namespace Tests.Acceptance.ProjectAndEnvironmentLifecycle
                             const grid = envVars.shadowRoot?.querySelector('#grid');
                             if (grid && envVars.filterVariableName !== {{JsonSerializer.Serialize(parentPropName)}}) {
                                 envVars.filterVariableName = {{JsonSerializer.Serialize(parentPropName)}};
-                                envVars.isShowDefaultProps = true;
+                                envVars.isShowDefaultVariables = true;
                                 grid.clearCache();
                             }
                             return envVars.shadowRoot?.innerHTML ?? '';
@@ -948,7 +948,7 @@ namespace Tests.Acceptance.ProjectAndEnvironmentLifecycle
                             const grid = envVars.shadowRoot?.querySelector('#grid');
                             if (grid && envVars.filterVariableName !== 'Lifecycle_') {
                                 envVars.filterVariableName = 'Lifecycle_';
-                                envVars.isShowDefaultProps = true;
+                                envVars.isShowDefaultVariables = true;
                                 grid.clearCache();
                             }
                             return envVars.shadowRoot?.innerHTML ?? '';
@@ -1006,7 +1006,7 @@ namespace Tests.Acceptance.ProjectAndEnvironmentLifecycle
                     deployEnv.selectedBuildId = {{JsonSerializer.Serialize(buildUri)}};
                     deployEnv.selectedBuild = {{JsonSerializer.Serialize(AcceptanceProjectProvisioner.BuildFolderName)}};
                     deployEnv.buildDef = 'FileShareBuild';
-                    deployEnv.propertyOverrides = [
+                    deployEnv.variableOverrides = [
                         {
                             PropertyName: {{JsonSerializer.Serialize(overridePropName)}},
                             PropertyValue: {{JsonSerializer.Serialize(overridePropValue)}}

@@ -35,7 +35,9 @@ namespace Dorc.Api.Controllers
                 OAuthUiClientId = _configurationSettings.GetOAuthUiClientId(),
                 OAuthUiRequestedScopes = _configurationSettings.GetOAuthUiRequestedScopes(),
                 PauseDeploymentEnabled = _configurationSettings.GetPauseDeploymentEnabled(),
-                IsProduction = _configurationSettings.GetIsProduction()
+                IsProduction = _configurationSettings.GetIsProduction(),
+                VariablePreviewEnabled = _configurationSettings.GetVariablePreviewEnabled(),
+                WhereUsedEnabled = _configurationSettings.GetWhereUsedEnabled()
             };
         }
     }

@@ -17,6 +17,7 @@ import { DialogOpenedChangedEvent } from '@vaadin/dialog';
 import { dialogFooterRenderer, dialogRenderer } from '@vaadin/dialog/lit';
 import { DatabaseApiModel, RefDataDatabasesApi } from '../../apis/dorc-api';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../../variable-resolution/variable-resolution-client-cache';
 
 @customElement('env-databases')
 export class EnvDatabases extends PageEnvBase {
@@ -176,6 +177,7 @@ export class EnvDatabases extends PageEnvBase {
   }
 
   private dbAttachSuccess(text: string) {
+    defaultVariableResolutionClientCache.clear();
     this.refreshDatabases();
     Notification.show(text, {
       theme: 'success',

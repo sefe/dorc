@@ -13,6 +13,7 @@ import {
 import { retrieveErrorMessage } from '../helpers/errorMessage-retriever';
 import '@vaadin/vertical-layout';
 import { dorcApiConfiguration } from '../services/dorc-api-configuration';
+import { defaultVariableResolutionClientCache } from '../variable-resolution/variable-resolution-client-cache';
 
 @customElement('add-config-value')
 export class AddConfigValue extends LitElement {
@@ -141,6 +142,7 @@ export class AddConfigValue extends LitElement {
 
     api.refDataConfigPost({ configValueApiModel: this.configValue }).subscribe({
       next: (data: DaemonApiModel) => {
+        defaultVariableResolutionClientCache.clear();
         this._addConfigValue(data);
       },
       error: (err: any) => {

@@ -34,7 +34,7 @@ namespace Dorc.Api.Tests
                 .Returns(x => x.ArgAt<PropertyApiModel>(0));
             var happyService = new PropertyDefinitionEditor(mockPropertiesPersistentSource, mockPvs, mockClaimsPrincipalReader, mockPropertyValuesPersistentSource, mockPropertyEncryptor, mockLogger);
             var correctInput = new List<PropertyApiModel>
-                {new PropertyApiModel {Name = "valid property name", Secure = true}};
+                {new PropertyApiModel {Name = "valid_property_name", Secure = true}};
             var happyResult = happyService.PostProperties(correctInput, _user).ToList().FirstOrDefault();
             if (happyResult == null || !happyResult.Status.Equals("success") ||
                 !((PropertyApiModel)happyResult.Item).Name.Equals(correctInput[0].Name) ||
@@ -42,6 +42,49 @@ namespace Dorc.Api.Tests
             {
                 Assert.Fail();
             }
+        }
+
+        [TestMethod]
+        [DataRow("", "Please specify a Variable Name")]
+        [DataRow("   ", "Please specify a Variable Name")]
+        [DataRow("has space", "may only contain letters, digits, underscores")]
+        [DataRow("line1\nline2", "may only contain letters, digits, underscores")]
+        [DataRow("has$dollar", "may only contain letters, digits, underscores")]
+        [DataRow("has/slash", "may only contain letters, digits, underscores")]
+        public void PostProperties_RejectsInvalidVariableNames(string invalidName, string expectedErrorFragment)
+        {
+            var mockPropertiesPersistentSource = Substitute.For<IPropertiesPersistentSource>();
+            var mockPvs = Substitute.For<IScopedPropertyValueEditor>();
+            var mockClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+            var mockPropertyValuesPersistentSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
+            var mockLogger = Substitute.For<ILogger<PropertyDefinitionEditor>>();
+
+            var editor = new PropertyDefinitionEditor(mockPropertiesPersistentSource, mockPvs, mockClaimsPrincipalReader, mockPropertyValuesPersistentSource, mockPropertyEncryptor, mockLogger);
+            var result = editor.PostProperties(new[] { new PropertyApiModel { Name = invalidName } }, _user).ToList();
+
+            Assert.AreEqual(1, result.Count);
+            StringAssert.Contains(result[0].Status, expectedErrorFragment);
+            mockPropertiesPersistentSource.DidNotReceive().CreateProperty(Arg.Any<PropertyApiModel>(), Arg.Any<string>());
+        }
+
+        [TestMethod]
+        public void PostProperties_RejectsVariableNameExceedingMaxLength()
+        {
+            var mockPropertiesPersistentSource = Substitute.For<IPropertiesPersistentSource>();
+            var mockPvs = Substitute.For<IScopedPropertyValueEditor>();
+            var mockClaimsPrincipalReader = Substitute.For<IClaimsPrincipalReader>();
+            var mockPropertyValuesPersistentSource = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockPropertyEncryptor = Substitute.For<IPropertyEncryptor>();
+            var mockLogger = Substitute.For<ILogger<PropertyDefinitionEditor>>();
+
+            var editor = new PropertyDefinitionEditor(mockPropertiesPersistentSource, mockPvs, mockClaimsPrincipalReader, mockPropertyValuesPersistentSource, mockPropertyEncryptor, mockLogger);
+            var tooLong = new string('a', Dorc.Core.VariableResolution.VariableTokenRules.MaxVariableNameLength + 1);
+            var result = editor.PostProperties(new[] { new PropertyApiModel { Name = tooLong } }, _user).ToList();
+
+            Assert.AreEqual(1, result.Count);
+            StringAssert.Contains(result[0].Status, "at most 64 characters");
+            mockPropertiesPersistentSource.DidNotReceive().CreateProperty(Arg.Any<PropertyApiModel>(), Arg.Any<string>());
         }
 
         [TestMethod]
@@ -60,7 +103,7 @@ namespace Dorc.Api.Tests
                 .Throw(c => new Exception(testErrorMessage));
             var erroredService = new PropertyDefinitionEditor(mockPropertiesPersistentSource, mockPvs, mockClaimsPrincipalReader, mockPropertyValuesPersistentSource, mockPropertyEncryptor, mockLogger);
             var wrongInput = new List<PropertyApiModel>
-                {new PropertyApiModel {Name = "Invalid property name", Secure = false}};
+                {new PropertyApiModel {Name = "Invalid_property_name", Secure = false}};
             var erroredResult = erroredService.PostProperties(wrongInput, _user).ToList();
             if (erroredResult.Count != 1 || !erroredResult.FirstOrDefault().Status.Equals(testErrorMessage))
             {
@@ -264,6 +307,56 @@ namespace Dorc.Api.Tests
             mockPropertyValuesPersistentSource.Received(1).GetPropertyValuesByName(propertyName);
             mockPropertyEncryptor.Received(1).EncryptValue(originalValue);
             mockPropertyValuesPersistentSource.Received(1).UpdatePropertyValue(1, encryptedValue);
+        }
+
+        [TestMethod]
+        public void PropertyDefinitionEditor_InvalidatesCache_ContinuesBatch_AndValidatesRename()
+        {
+            var mockProps = Substitute.For<IPropertiesPersistentSource>();
+            var mockPvs = Substitute.For<IScopedPropertyValueEditor>();
+            var mockClaims = Substitute.For<IClaimsPrincipalReader>();
+            var mockValues = Substitute.For<IPropertyValuesPersistentSource>();
+            var mockEnc = Substitute.For<IPropertyEncryptor>();
+            var mockLogger = Substitute.For<ILogger<PropertyDefinitionEditor>>();
+            var mockCache = Substitute.For<Dorc.Core.VariableResolution.IPreviewSnapshotCache>();
+
+            var editor = new PropertyDefinitionEditor(
+                mockProps, mockPvs, mockClaims, mockValues, mockEnc, mockLogger, mockCache);
+
+            // PostProperties continues past invalid name
+            mockProps.CreateProperty(Arg.Any<PropertyApiModel>(), Arg.Any<string>())
+                .Returns(ci => ci.Arg<PropertyApiModel>());
+            var postResults = editor.PostProperties(new[]
+            {
+                new PropertyApiModel { Name = "Bad Name" },
+                new PropertyApiModel { Name = "Good_Name" }
+            }, _user).ToList();
+            Assert.AreEqual(2, postResults.Count);
+            Assert.IsTrue(postResults[0].Status.StartsWith("error"));
+            Assert.AreEqual("success", postResults[1].Status);
+
+            // PutProperties rejects invalid rename and invalidates cache on valid update
+            mockProps.GetProperty("ExistingProp").Returns(new PropertyApiModel { Id = 1, Name = "ExistingProp", Secure = false });
+            mockProps.UpdateProperty(Arg.Any<PropertyApiModel>()).Returns(true);
+            var renameResult = editor.PutProperties(new Dictionary<string, PropertyApiModel>
+            {
+                ["ExistingProp"] = new PropertyApiModel { Name = "Invalid Name" }
+            }, _user).ToList();
+            Assert.IsTrue(renameResult[0].Status.StartsWith("error"));
+            mockCache.DidNotReceive().InvalidateAll();
+
+            var validUpdate = editor.PutProperties(new Dictionary<string, PropertyApiModel>
+            {
+                ["ExistingProp"] = new PropertyApiModel { Name = "ExistingProp", Secure = false }
+            }, _user).ToList();
+            Assert.AreEqual("success", validUpdate[0].Status);
+            mockCache.Received(1).InvalidateAll();
+
+            // DeleteProperties invalidates cache on success
+            mockProps.DeleteProperty("ExistingProp", Arg.Any<string>()).Returns(true);
+            var delResult = editor.DeleteProperties(new[] { "ExistingProp" }, _user).ToList();
+            Assert.IsTrue(delResult.Any(r => r.Status == "success"));
+            mockCache.Received(2).InvalidateAll();
         }
 
         [TestMethod]
