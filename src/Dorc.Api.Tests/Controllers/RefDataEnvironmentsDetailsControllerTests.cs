@@ -42,7 +42,7 @@ public class RefDataEnvironmentsDetailsControllerTests
         using var winAuthClient = _fixture.CreateClientForUser("win-sid", "win.user@sefe.eu", "Admin", "Negotiate");
         winAuthClient.DefaultRequestHeaders.Add("X-Test-Win-User", @"SEFE\svc-dorc-win");
         var winEnvResp = await winAuthClient.GetAsync("/RefDataEnvironments");
-        Assert.AreEqual(HttpStatusCode.OK, winEnvResp.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, winEnvResp.StatusCode);
     }
 
     [TestMethod]

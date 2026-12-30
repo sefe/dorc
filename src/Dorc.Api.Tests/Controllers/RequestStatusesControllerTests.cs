@@ -147,20 +147,11 @@ public class RequestStatusesControllerTests
     }
 
     [TestMethod]
-    public async Task DeploymentsHub_QueryAccessToken_EnforcesJwtSchemeAndApiScopeInCombinedAuthMode()
+    public async Task DeploymentsHub_QueryAccessToken_EnforcesJwtSchemeAndApiScope()
     {
-        Assert.ThrowsExactly<ArgumentException>(() => Dorc.Api.Security.ContextExtensions.GetAuthenticationScheme(null));
-
-        var hubContextWithQueryToken = new Microsoft.AspNetCore.Http.DefaultHttpContext();
-        hubContextWithQueryToken.Request.Path = "/hubs/deployments";
-        hubContextWithQueryToken.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString("?access_token=test-jwt");
-        Assert.AreEqual(
-            Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerDefaults.AuthenticationScheme,
-            Dorc.Api.Security.ContextExtensions.GetAuthenticationScheme(hubContextWithQueryToken));
-
         using var rawClient = _fixture.HostFactory.CreateClient();
 
-        // 1. Hub negotiate with query ?access_token=... and valid scope succeeds in OAuth+WinAuth mode
+        // 1. Hub negotiate with query ?access_token=... and valid scope succeeds in OAuth mode
         using var validHubReq = new HttpRequestMessage(HttpMethod.Post, "/hubs/deployments/negotiate?negotiateVersion=1&access_token=valid-token");
         validHubReq.Headers.Add("X-Test-User-Id", "admin-oid");
         validHubReq.Headers.Add("X-Test-User-Email", "admin.user@sefe.eu");
@@ -175,9 +166,9 @@ public class RequestStatusesControllerTests
         using var missingScopeHubResp = await rawClient.SendAsync(missingScopeHubReq);
         Assert.AreEqual(HttpStatusCode.Forbidden, missingScopeHubResp.StatusCode);
 
-        // 3. Windows Negotiate principal without scope claim is permitted in OAuth+WinAuth mode
+        // 3. Negotiate authentication is rejected now that WinAuth was removed in S-007
         using var winClient = _fixture.CreateClientForUser("win-sid", "win.user@sefe.eu", "Admin", "Negotiate");
         using var winHubResp = await winClient.PostAsync("/hubs/deployments/negotiate?negotiateVersion=1", null);
-        Assert.AreEqual(HttpStatusCode.OK, winHubResp.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, winHubResp.StatusCode);
     }
 }
