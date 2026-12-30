@@ -5,8 +5,9 @@ using Dorc.Core.AzureDevOpsServer;
 using Dorc.Core.Interfaces;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.Extensions.Logging;
+using Microsoft.TeamFoundation.Build.WebApi;
+using Microsoft.TeamFoundation.Core.WebApi;
 using NSubstitute;
-using Org.OpenAPITools.Model;
 
 namespace Dorc.Api.Tests
 {
@@ -49,11 +50,11 @@ namespace Dorc.Api.Tests
                 .Returns(Task.Factory.StartNew(() => new List<Build>
                 {
                     new Build
-                        {BuildNumber = "build1", KeepForever = false, Uri =  "vstfs://some_path",
+                        {BuildNumber = "build1", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/1"),
                         Project = new TeamProjectReference {Name="Build1"},
                         Definition = new DefinitionReference { Name= "Definition1"} },
                     new Build
-                        {BuildNumber = "buildNum", KeepForever = false, Uri = "vstfs://some_path",
+                        {BuildNumber = "buildNum", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/2"),
                         Project = new TeamProjectReference {Name="Build2"},
                         Definition = new DefinitionReference { Name= "Definition1"}},
                 }));
@@ -101,11 +102,11 @@ namespace Dorc.Api.Tests
                 {
                     new Build
                     {
-                        BuildNumber = "buildText_build1", KeepForever = false, Uri = "vstfs://some_path"
+                        BuildNumber = "buildText_build1", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/1")
                     },
                     new Build
                     {
-                        BuildNumber = "buildText_buildNum", KeepForever = false, Uri = "vstfs://some_path"
+                        BuildNumber = "buildText_buildNum", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/2")
                     },
                 }));
             var mockedLog = new MockedLog<AzureDevOpsDeployableBuild>();
@@ -149,10 +150,10 @@ namespace Dorc.Api.Tests
             mockedAdoClient.GetBuildsFromBuildNumberAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), 10)
                 .Returns(Task.Factory.StartNew(() => new List<Build>
                 {
-                        new Build {BuildNumber = "build1", KeepForever = false,Uri = "vstfs://some_path1",
+                        new Build {BuildNumber = "build1", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/1"),
                         Project = new TeamProjectReference {Name="Build1"},
                         Definition = new DefinitionReference { Name= "Definition1"}},
-                        new Build {BuildNumber = "buildNum", KeepForever = true,Uri = "vstfs://some_path2",
+                        new Build {BuildNumber = "buildNum", KeepForever = true, Uri = new Uri("vstfs:///Build/Build/2"),
                         Project = new TeamProjectReference {Name="Build1"},
                         Definition = new DefinitionReference { Name= "Definition1"}},
                 }));
@@ -199,13 +200,13 @@ namespace Dorc.Api.Tests
                 {
                     new Build
                     {
-                        BuildNumber = "buildNum2", KeepForever = false, Uri = "vstfs://some_path2",
+                        BuildNumber = "buildNum2", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/2"),
                         Project = new TeamProjectReference {Name="Build1"},
                         Definition = new DefinitionReference { Name= "Definition1"}
                     },
                     new Build
                     {
-                        BuildNumber = "buildNum1", KeepForever = false, Uri = "vstfs://some_path1",
+                        BuildNumber = "buildNum1", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/1"),
                         Project = new TeamProjectReference {Name="Build2"},
                         Definition = new DefinitionReference { Name= "Definition1"}
                     },
@@ -215,7 +216,7 @@ namespace Dorc.Api.Tests
             var adoBuild = new AzureDevOpsDeployableBuild(mockedAdoClient, mockedLog, mockedProjectsPds, mockedRequestSubmitter, mockedReqPs);
             var result = adoBuild.IsValid(new BuildDetails(request));
             Assert.IsTrue(result);
-            Assert.AreEqual("vstfs://some_path2", adoBuild.AzureDevOpsBuildUrl);
+            Assert.AreEqual("vstfs:///Build/Build/2", adoBuild.AzureDevOpsBuildUrl);
         }
 
         [TestMethod]
@@ -254,13 +255,13 @@ namespace Dorc.Api.Tests
                 {
                     new Build
                     {
-                        BuildNumber = "19.01.01.2", KeepForever = false, Uri = "vstfs://some_path2",
+                        BuildNumber = "19.01.01.2", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/2"),
                         Project = new TeamProjectReference {Name="Build1"},
                         Definition = new DefinitionReference { Name= "Definition1"}
                     },
                     new Build
                     {
-                        BuildNumber = "19.01.01.1", KeepForever = false, Uri = "vstfs://some_path1",
+                        BuildNumber = "19.01.01.1", KeepForever = false, Uri = new Uri("vstfs:///Build/Build/1"),
                         Project = new TeamProjectReference {Name="Build2"},
                         Definition = new DefinitionReference { Name= "Definition1"}
                     },
@@ -270,7 +271,7 @@ namespace Dorc.Api.Tests
             var adoBuild = new AzureDevOpsDeployableBuild(mockedAdoClient, mockedLog, mockedProjectsPds, mockedRequestSubmitter, mockedReqPs);
             var result = adoBuild.IsValid(new BuildDetails(request));
             Assert.IsTrue(result);
-            Assert.AreEqual("vstfs://some_path1", adoBuild.AzureDevOpsBuildUrl);
+            Assert.AreEqual("vstfs:///Build/Build/1", adoBuild.AzureDevOpsBuildUrl);
         }
     }
 }

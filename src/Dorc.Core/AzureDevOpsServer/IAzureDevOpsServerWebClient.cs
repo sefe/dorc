@@ -1,4 +1,4 @@
-﻿using Org.OpenAPITools.Model;
+﻿using Microsoft.TeamFoundation.Build.WebApi;
 
 namespace Dorc.Core.AzureDevOpsServer
 {

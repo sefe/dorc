@@ -74,4 +74,3 @@
 # text=auto still lets git detect and skip anything binary.
 ###############################################################################
 src/dorc-web/src/apis/** text=auto eol=lf
-src/Dorc.AzureDevOps/** text=auto eol=lf

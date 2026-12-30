@@ -1,13 +1,13 @@
-﻿using Org.OpenAPITools.Model;
+﻿using Microsoft.TeamFoundation.Build.WebApi;
 
 namespace Dorc.Core.Models
 {
     public class BuildApiFilter
     {
-        public Build.StatusEnum? Status { get; set; }
-        public Build.ResultEnum? Result { get; set; }
+        public BuildStatus? Status { get; set; }
+        public BuildResult? Result { get; set; }
 
-        public BuildApiFilter(Build.StatusEnum? status, Build.ResultEnum? result)
+        public BuildApiFilter(BuildStatus? status, BuildResult? result)
         {
             Status = status;
             Result = result;

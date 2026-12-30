@@ -5,7 +5,7 @@ using Dorc.ApiModel;
 using Dorc.Core.AzureDevOpsServer;
 using Dorc.Core.Interfaces;
 using Dorc.PersistentData.Sources.Interfaces;
-using Org.OpenAPITools.Model;
+using Microsoft.TeamFoundation.Build.WebApi;
 
 // ReSharper disable AsyncConverter.AsyncWait
 
@@ -81,7 +81,7 @@ namespace Dorc.Api.Services
 
                 _log.LogDebug($"Found {buildsFromDefinitionsAsync.Count} builds in the project.");
 
-                var pinned = dorcBuild.Pinned ?? false ? buildsFromDefinitionsAsync.Where(b => b.KeepForever) : buildsFromDefinitionsAsync;
+                var pinned = dorcBuild.Pinned ?? false ? buildsFromDefinitionsAsync.Where(b => b.KeepForever == true) : buildsFromDefinitionsAsync;
                 builds.AddRange(pinned);
 
             }
@@ -95,7 +95,7 @@ namespace Dorc.Api.Services
 
                     _log.LogDebug($"Found {buildsFromDefinitionsAsync.Count} builds in the project.");
 
-                    var pinned = dorcBuild.Pinned ?? false ? buildsFromDefinitionsAsync.Where(b => b.KeepForever) : buildsFromDefinitionsAsync;
+                    var pinned = dorcBuild.Pinned ?? false ? buildsFromDefinitionsAsync.Where(b => b.KeepForever == true) : buildsFromDefinitionsAsync;
                     builds.AddRange(pinned);
                 }
             }

@@ -1,9 +1,8 @@
 name: Auto-merge maintenance PRs
 
-# Automatically approves (Dependabot minor/patch) and enables GitHub native
-# auto-merge for low-risk maintenance pull requests targeting main:
-#   1. Dependabot minor/patch dependency bumps (major bumps stay manual)
-#   2. Automated Azure DevOps Build spec refresh PRs (chore/ado-build-spec-refresh)
+# Automatically approves and enables GitHub native auto-merge for low-risk
+# maintenance pull requests targeting main:
+#   - Dependabot minor/patch dependency bumps (major bumps stay manual)
 #
 # Uses schedule + pull_request_review + workflow_dispatch (never
 # pull_request_target or workflow_run) and no third-party actions, so untrusted
@@ -43,11 +42,7 @@ jobs:
         github.event.pull_request.base.ref == 'main' &&
         github.event.pull_request.draft == false &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        (
-          github.event.pull_request.user.login == 'dependabot[bot]' ||
-          (github.event.pull_request.user.login == 'github-actions[bot]' &&
-            github.event.pull_request.head.ref == 'chore/ado-build-spec-refresh')
-        )
+        github.event.pull_request.user.login == 'dependabot[bot]'
       )
     runs-on: ubuntu-latest
     permissions:
@@ -61,7 +56,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           TARGET_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
-          ADO_SPEC_COMMIT_SUBJECT: 'Refresh Azure DevOps Build spec and regenerate client'
         run: |
           set -euo pipefail
 
@@ -101,36 +95,13 @@ jobs:
             return 0
           }
 
-          is_valid_ado_spec_refresh_pr() {
-            local num="$1"
-            local bad_commits bad_files
-
-            bad_commits=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${num}/commits" --paginate \
-              --jq --arg subj "$ADO_SPEC_COMMIT_SUBJECT" \
-              '.[] | select(.commit.author.name != "github-actions[bot]" or (.commit.message | split("\n")[0]) != $subj) | .sha')
-            if [ -n "$bad_commits" ]; then
-              echo "::notice::Skipping PR #$num: branch carries commits not authored by ado-build-spec-refresh."
-              return 1
-            fi
-
-            bad_files=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${num}/files" --paginate \
-              --jq '.[] | select((.filename | startswith("src/dorc-web/src/apis/") | not) and (.filename | startswith("src/Dorc.AzureDevOps/") | not)) | .filename')
-            if [ -n "$bad_files" ]; then
-              echo "::notice::Skipping PR #$num: touches files outside generated API client paths."
-              return 1
-            fi
-
-            return 0
-          }
-
           process_pr() {
             local pr="$1"
-            local num is_draft is_cross_repo author head_ref mergeable merge_state review_decision auto_merge
+            local num is_draft is_cross_repo author mergeable merge_state review_decision auto_merge
             num=$(printf '%s' "$pr" | jq -r '.number')
             is_draft=$(printf '%s' "$pr" | jq -r '.isDraft')
             is_cross_repo=$(printf '%s' "$pr" | jq -r '.isCrossRepository')
             author=$(printf '%s' "$pr" | jq -r '.author.login')
-            head_ref=$(printf '%s' "$pr" | jq -r '.headRefName')
             mergeable=$(printf '%s' "$pr" | jq -r '.mergeable // "UNKNOWN"')
             merge_state=$(printf '%s' "$pr" | jq -r '.mergeStateStatus // "UNKNOWN"')
             review_decision=$(printf '%s' "$pr" | jq -r '.reviewDecision // ""')
@@ -141,15 +112,9 @@ jobs:
             fi
 
             local eligible="false"
-            local is_dependabot="false"
 
             if [ "$author" = "app/dependabot" ] || [ "$author" = "dependabot[bot]" ]; then
-              is_dependabot="true"
               if is_minor_or_patch_dependabot_pr "$num"; then
-                eligible="true"
-              fi
-            elif { [ "$author" = "app/github-actions" ] || [ "$author" = "github-actions[bot]" ]; } && [ "$head_ref" = "chore/ado-build-spec-refresh" ]; then
-              if is_valid_ado_spec_refresh_pr "$num"; then
                 eligible="true"
               fi
             fi
@@ -177,7 +142,7 @@ jobs:
               return 0
             fi
 
-            if [ "$is_dependabot" = "true" ] && [ "$review_decision" != "APPROVED" ]; then
+            if [ "$review_decision" != "APPROVED" ]; then
               local approve_out
               if approve_out=$(gh pr review "$num" --approve --body "Automatically approved: Dependabot minor/patch update." 2>&1); then
                 echo "Approved PR #$num."

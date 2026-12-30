@@ -240,9 +240,6 @@ required approvals are met, and the merge is clean:
   `version-update:semver-minor`, plus same-major fallback for grouped security
   updates). Major version updates (`semver-major`) are intentionally skipped
   and remain manual.
-- **Azure DevOps Build spec refresh PRs** (`chore/ado-build-spec-refresh`
-  authored by `github-actions[bot]`), verified to contain only refresh commits
-  touching `src/dorc-web/src/apis/` or `src/Dorc.AzureDevOps/`.
 
 ### Merge-conflict handling
 

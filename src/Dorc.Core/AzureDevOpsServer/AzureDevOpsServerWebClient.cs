@@ -2,14 +2,13 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.RegularExpressions;
-using Dorc.Core.Models;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Configuration;
-using Org.OpenAPITools.Api;
-using Org.OpenAPITools.Client;
 using Dorc.AzureDevOps.Client;
 using Dorc.AzureDevOps.Client.Auth;
-using Org.OpenAPITools.Model;
+using Dorc.Core.Models;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Microsoft.TeamFoundation.Build.WebApi;
+using Microsoft.VisualStudio.Services.WebApi;
 
 namespace Dorc.Core.AzureDevOpsServer
 {
@@ -17,7 +16,6 @@ namespace Dorc.Core.AzureDevOpsServer
     {
         private readonly string _serverUrl;
         private readonly ILogger _log;
-        private const string ApiVersion = "6.0";
 
         // Build-filtering patterns come from project configuration
         // (ArtefactsBuildRegex and the caller-supplied filter list), so a
@@ -51,10 +49,8 @@ namespace Dorc.Core.AzureDevOpsServer
 
         public List<BuildDefinitionReference> GetBuildDefinitionsForProjects(string collection, string adosProjects, string projectRegex)
         {
-            var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
-
-            var (config, apiClient) = ConnectTo(azureEndpoint);
-            var instance = new DefinitionsApi(apiClient, apiClient, config);
+            using var connection = ConnectTo(collection);
+            using var client = connection.GetClient<BuildHttpClient>();
 
             var projects = adosProjects.Split(new[] { ";" }, StringSplitOptions.RemoveEmptyEntries);
             var output = new List<BuildDefinitionReference>();
@@ -66,17 +62,10 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = instance.DefinitionsListWithHttpInfoAsync(coll, project, ApiVersion, continuationToken: continuationToken).GetAwaiter().GetResult();
-                    if (response.Data == null)
-                    {
-                        throw new InvalidOperationException(
-                            $"Failed to retrieve Azure DevOps build definitions for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
-                    }
-
-                    continuationToken = ExtractContinuationToken(response.Headers);
-
-                    buildDefinitions.AddRange(response.Data);
-
+                    var page = client.GetDefinitionsAsync2(project: project, continuationToken: continuationToken)
+                        .GetAwaiter().GetResult();
+                    continuationToken = page.ContinuationToken;
+                    buildDefinitions.AddRange(page);
                 } while (!string.IsNullOrEmpty(continuationToken));
 
                 output.AddRange(FilterDefinitionsByRegex(buildDefinitions, projectRegex));
@@ -100,58 +89,24 @@ namespace Dorc.Core.AzureDevOpsServer
         }
 
         /// <summary>
-        /// Builds the configuration and API client for one Azure DevOps
-        /// endpoint. Azure DevOps Services authenticates with an AAD token;
-        /// an on-premises Azure DevOps Server takes the process's Windows
-        /// credentials instead. The client carries the converter that unwraps
-        /// Azure DevOps's count/value list envelope, so every API must be
-        /// constructed from it.
+        /// Creates a <see cref="VssConnection"/> for the target Azure DevOps
+        /// collection. Azure DevOps Services authenticates with an Entra ID
+        /// bearer token; an on-premises Azure DevOps Server uses the process's
+        /// default Windows credentials.
         /// </summary>
-        private (Org.OpenAPITools.Client.Configuration Configuration, ApiClient Client) ConnectTo(string azureEndpoint)
+        private VssConnection ConnectTo(string collection)
         {
-            var configuration = azureEndpoint.Contains(azureEndpointUrl)
-                ? new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    AccessToken = _authTokenGenerator.GetToken()
-                }
-                : new Org.OpenAPITools.Client.Configuration
-                {
-                    BasePath = azureEndpoint,
-                    UseDefaultCredentials = true
-                };
+            var bearerToken = collection.Contains(azureEndpointUrl, StringComparison.OrdinalIgnoreCase)
+                ? _authTokenGenerator.GetToken()
+                : null;
 
-            return (configuration, AzureDevOpsApiClientFactory.Create(configuration.BasePath));
-        }
-
-        private static bool IsBuildDefinitionCompletedSuccessfully(BuildDefinitionReference buildDefinition)
-        {
-            var latestBuild = buildDefinition.LatestBuild;
-            if (latestBuild == null)
-                return true;
-            return latestBuild.Status == Build.StatusEnum.Completed &&
-                (latestBuild.Result == Build.ResultEnum.Succeeded || latestBuild.Result == Build.ResultEnum.PartiallySucceeded);
-        }
-
-        private static string GetAzureOrgAndUrl(string collection, out string azureEndpoint)
-        {
-            if (collection.EndsWith("/"))
-            {
-                collection = collection.Remove(collection.Length - 1);
-            }
-
-            var lastIndexOf = collection.LastIndexOf("/", StringComparison.InvariantCultureIgnoreCase);
-            var coll = collection.Substring(lastIndexOf + 1);
-            azureEndpoint = collection.Substring(0, lastIndexOf + 1);
-            return coll;
+            return AzureDevOpsConnectionFactory.CreateConnection(collection, bearerToken);
         }
 
         public async Task<List<Build>> GetBuildsFromDefinitionsAsync(string collection, List<BuildDefinitionReference> buildDefinitions, int requestSize = 10)
         {
-            var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
-
-            var (config, apiClient) = ConnectTo(azureEndpoint);
-            var instance = new BuildsApi(apiClient, apiClient, config);
+            using var connection = ConnectTo(collection);
+            using var client = connection.GetClient<BuildHttpClient>();
 
             var projects = buildDefinitions.Select(def => def.Project.Name).Distinct().ToList();
 
@@ -160,24 +115,17 @@ namespace Dorc.Core.AzureDevOpsServer
             foreach (var project in projects)
             {
                 var defsForProject = buildDefinitions.Where(def => def.Project.Name.Equals(project));
-                var defIds = defsForProject.Select(d => d.Id);
+                var defIds = defsForProject.Select(d => d.Id).ToList();
 
                 string? continuationToken = null;
                 do
                 {
-                    var response = await instance.BuildsListWithHttpInfoAsync(coll, project, ApiVersion,
-                        definitions: string.Join(",", defIds),
-                        continuationToken: continuationToken);
-                    if (response.Data == null)
-                    {
-                        throw new InvalidOperationException(
-                            $"Failed to retrieve Azure DevOps builds for project '{project}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
-                    }
-
-                    continuationToken = ExtractContinuationToken(response.Headers);
-
-                    builds.AddRange(response.Data);
-
+                    var page = await client.GetBuildsAsync2(
+                        project: project,
+                        definitions: defIds,
+                        continuationToken: continuationToken).ConfigureAwait(false);
+                    continuationToken = page.ContinuationToken;
+                    builds.AddRange(page);
                 } while (!string.IsNullOrEmpty(continuationToken));
             }
             return builds;
@@ -186,18 +134,16 @@ namespace Dorc.Core.AzureDevOpsServer
 
         public async Task<List<Build>> GetBuildsFromBuildNumberAsync(string collection, string buildNumber, string projectName, int requestSize = 10)
         {
-            var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
-
-            var (config, apiClient) = ConnectTo(azureEndpoint);
-            var instance = new BuildsApi(apiClient, apiClient, config);
+            using var connection = ConnectTo(collection);
+            using var client = connection.GetClient<BuildHttpClient>();
 
             var builds = new List<Build>();
 
             var buildStatusResultFilters = new List<BuildApiFilter>
                 {
-                    new BuildApiFilter(null, Build.ResultEnum.Succeeded ),
-                    new BuildApiFilter(null, Build.ResultEnum.PartiallySucceeded),
-                    new BuildApiFilter(Build.StatusEnum.InProgress, null)
+                    new BuildApiFilter(null, BuildResult.Succeeded),
+                    new BuildApiFilter(null, BuildResult.PartiallySucceeded),
+                    new BuildApiFilter(BuildStatus.InProgress, null)
                 };
 
             foreach (var filter in buildStatusResultFilters)
@@ -205,42 +151,17 @@ namespace Dorc.Core.AzureDevOpsServer
                 string? continuationToken = null;
                 do
                 {
-                    var response = await instance.BuildsListWithHttpInfoAsync(coll, projectName, ApiVersion,
+                    var page = await client.GetBuildsAsync2(
+                        project: projectName,
                         buildNumber: buildNumber + "*",
-                        statusFilter: filter.Status != null ? filter.Status.ToString() : null,
-                        resultFilter: filter.Result != null ? filter.Result.ToString() : null,
-                        continuationToken: continuationToken);
-                    if (response.Data == null)
-                    {
-                        throw new InvalidOperationException(
-                            $"Failed to retrieve Azure DevOps builds for '{buildNumber}' in project '{projectName}' (HTTP {(int)response.StatusCode}): {response.ErrorText}");
-                    }
-
-                    continuationToken = ExtractContinuationToken(response.Headers);
-
-                    builds.AddRange(response.Data);
-
+                        statusFilter: filter.Status,
+                        resultFilter: filter.Result,
+                        continuationToken: continuationToken).ConfigureAwait(false);
+                    continuationToken = page.ContinuationToken;
+                    builds.AddRange(page);
                 } while (!string.IsNullOrEmpty(continuationToken));
             }
             return builds;
-        }
-
-        internal static string? ExtractContinuationToken(Org.OpenAPITools.Client.Multimap<string, string>? headers)
-        {
-            if (headers == null)
-            {
-                return null;
-            }
-
-            foreach (var header in headers)
-            {
-                if (header.Key.Equals("X-MS-ContinuationToken", StringComparison.OrdinalIgnoreCase))
-                {
-                    return header.Value.FirstOrDefault();
-                }
-            }
-
-            return null;
         }
 
         public List<Build> FilterBuildsByRegex(List<string> regexList, List<Build> buildsForProject)
@@ -262,12 +183,10 @@ namespace Dorc.Core.AzureDevOpsServer
 
         public List<BuildArtifact> GetBuildArtifacts(string collection, string project, int buildId)
         {
-            var coll = GetAzureOrgAndUrl(collection, out var azureEndpoint);
-            var (config, apiClient) = ConnectTo(azureEndpoint);
-            var instance = new ArtifactsApi(apiClient, apiClient, config);
+            using var connection = ConnectTo(collection);
+            using var client = connection.GetClient<BuildHttpClient>();
 
-            string apiVersion = ApiVersion;
-            return instance.ArtifactsList(coll, project, buildId, apiVersion);
+            return client.GetArtifactsAsync(project: project, buildId: buildId).GetAwaiter().GetResult();
         }
 
         public int ExtractBuildId(string buildUri)

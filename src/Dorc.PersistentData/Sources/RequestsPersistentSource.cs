@@ -5,7 +5,6 @@ using Dorc.PersistentData.Extensions;
 using Dorc.PersistentData.Model;
 using Dorc.PersistentData.Sources.Interfaces;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.VisualStudio.Services.Common;
 using System.Security.Principal;
 using System.Data;
 

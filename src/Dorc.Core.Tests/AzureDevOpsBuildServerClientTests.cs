@@ -1,8 +1,9 @@
 using Dorc.Core.AzureDevOpsServer;
 using Dorc.Core.BuildServer;
 using Microsoft.Extensions.Logging;
+using Microsoft.TeamFoundation.Build.WebApi;
+using Microsoft.TeamFoundation.Core.WebApi;
 using NSubstitute;
-using Org.OpenAPITools.Model;
 
 namespace Dorc.Core.Tests
 {
@@ -50,10 +51,8 @@ namespace Dorc.Core.Tests
 
             _webClient.GetBuildArtifacts(ServerUrl, ProjectName, 220403).Returns(new List<BuildArtifact>
             {
-                new(id: 1, name: "Code Coverage Report_220403",
-                    resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/coverage.zip")),
-                new(id: 2, name: "Drop",
-                    resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/Drop.zip"))
+                new() { Id = 1, Name = "Code Coverage Report_220403", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/coverage.zip" } },
+                new() { Id = 2, Name = "Drop", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/Drop.zip" } }
             });
 
             var result = await _sut.GetBuildArtifactDownloadUrlAsync(
@@ -69,10 +68,8 @@ namespace Dorc.Core.Tests
 
             _webClient.GetBuildArtifacts(ServerUrl, ProjectName, 220403).Returns(new List<BuildArtifact>
             {
-                new(id: 1, name: "symbols",
-                    resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/symbols.zip")),
-                new(id: 2, name: "drop",
-                    resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/drop.zip"))
+                new() { Id = 1, Name = "symbols", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/symbols.zip" } },
+                new() { Id = 2, Name = "drop", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/drop.zip" } }
             });
 
             var result = await _sut.GetBuildArtifactDownloadUrlAsync(
@@ -88,8 +85,7 @@ namespace Dorc.Core.Tests
 
             _webClient.GetBuildArtifacts(ServerUrl, ProjectName, 220403).Returns(new List<BuildArtifact>
             {
-                new(id: 1, name: "Package",
-                    resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/package.zip"))
+                new() { Id = 1, Name = "Package", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/package.zip" } }
             });
 
             var result = await _sut.GetBuildArtifactDownloadUrlAsync(
@@ -106,10 +102,8 @@ namespace Dorc.Core.Tests
 
             _webClient.GetBuildArtifacts(ServerUrl, "FirstProject", 220403).Returns(new List<BuildArtifact>
             {
-                new(id: 1, name: "coverage",
-                    resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/coverage.zip")),
-                new(id: 2, name: "logs",
-                    resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/logs.zip"))
+                new() { Id = 1, Name = "coverage", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/coverage.zip" } },
+                new() { Id = 2, Name = "logs", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/logs.zip" } }
             });
             _webClient.GetBuildArtifacts(ServerUrl, "SecondProject", 220403).Returns(new List<BuildArtifact>());
 
@@ -135,25 +129,25 @@ namespace Dorc.Core.Tests
         [TestMethod]
         public async Task GetBuildArtifactDownloadUrlAsync_MultipleDefinitionsAndBuilds_MatchesTargetAndThrowsWhenInvalidFormat()
         {
-            var otherProjectRef = new TeamProjectReference(name: "OtherProject");
-            var targetProjectRef = new TeamProjectReference(name: ProjectName);
+            var otherProjectRef = new TeamProjectReference { Name = "OtherProject" };
+            var targetProjectRef = new TeamProjectReference { Name = ProjectName };
             var defs = new List<BuildDefinitionReference>
             {
-                new(id: 1, name: "OtherDef", project: otherProjectRef),
-                new(id: 2, name: DefinitionName, project: otherProjectRef),
-                new(id: 6259, name: DefinitionName, project: targetProjectRef)
+                new() { Id = 1, Name = "OtherDef", Project = otherProjectRef },
+                new() { Id = 2, Name = DefinitionName, Project = otherProjectRef },
+                new() { Id = 6259, Name = DefinitionName, Project = targetProjectRef }
             };
 
             _webClient.GetBuildDefinitionsForProjects(ServerUrl, ProjectName, ".*").Returns(defs);
             _webClient.GetBuildsFromDefinitionsAsync(ServerUrl, Arg.Any<List<BuildDefinitionReference>>())
                 .Returns(new List<Build>
                 {
-                    new(id: 100, url: "https://dev.azure.com/other", uri: "vstfs:///Build/Build/100"),
-                    new(id: 220403, url: BuildUrl, uri: "vstfs:///Build/Build/220403")
+                    new() { Id = 100, Url = "https://dev.azure.com/other", Uri = new Uri("vstfs:///Build/Build/100") },
+                    new() { Id = 220403, Url = BuildUrl, Uri = new Uri("vstfs:///Build/Build/220403") }
                 });
             _webClient.GetBuildArtifacts(ServerUrl, ProjectName, 220403).Returns(new List<BuildArtifact>
             {
-                new(id: 1, name: "Drop", resource: new ArtifactResource(downloadUrl: "https://dev.azure.com/Drop.zip"))
+                new() { Id = 1, Name = "Drop", Resource = new ArtifactResource { DownloadUrl = "https://dev.azure.com/Drop.zip" } }
             });
 
             var url = await _sut.GetBuildArtifactDownloadUrlAsync(
@@ -166,8 +160,8 @@ namespace Dorc.Core.Tests
 
         private void ConfigureBuild(int buildId, string url, string uri, string projectPaths = ProjectName)
         {
-            var projectRef = new TeamProjectReference(name: ProjectName);
-            var buildDefRef = new BuildDefinitionReference(id: 6259, name: DefinitionName, project: projectRef);
+            var projectRef = new TeamProjectReference { Name = ProjectName };
+            var buildDefRef = new BuildDefinitionReference { Id = 6259, Name = DefinitionName, Project = projectRef };
 
             _webClient.GetBuildDefinitionsForProjects(ServerUrl, projectPaths, ".*")
                 .Returns(new List<BuildDefinitionReference> { buildDefRef });
@@ -177,7 +171,7 @@ namespace Dorc.Core.Tests
                     Arg.Is<List<BuildDefinitionReference>>(l => l.Count == 1 && l[0].Id == 6259))
                 .Returns(new List<Build>
                 {
-                    new(id: buildId, url: url, uri: uri, buildNumber: "1.0.220403.0")
+                    new() { Id = buildId, Url = url, Uri = new Uri(uri), BuildNumber = "1.0.220403.0" }
                 });
         }
     }

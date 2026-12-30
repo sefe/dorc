@@ -182,48 +182,38 @@ jobs:
         distribution: 'temurin'
         java-version: '17'
 
-    # Two clients are generated code: the TypeScript dorc-api client under
-    # src/dorc-web/src/apis (whose swagger.json is exported directly from
-    # src/Dorc.Api via `npm run dorc-swagger-gen`), and the C# Org.OpenAPITools
-    # client under src/Dorc.AzureDevOps that Dorc.Core, the Monitor and the
-    # TerraformRunner consume for build numbers and artifact locations.
-    # Each pins its generator version in its own openapitools.json.
+    # The TypeScript dorc-api client under src/dorc-web/src/apis is generated
+    # code (whose swagger.json is exported directly from src/Dorc.Api via
+    # `npm run dorc-swagger-gen`). It pins its generator version in
+    # openapitools.json.
     # Regenerating here — before the web and solution builds — means every
-    # release is built from a swagger.json and clients the C# API and generator
+    # release is built from a swagger.json and client the C# API and generator
     # actually produced, never from hand-drifted files.
     #
     # Generation reads only committed specs, so this step is hermetic: it
-    # fetches nothing, and the same commit always produces the same clients.
-    # Picking up a new upstream Azure DevOps spec belongs to the
-    # ado-build-spec-refresh workflow, which opens a pull request — precisely
-    # so a change Microsoft publishes can never turn an unrelated pull
-    # request red here.
+    # fetches nothing, and the same commit always produces the same client.
     - name: Generate API clients
       working-directory: src/dorc-web
       run: npm run api-gen
 
-    # The committed clients are the same files the generator just wrote, so
+    # The committed client is the same files the generator just wrote, so
     # any diff means someone edited generated code by hand or changed a spec
     # without regenerating — either way the fix is to regenerate and commit.
-    # No generated file is hand-maintained: app concerns live
-    # outside the generated trees (the web's
-    # src/services/dorc-api-configuration.ts; the C# side's
-    # Dorc.AzureDevOps.Client project). The client csproj under
-    # src/Dorc.AzureDevOps is dependabot-owned and excluded via that tree's
-    # .openapi-generator-ignore, so it never diffs here either.
+    # No generated file is hand-maintained: app concerns live outside the
+    # generated tree (the web's src/services/dorc-api-configuration.ts).
     # Content is compared with `git diff`, not `git status`: diff applies the
     # same eol filters to both sides, so a file that only differs in line-ending
     # representation is correctly reported as unchanged. `git status` does not,
     # and reported all 284 generated files as modified on the Windows runner
     # while `git diff` showed nothing (run 32056758186). `.gitattributes` pins
-    # these trees to LF so that mismatch cannot arise in the first place; this
+    # this tree to LF so that mismatch cannot arise in the first place; this
     # step stays representation-independent as the second line of defence.
     # ls-files --others covers the case diff cannot see: a brand new generated
     # file that has never been committed.
     - name: Fail if generated clients are out of sync
       shell: pwsh
       run: |
-        $paths = @('src/dorc-web/src/apis', 'src/Dorc.AzureDevOps')
+        $paths = @('src/dorc-web/src/apis')
 
         git --no-pager diff --exit-code --stat -- $paths
         $changed = $LASTEXITCODE -ne 0
