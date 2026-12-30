@@ -12,13 +12,13 @@ using NSubstitute;
 namespace Dorc.Api.Tests
 {
     [TestClass]
-    public class EntraDirectorySearchServiceTests
+    public class PrincipalSearchTests
     {
         [TestMethod]
         public void FindUsers_ReturnsOnlyVerifiedOnPremIdentitiesInRequestedDomain()
         {
-            var searcher = Substitute.For<IActiveDirectorySearcher>();
-            searcher.Search("ali").Returns(new List<UserElementApiModel>
+            var searcher = Substitute.For<IPrincipalDirectory>();
+            searcher.Search("ali").Returns(new List<DirectoryPrincipalApiModel>
             {
                 new() { DisplayName = "Alice Corp", Username = "alice.smith@corp.example.com", SamAccountName = "asmith", OnPremisesDomainName = "corp.example.com", IsGroup = false },
                 new() { DisplayName = "Alice OtherDomain", Username = "alice.other@other.example.com", SamAccountName = "asmith", OnPremisesDomainName = "other.example.com", IsGroup = false },
@@ -29,7 +29,7 @@ namespace Dorc.Api.Tests
                 new() { DisplayName = "Synced Group", Username = "grp-ali", SamAccountName = "grp-ali", OnPremisesDomainName = "corp.example.com", IsGroup = true }
             });
 
-            var sut = new EntraDirectorySearchService(searcher);
+            var sut = new PrincipalSearch(searcher);
             var users = sut.FindUsers("ali", "CORP");
 
             Assert.AreEqual(1, users.Count);
@@ -40,8 +40,8 @@ namespace Dorc.Api.Tests
         [TestMethod]
         public void FindGroups_ReturnsOnlyVerifiedOnPremGroupsInRequestedDomain()
         {
-            var searcher = Substitute.For<IActiveDirectorySearcher>();
-            searcher.Search("ops").Returns(new List<UserElementApiModel>
+            var searcher = Substitute.For<IPrincipalDirectory>();
+            searcher.Search("ops").Returns(new List<DirectoryPrincipalApiModel>
             {
                 new() { DisplayName = "Ops Corp", Username = "ops-mail", SamAccountName = "GRP_OPS", OnPremisesDomainName = "corp.example.com", IsGroup = true },
                 new() { DisplayName = "Ops OtherDomain", Username = "ops-other", SamAccountName = "GRP_OPS", OnPremisesDomainName = "other.example.com", IsGroup = true },
@@ -50,7 +50,7 @@ namespace Dorc.Api.Tests
                 new() { DisplayName = "Ops User", Username = "opsuser@contoso.com", SamAccountName = "opsuser", OnPremisesDomainName = "corp.example.com", IsGroup = false }
             });
 
-            var sut = new EntraDirectorySearchService(searcher);
+            var sut = new PrincipalSearch(searcher);
             var groups = sut.FindGroups("ops", "CORP");
 
             Assert.AreEqual(1, groups.Count);
@@ -59,7 +59,7 @@ namespace Dorc.Api.Tests
         }
 
         [TestMethod]
-        public void CreateEntraUserResolver_UsesAzureEntraSearcher_EvenWhenIsUseAdAsSearcherIsTrue()
+        public void CreateEntraUserResolver_UsesPrincipalDirectory_EvenWhenIsUseAdAsSearcherIsTrue()
         {
             var config = Substitute.For<IConfigurationSettings>();
             config.GetIsUseAdAsSearcher().Returns(true);
@@ -69,7 +69,7 @@ namespace Dorc.Api.Tests
 
             var resolver = ApiRegistry.CreateEntraUserResolver(ctx);
 
-            Assert.IsInstanceOfType<AzureEntraSearcher>(resolver);
+            Assert.IsInstanceOfType<PrincipalDirectory>(resolver);
         }
     }
 }

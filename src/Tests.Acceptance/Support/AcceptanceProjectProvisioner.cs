@@ -671,17 +671,24 @@ Write-Output ""LIFECYCLE_SCRIPT_EXECUTION_VERIFIED_$cid""
                 }
             }
 
-            var usersResp = caller.ExecuteRaw("DirectorySearch/users", Method.Get, new Dictionary<string, string>
+            var usersResp = caller.ExecuteRaw("AccessControl/SearchUsers", Method.Get, new Dictionary<string, string>
             {
-                ["userSearchCriteria"] = "svc"
+                ["search"] = "svc"
             });
             if (usersResp.StatusCode == HttpStatusCode.OK)
             {
-                var users = DorcApiClient.Deserialize<List<UserElementApiModel>>(usersResp.Content);
-                var first = users?.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u.Pid));
+                var users = DorcApiClient.Deserialize<List<DirectoryPrincipalApiModel>>(usersResp.Content);
+                var first = users?.FirstOrDefault(u =>
+                    !u.IsGroup &&
+                    (!string.IsNullOrWhiteSpace(u.PrincipalId) || !string.IsNullOrWhiteSpace(u.OnPremisesSid)) &&
+                    !string.IsNullOrWhiteSpace(u.Username) &&
+                    !Guid.TryParse(u.Username, out _));
                 if (first != null)
                 {
-                    return (first.DisplayName ?? first.Username ?? "DirectoryIdentity", first.Pid);
+                    var ownerId = !string.IsNullOrWhiteSpace(first.PrincipalId)
+                        ? first.PrincipalId
+                        : first.OnPremisesSid!;
+                    return (first.DisplayName ?? first.Username ?? "DirectoryIdentity", ownerId);
                 }
             }
 

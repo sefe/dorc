@@ -1,4 +1,4 @@
-using Azure.Identity;
+﻿using Azure.Identity;
 using Dorc.ApiModel;
 using Dorc.Core.Configuration;
 using Dorc.Core.Interfaces;
@@ -13,7 +13,7 @@ using System.Text.RegularExpressions;
 
 namespace Dorc.Core
 {
-    public class AzureEntraSearcher : IActiveDirectorySearcher, IEntraUserResolver, IDisposable
+    public class PrincipalDirectory : IPrincipalDirectory, IEntraUserResolver, IDisposable
     {
         // Matches well-formed Windows/AD SIDs (S-1-5-..., S-1-12-...). Used to decide
         // whether to fall back to onPremisesSecurityIdentifier filter queries on direct-lookup 404.
@@ -41,7 +41,7 @@ namespace Dorc.Core
         private volatile GraphServiceClient? _graphClient;
         private RetryHandler? _customRetryHandler;
 
-        public AzureEntraSearcher(IConfigurationSettings config, ILogger<AzureEntraSearcher> log)
+        public PrincipalDirectory(IConfigurationSettings config, ILogger<PrincipalDirectory> log)
         {
             _tenantId = config.GetAzureEntraTenantId();
             _clientId = config.GetAzureEntraClientId();
@@ -52,7 +52,7 @@ namespace Dorc.Core
 
         // Test-seam ctor: injects a pre-built GraphServiceClient so tests can drive a fake.
         // Per SPEC-S-001 §3.1 — the only way to satisfy HLPS SC-9 (integration-level Graph-fake tests).
-        internal AzureEntraSearcher(Func<GraphServiceClient> graphClientFactory, ILogger<AzureEntraSearcher> log)
+        internal PrincipalDirectory(Func<GraphServiceClient> graphClientFactory, ILogger<PrincipalDirectory> log)
         {
             _tenantId = string.Empty;
             _clientId = string.Empty;
@@ -177,9 +177,9 @@ namespace Dorc.Core
             return term != null && Regex.IsMatch(term, @"\A[\p{L}\p{N}_.'@\- ()&]+\z");
         }
 
-        public List<UserElementApiModel> Search(string objectName)
+        public List<DirectoryPrincipalApiModel> Search(string objectName)
         {
-            var output = new List<UserElementApiModel>();
+            var output = new List<DirectoryPrincipalApiModel>();
 
             // Reject structurally malformed search terms rather than round-tripping them to
             // Graph. Returns empty (not throw), matching the replaced ActiveDirectorySearcher.
@@ -219,12 +219,12 @@ namespace Dorc.Core
                 {
                     foreach (var user in users.Value)
                     {
-                        output.Add(new UserElementApiModel
+                        output.Add(new DirectoryPrincipalApiModel
                         {
                             Username = user.UserPrincipalName,
                             DisplayName = user.DisplayName,
-                            Pid = user.Id,
-                            Sid = user.OnPremisesSecurityIdentifier,
+                            PrincipalId = user.Id,
+                            OnPremisesSid = user.OnPremisesSecurityIdentifier,
                             SamAccountName = user.OnPremisesSamAccountName,
                             OnPremisesDomainName = user.OnPremisesDomainName,
                             IsGroup = false,
@@ -260,12 +260,12 @@ namespace Dorc.Core
                 {
                     foreach (var group in groups.Value)
                     {
-                        output.Add(new UserElementApiModel
+                        output.Add(new DirectoryPrincipalApiModel
                         {
                             Username = group.MailNickname,
                             DisplayName = group.DisplayName,
-                            Pid = group.Id,
-                            Sid = group.OnPremisesSecurityIdentifier,
+                            PrincipalId = group.Id,
+                            OnPremisesSid = group.OnPremisesSecurityIdentifier,
                             SamAccountName = group.OnPremisesSamAccountName,
                             OnPremisesDomainName = group.OnPremisesDomainName,
                             IsGroup = true,
@@ -308,7 +308,9 @@ namespace Dorc.Core
             return output;
         }
 
-        public UserElementApiModel GetUserDataById(string pid)
+        public DirectoryPrincipalApiModel GetUserDataById(string id) => FindById(id);
+
+        public DirectoryPrincipalApiModel FindById(string pid)
         {
             if (string.IsNullOrWhiteSpace(pid))
             {
@@ -333,12 +335,12 @@ namespace Dorc.Core
 
                 if (user != null && user.AccountEnabled == true)
                 {
-                    return new UserElementApiModel
+                    return new DirectoryPrincipalApiModel
                     {
                         Username = user.UserPrincipalName,
                         DisplayName = user.DisplayName,
-                        Pid = user.Id,
-                        Sid = user.OnPremisesSecurityIdentifier,
+                        PrincipalId = user.Id,
+                        OnPremisesSid = user.OnPremisesSecurityIdentifier,
                         IsGroup = false,
                         Email = user.Mail ?? user.UserPrincipalName
                     };
@@ -375,12 +377,12 @@ namespace Dorc.Core
 
                 if (group != null)
                 {
-                    return new UserElementApiModel
+                    return new DirectoryPrincipalApiModel
                     {
                         Username = group.MailNickname,
                         DisplayName = group.DisplayName,
-                        Pid = group.Id,
-                        Sid = group.OnPremisesSecurityIdentifier,
+                        PrincipalId = group.Id,
+                        OnPremisesSid = group.OnPremisesSecurityIdentifier,
                         IsGroup = true,
                         Email = group.Mail
                     };
@@ -409,7 +411,7 @@ namespace Dorc.Core
 
         // P-4 helper: resolve a synced-from-AD user via the onPremisesSecurityIdentifier filter.
         // Returns null if no enabled match is found.
-        private UserElementApiModel? FindUserByOnPremisesSid(GraphServiceClient graphClient, string sid)
+        private DirectoryPrincipalApiModel? FindUserByOnPremisesSid(GraphServiceClient graphClient, string sid)
         {
             try
             {
@@ -429,12 +431,12 @@ namespace Dorc.Core
                 var hit = users?.Value?.FirstOrDefault(u => u.AccountEnabled == true);
                 if (hit == null) return null;
 
-                return new UserElementApiModel
+                return new DirectoryPrincipalApiModel
                 {
                     Username = hit.UserPrincipalName,
                     DisplayName = hit.DisplayName,
-                    Pid = hit.Id,
-                    Sid = hit.OnPremisesSecurityIdentifier ?? sid,
+                    PrincipalId = hit.Id,
+                    OnPremisesSid = hit.OnPremisesSecurityIdentifier ?? sid,
                     IsGroup = false,
                     Email = hit.Mail ?? hit.UserPrincipalName
                 };
@@ -447,7 +449,7 @@ namespace Dorc.Core
         }
 
         // P-4 helper: resolve a synced-from-AD group via the onPremisesSecurityIdentifier filter.
-        private UserElementApiModel? FindGroupByOnPremisesSid(GraphServiceClient graphClient, string sid)
+        private DirectoryPrincipalApiModel? FindGroupByOnPremisesSid(GraphServiceClient graphClient, string sid)
         {
             try
             {
@@ -467,12 +469,12 @@ namespace Dorc.Core
                 var hit = groups?.Value?.FirstOrDefault();
                 if (hit == null) return null;
 
-                return new UserElementApiModel
+                return new DirectoryPrincipalApiModel
                 {
                     Username = hit.MailNickname,
                     DisplayName = hit.DisplayName,
-                    Pid = hit.Id,
-                    Sid = hit.OnPremisesSecurityIdentifier ?? sid,
+                    PrincipalId = hit.Id,
+                    OnPremisesSid = hit.OnPremisesSecurityIdentifier ?? sid,
                     IsGroup = true,
                     Email = hit.Mail
                 };
@@ -489,7 +491,7 @@ namespace Dorc.Core
             return username != null && Regex.IsMatch(username, @"^[a-zA-Z0-9'_. @-]+(\(External\))?$");
         }
 
-        public UserElementApiModel GetUserData(string username)
+        public DirectoryPrincipalApiModel FindByName(string username)
         {
             if (!IsValidEntraSearchName(username))
             {
@@ -533,12 +535,12 @@ namespace Dorc.Core
                 var activeUser = activeUsers?.FirstOrDefault();
                 if (activeUser != null)
                 {
-                    return new UserElementApiModel
+                    return new DirectoryPrincipalApiModel
                     {
                         Username = activeUser.UserPrincipalName,
                         DisplayName = activeUser.DisplayName,
-                        Pid = activeUser.Id,
-                        Sid = activeUser.OnPremisesSecurityIdentifier,
+                        PrincipalId = activeUser.Id,
+                        OnPremisesSid = activeUser.OnPremisesSecurityIdentifier,
                         SamAccountName = activeUser.OnPremisesSamAccountName,
                         IsGroup = false,
                         Email = activeUser.Mail ?? activeUser.UserPrincipalName
@@ -565,7 +567,7 @@ namespace Dorc.Core
         // P-7: emits both Entra group IDs and their onPremisesSecurityIdentifier values so
         // downstream EF queries that key off either Pid or Sid (e.g. EnvironmentsPersistentSource
         // line 932 — `ac.Sid OR ac.Pid`) keep matching after the AD→Graph migration.
-        public List<string> GetSidsForUser(string userId)
+        public List<string> GetIdentifiersForUser(string userId)
         {
             if (string.IsNullOrEmpty(userId))
             {
@@ -687,7 +689,7 @@ namespace Dorc.Core
         // before invoking the transitive membership check. `domainName` is intentionally
         // ignored: DORC's Entra setup is single-tenant per install, and cross-forest
         // foreign security principals are out of parity (HLPS §4).
-        public string? GetGroupSidIfUserIsMemberRecursive(string userName, string groupName, string domainName)
+        public string? FindGroupIfMember(string userName, string groupName, string domainName)
         {
             var graphClient = GetGraphClient();
 
@@ -767,7 +769,7 @@ namespace Dorc.Core
         // Deliberately non-fatal: this needs Application.Read.All, a permission existing tenants
         // have not consented to. A 403 here must degrade to "no machine clients in the results",
         // not take down user and group search with it.
-        private void AppendServicePrincipals(GraphServiceClient graphClient, string escapedName, List<UserElementApiModel> output)
+        private void AppendServicePrincipals(GraphServiceClient graphClient, string escapedName, List<DirectoryPrincipalApiModel> output)
         {
             try
             {
@@ -787,11 +789,11 @@ namespace Dorc.Core
                 {
                     foreach (var sp in principals.Value.Where(sp => sp.AccountEnabled != false))
                     {
-                        output.Add(new UserElementApiModel
+                        output.Add(new DirectoryPrincipalApiModel
                         {
                             Username = sp.AppId,
                             DisplayName = sp.DisplayName,
-                            Pid = sp.AppId,
+                            PrincipalId = sp.AppId,
                             IsGroup = false
                         });
                     }
@@ -899,7 +901,7 @@ namespace Dorc.Core
             // identity's group claims. Refuse instead of guessing.
             if (matches.Count > 1)
             {
-                _log.LogError("Directory name resolved to multiple Entra principals; refusing to guess an identity");
+                _log.LogError("Directory name resolved to multiple principals; refusing to guess an identity");
                 return null;
             }
 

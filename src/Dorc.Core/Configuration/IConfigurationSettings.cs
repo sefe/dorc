@@ -20,7 +20,6 @@ namespace Dorc.Core.Configuration
         string? GetIdentityServerClientId();
         string? GetOnePasswordIdentityServerApiSecretItemId();
         bool GetIsUseAdAsSearcher();
-        bool GetIsUseAdSidsForAccessControl();
         bool GetAdFallbackEnabled();
 
         string GetAzureEntraTenantId();

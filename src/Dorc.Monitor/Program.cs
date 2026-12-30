@@ -226,7 +226,7 @@ builder.Services.Configure<TeamsBotOptions>(teamsSection);
 if (bool.TryParse(teamsSection["Enabled"], out var teamsNotificationsEnabled) && teamsNotificationsEnabled)
 {
     builder.Services.AddTransient<DeploymentCompletionCardBuilder>();
-    builder.Services.AddTransient<IActiveDirectorySearcher, AzureEntraSearcher>();
+    builder.Services.AddTransient<IPrincipalDirectory, PrincipalDirectory>();
     builder.Services.AddSingleton<ITeamsConversationClient, TeamsConversationClient>();
     builder.Services.AddTransient<IDeploymentNotificationSink, TeamsBotNotificationSink>();
 }

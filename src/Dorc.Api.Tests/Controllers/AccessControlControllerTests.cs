@@ -15,7 +15,7 @@ namespace Dorc.Api.Tests.Controllers
     public class AccessControlControllerTests
     {
         private IAccessControlPersistentSource _accessControlPersistentSource;
-        private IActiveDirectorySearcher _adSearcher;
+        private IPrincipalDirectory _adSearcher;
         private ISecurityPrivilegesChecker _securityPrivilegesChecker;
         private AccessControlController _controller;
         private ClaimsPrincipal _user;
@@ -24,7 +24,7 @@ namespace Dorc.Api.Tests.Controllers
         public void Setup()
         {
             _accessControlPersistentSource = Substitute.For<IAccessControlPersistentSource>();
-            _adSearcher = Substitute.For<IActiveDirectorySearcher>();
+            _adSearcher = Substitute.For<IPrincipalDirectory>();
             _securityPrivilegesChecker = Substitute.For<ISecurityPrivilegesChecker>();
             _controller = new AccessControlController(_accessControlPersistentSource, _adSearcher, _securityPrivilegesChecker)
             {
@@ -596,6 +596,20 @@ namespace Dorc.Api.Tests.Controllers
             };
             Assert.AreEqual(StatusCodes.Status400BadRequest, (_controller.Put(swapSid) as ObjectResult)?.StatusCode);
 
+            // 4b. New entry missing both Sid and Pid -> 400 without deleting or saving any grants
+            var missingPrincipal = new AccessSecureApiModel
+            {
+                Type = AccessControlType.Environment,
+                Name = "TestEnv",
+                Privileges = new List<AccessControlApiModel>
+                {
+                    new AccessControlApiModel { Id = 0, Name = "LegacyClientUser", Sid = null, Pid = "", Allow = 1 }
+                }
+            };
+            Assert.AreEqual(StatusCodes.Status400BadRequest, (_controller.Put(missingPrincipal) as ObjectResult)?.StatusCode);
+            _accessControlPersistentSource.DidNotReceive().DeleteAccessControl(Arg.Any<int>(), Arg.Any<Guid>(), Arg.Any<ClaimsPrincipal>());
+            _accessControlPersistentSource.DidNotReceive().AddAccessControl(Arg.Any<AccessControlApiModel>(), Arg.Any<Guid>(), Arg.Any<ClaimsPrincipal>());
+
             // 5. Non-owner modifying Deny bit -> 403
             var modifyDeny = new AccessSecureApiModel
             {
@@ -733,7 +747,7 @@ namespace Dorc.Api.Tests.Controllers
         {
             var projSource = Substitute.For<IProjectsPersistentSource>();
             var claimsReader = Substitute.For<Dorc.PersistentData.IClaimsPrincipalReader>();
-            var adSearcher = Substitute.For<IActiveDirectorySearcher>();
+            var adSearcher = Substitute.For<IPrincipalDirectory>();
             var roleChecker = Substitute.For<Dorc.PersistentData.IRolePrivilegesChecker>();
             var secChecker = Substitute.For<ISecurityPrivilegesChecker>();
             var defsService = Substitute.For<IDeploymentDefinitions>();
@@ -756,7 +770,7 @@ namespace Dorc.Api.Tests.Controllers
             projSource.ProjectArtifactsUriHttpValid(model).Returns(true);
             claimsReader.GetUserLogin(_user).Returns("puser");
             claimsReader.GetUserFullDomainName(_user).Returns("DOMAIN\\puser");
-            adSearcher.GetUserData("puser").Returns(new UserElementApiModel { Sid = "sid-puser", Pid = "pid-puser", DisplayName = "Power User" });
+            adSearcher.FindByName("puser").Returns(new DirectoryPrincipalApiModel { OnPremisesSid = "sid-puser", PrincipalId = "pid-puser", DisplayName = "Power User" });
 
             AccessControlApiModel? capturedAcl = null;
             defsService.CreateProject(model, "DOMAIN\\puser", Arg.Do<AccessControlApiModel>(ac => capturedAcl = ac), Arg.Any<Action>())

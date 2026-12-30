@@ -244,7 +244,7 @@ public class DuplicateEnvironmentPropertyValuesTests
             claimsReader.GetUserFullDomainName(NSubstitute.Arg.Any<System.Security.Principal.IPrincipal>()),
             "DOMAIN\\tester");
         NSubstitute.SubstituteExtensions.Returns(
-            claimsReader.GetSidsForUser(NSubstitute.Arg.Any<System.Security.Principal.IPrincipal>()),
+            claimsReader.GetIdentifiersForUser(NSubstitute.Arg.Any<System.Security.Principal.IPrincipal>()),
             new List<string> { "S-1-5-21-999" });
         NSubstitute.SubstituteExtensions.Returns(roleChecker.IsAdmin(nonAdminUser), false);
         NSubstitute.SubstituteExtensions.Returns(roleChecker.IsAdmin(adminUser), true);

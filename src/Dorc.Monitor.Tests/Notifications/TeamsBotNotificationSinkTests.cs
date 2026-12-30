@@ -21,21 +21,21 @@ namespace Dorc.Monitor.Tests.Notifications
         private static readonly DateTimeOffset StartedTime = new(2026, 8, 1, 10, 0, 0, TimeSpan.Zero);
         private static readonly DateTimeOffset CompletedTime = StartedTime.AddMinutes(1);
 
-        private IActiveDirectorySearcher mockSearcher = null!;
+        private IPrincipalDirectory mockSearcher = null!;
         private ITeamsConversationClient mockConversationClient = null!;
         private IRequestsPersistentSource mockRequestsPersistentSource = null!;
 
         [TestInitialize]
         public void Setup()
         {
-            mockSearcher = Substitute.For<IActiveDirectorySearcher>();
+            mockSearcher = Substitute.For<IPrincipalDirectory>();
             mockConversationClient = Substitute.For<ITeamsConversationClient>();
             mockRequestsPersistentSource = Substitute.For<IRequestsPersistentSource>();
 
-            mockSearcher.Search(UserName).Returns(new List<UserElementApiModel>
+            mockSearcher.Search(UserName).Returns(new List<DirectoryPrincipalApiModel>
             {
-                new() { Username = "some.group", DisplayName = "Some Group", IsGroup = true, Pid = "group-pid" },
-                new() { Username = UserName, DisplayName = "Jane Doe", Email = UserName, IsGroup = false, Pid = AadObjectId }
+                new() { Username = "some.group", DisplayName = "Some Group", IsGroup = true, PrincipalId = "group-pid" },
+                new() { Username = UserName, DisplayName = "Jane Doe", Email = UserName, IsGroup = false, PrincipalId = AadObjectId }
             });
 
             mockConversationClient.CreateConversationAsync(AadObjectId, Arg.Any<CancellationToken>()).Returns(ConversationId);
@@ -153,9 +153,9 @@ namespace Dorc.Monitor.Tests.Notifications
         [TestMethod]
         public async Task Notify_NoDirectoryMatch_DoesNotDispatch()
         {
-            mockSearcher.Search(UserName).Returns(new List<UserElementApiModel>
+            mockSearcher.Search(UserName).Returns(new List<DirectoryPrincipalApiModel>
             {
-                new() { Username = "someone.else@example.com", IsGroup = false, Pid = "other-pid" }
+                new() { Username = "someone.else@example.com", IsGroup = false, PrincipalId = "other-pid" }
             });
             var sink = CreateSink();
 
@@ -167,9 +167,9 @@ namespace Dorc.Monitor.Tests.Notifications
         [TestMethod]
         public async Task Notify_GroupOnlyMatch_DoesNotDispatch()
         {
-            mockSearcher.Search(UserName).Returns(new List<UserElementApiModel>
+            mockSearcher.Search(UserName).Returns(new List<DirectoryPrincipalApiModel>
             {
-                new() { Username = UserName, IsGroup = true, Pid = "group-pid" }
+                new() { Username = UserName, IsGroup = true, PrincipalId = "group-pid" }
             });
             var sink = CreateSink();
 
@@ -257,9 +257,9 @@ namespace Dorc.Monitor.Tests.Notifications
 
         private void ArrangeOtherUser()
         {
-            mockSearcher.Search(OtherUserName).Returns(new List<UserElementApiModel>
+            mockSearcher.Search(OtherUserName).Returns(new List<DirectoryPrincipalApiModel>
             {
-                new() { Username = OtherUserName, DisplayName = "John Smith", Email = OtherUserName, IsGroup = false, Pid = OtherAadObjectId }
+                new() { Username = OtherUserName, DisplayName = "John Smith", Email = OtherUserName, IsGroup = false, PrincipalId = OtherAadObjectId }
             });
             mockConversationClient.CreateConversationAsync(OtherAadObjectId, Arg.Any<CancellationToken>()).Returns(OtherConversationId);
         }
@@ -332,9 +332,9 @@ namespace Dorc.Monitor.Tests.Notifications
         public async Task NotifyBatch_RequesterCasingDiffers_StillGroupsAsOnePerson()
         {
             var sink = CreateSink();
-            mockSearcher.Search(Arg.Any<string>()).Returns(new List<UserElementApiModel>
+            mockSearcher.Search(Arg.Any<string>()).Returns(new List<DirectoryPrincipalApiModel>
             {
-                new() { Username = UserName, Email = UserName, IsGroup = false, Pid = AadObjectId }
+                new() { Username = UserName, Email = UserName, IsGroup = false, PrincipalId = AadObjectId }
             });
 
             var requests = new[] { CreateRequest(1, UserName), CreateRequest(2, UserName.ToUpperInvariant()) };
@@ -398,7 +398,7 @@ namespace Dorc.Monitor.Tests.Notifications
         public async Task NotifyBatch_OneRequesterUnresolvable_StillNotifiesTheOthers()
         {
             ArrangeOtherUser();
-            mockSearcher.Search("ghost@example.com").Returns(new List<UserElementApiModel>());
+            mockSearcher.Search("ghost@example.com").Returns(new List<DirectoryPrincipalApiModel>());
 
             var sink = CreateSink();
             var requests = new[]

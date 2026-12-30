@@ -62,17 +62,17 @@ namespace Dorc.Core.Tests
         }
 
         [TestMethod]
-        public void AzureEntraSearcher_GetUserData_RejectsInvalidUsernameAndAcceptsEmailAndUpnBeforeGraphCall()
+        public void PrincipalDirectory_GetUserData_RejectsInvalidUsernameAndAcceptsEmailAndUpnBeforeGraphCall()
         {
             var config = Substitute.For<IConfigurationSettings>();
-            var searcher = new AzureEntraSearcher(config, NullLogger<AzureEntraSearcher>.Instance);
+            var searcher = new PrincipalDirectory(config, NullLogger<PrincipalDirectory>.Instance);
 
-            Assert.IsTrue(AzureEntraSearcher.IsValidEntraSearchName("alice@example.com"));
-            Assert.IsTrue(AzureEntraSearcher.IsValidEntraSearchName("bob.smith_123@sefe.eu (External)"));
-            Assert.IsFalse(AzureEntraSearcher.IsValidEntraSearchName("invalid*user"));
-            Assert.IsFalse(AzureEntraSearcher.IsValidEntraSearchName(null!));
+            Assert.IsTrue(PrincipalDirectory.IsValidEntraSearchName("alice@example.com"));
+            Assert.IsTrue(PrincipalDirectory.IsValidEntraSearchName("bob.smith_123@sefe.eu (External)"));
+            Assert.IsFalse(PrincipalDirectory.IsValidEntraSearchName("invalid*user"));
+            Assert.IsFalse(PrincipalDirectory.IsValidEntraSearchName(null!));
 
-            Assert.Throws<ArgumentException>(() => searcher.GetUserData("invalid*user"));
+            Assert.Throws<ArgumentException>(() => searcher.FindByName("invalid*user"));
         }
     }
 }
