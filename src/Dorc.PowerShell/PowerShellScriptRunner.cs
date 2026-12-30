@@ -1,6 +1,5 @@
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Runner.Logger;
-using Newtonsoft.Json;
 using Microsoft.Extensions.Logging;
 using System.Management.Automation.Runspaces;
 using System.Management.Automation;
@@ -232,81 +231,14 @@ namespace Dorc.PowerShell
 
         private IReadOnlyList<string> CollectSensitiveValues(IDictionary<string, VariableValue> combinedProperties)
         {
-            var explicitNames = new HashSet<string>(
-                evidenceContract?.SensitivePropertyNames ?? Enumerable.Empty<string>(),
-                StringComparer.OrdinalIgnoreCase);
-
-            var values = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var kvp in combinedProperties)
-            {
-                var isExplicitlySensitive = explicitNames.Contains(kvp.Key);
-                var matchesKeyNameHeuristic = explicitNames.Count == 0
-                    && (kvp.Key.Contains("Secret", StringComparison.OrdinalIgnoreCase)
-                        || kvp.Key.Contains("Password", StringComparison.OrdinalIgnoreCase)
-                        || kvp.Key.Contains("Token", StringComparison.OrdinalIgnoreCase)
-                        || kvp.Key.Contains("ApiKey", StringComparison.OrdinalIgnoreCase));
-
-                if (kvp.Value.Value is IEnumerable<string> arrayElements)
-                {
-                    foreach (var element in arrayElements.Where(element =>
-                        !string.IsNullOrEmpty(element)
-                        && (isExplicitlySensitive || (matchesKeyNameHeuristic && element.Length >= 4 && !long.TryParse(element, out _)))))
-                    {
-                        values.Add(element);
-                    }
-                    continue;
-                }
-
-                var raw = kvp.Value?.Value?.ToString();
-                if (string.IsNullOrEmpty(raw))
-                {
-                    continue;
-                }
-
-                var isHeuristicSensitive = matchesKeyNameHeuristic
-                    && raw.Length >= 4
-                    && !long.TryParse(raw, out _);
-                if (!isExplicitlySensitive && !isHeuristicSensitive)
-                {
-                    continue;
-                }
-
-                values.Add(raw);
-                if (raw.TrimStart().StartsWith("[", StringComparison.Ordinal))
-                {
-                    try
-                    {
-                        var elements = JsonConvert.DeserializeObject<string[]>(raw);
-                        if (elements != null)
-                        {
-                            foreach (var element in elements.Where(e => !string.IsNullOrEmpty(e)))
-                            {
-                                values.Add(element);
-                            }
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        // Value is not a JSON string array; full string is already collected
-                    }
-                }
-            }
-
-            return values
-                .OrderByDescending(v => v.Length)
-                .ToList();
+            return SensitiveValueRedactor.CollectFromProperties(
+                combinedProperties,
+                evidenceContract?.SensitivePropertyNames);
         }
 
         private string RedactSensitiveValues(string text)
         {
-            if (string.IsNullOrEmpty(text) || sensitiveValues.Count == 0)
-                return text;
-
-            foreach (var secret in sensitiveValues)
-            {
-                text = text.Replace(secret, RequestPropertyRedaction.Marker, StringComparison.Ordinal);
-            }
-            return text;
+            return SensitiveValueRedactor.Redact(text, sensitiveValues);
         }
 
         private void AddProperties(Runspace runspace, IDictionary<string, VariableValue> properties)

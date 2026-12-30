@@ -107,9 +107,7 @@ namespace Dorc.TerraformRunner
                 var hclEscaped = QuoteHclString(value)[1..^1];
                 return new[] { value, jsonEscaped, jsonNetEscaped, hclEscaped };
             }).Where(value => value.Length > 0).Distinct().OrderByDescending(value => value.Length);
-            foreach (var representation in representations)
-                text = text.Replace(representation, "[REDACTED]");
-            return text;
+            return SensitiveValueRedactor.Redact(text, representations);
         }
 
         public async Task<bool> PreparePlanAsync(

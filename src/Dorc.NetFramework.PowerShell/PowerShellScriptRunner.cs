@@ -2,11 +2,9 @@ using Dorc.ApiModel;
 using Dorc.ApiModel.MonitorRunnerApi;
 using Dorc.Runner.Logger;
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 
@@ -249,80 +247,14 @@ namespace Dorc.NetFramework.PowerShell
 
         private IReadOnlyList<string> CollectSensitiveValues(IDictionary<string, VariableValue> properties)
         {
-            var values = new List<string>();
-            if (properties == null) return values;
-
-            var explicitNames = new HashSet<string>(
-                evidenceContract?.SensitivePropertyNames ?? Array.Empty<string>(),
-                StringComparer.OrdinalIgnoreCase);
-
-            foreach (var kvp in properties)
-            {
-                var isExplicitlySecret = kvp.Key != null && explicitNames.Contains(kvp.Key);
-                var matchesKeyNameHeuristic = kvp.Key != null
-                    && explicitNames.Count == 0
-                    && (kvp.Key.IndexOf("Password", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        kvp.Key.IndexOf("Secret", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        kvp.Key.IndexOf("Token", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        kvp.Key.IndexOf("ApiKey", StringComparison.OrdinalIgnoreCase) >= 0);
-
-                if (kvp.Value?.Value is IEnumerable<string> arrayElements)
-                {
-                    foreach (var element in arrayElements.Where(element =>
-                        !string.IsNullOrWhiteSpace(element)
-                        && (isExplicitlySecret || (matchesKeyNameHeuristic && element.Length >= 4 && !long.TryParse(element, out _)))
-                        && !values.Contains(element)))
-                    {
-                        values.Add(element);
-                    }
-                    continue;
-                }
-
-                var raw = kvp.Value?.Value?.ToString();
-                if (string.IsNullOrWhiteSpace(raw)) continue;
-
-                var isHeuristicSecret = matchesKeyNameHeuristic
-                    && raw.Length >= 4
-                    && !long.TryParse(raw, out _);
-                if (!isExplicitlySecret && !isHeuristicSecret) continue;
-
-                if (!values.Contains(raw))
-                {
-                    values.Add(raw);
-                }
-
-                if (raw.TrimStart().StartsWith("[", StringComparison.Ordinal))
-                {
-                    try
-                    {
-                        var elements = JsonConvert.DeserializeObject<string[]>(raw);
-                        if (elements != null)
-                        {
-                            foreach (var element in elements.Where(element => !string.IsNullOrWhiteSpace(element) && !values.Contains(element)))
-                            {
-                                values.Add(element);
-                            }
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        // Value is not a JSON string array; full string is already collected
-                    }
-                }
-            }
-            values.Sort((a, b) => b.Length.CompareTo(a.Length));
-            return values;
+            return SensitiveValueRedactor.CollectFromProperties(
+                properties,
+                evidenceContract?.SensitivePropertyNames);
         }
 
         private string RedactSensitiveValues(string message)
         {
-            if (string.IsNullOrEmpty(message) || sensitiveValues.Count == 0) return message;
-            var redacted = message;
-            foreach (var secret in sensitiveValues)
-            {
-                redacted = redacted.Replace(secret, "[REDACTED]");
-            }
-            return redacted;
+            return SensitiveValueRedactor.Redact(message, sensitiveValues);
         }
 
         private void AddProperties(Runspace runspace, IDictionary<string, VariableValue> properties)
