@@ -88,6 +88,7 @@
 					<Json:JsonFile Id="TeamsServiceUrlNonProd" ElementPath="$.TeamsNotification.ServiceUrl" Value="[TEAMS.SERVICE.URL]" File="[#NonProdDeployMonitorExeConfig]" />
 					<Json:JsonFile Id="TeamsDorcUiBaseUrlNonProd" ElementPath="$.TeamsNotification.DorcUiBaseUrl" Value="[TEAMS.DORC.UI.BASE.URL]" File="[#NonProdDeployMonitorExeConfig]" />
 					<Json:JsonFile Id="TeamsNotifyOnStatusesNonProd" ElementPath="$.TeamsNotification.NotifyOnStatuses" Value="[TEAMS.NOTIFY.ON.STATUSES]" File="[#NonProdDeployMonitorExeConfig]" />
+					<Json:JsonFile Id="MonitorNonProdCatalogManifestsDirectoryConfig" ElementPath="$.Terraform.Catalog.ManifestsDirectory" Value="[DORC.TERRAFORM.CATALOG.MANIFESTS.DIRECTORY]" File="[#NonProdDeployMonitorExeConfig]" />
 				</Component>
 
 				<Directory Id="INSTALLLOCATIONDORCRUNNERNONPROD" Name="DorcRunner">

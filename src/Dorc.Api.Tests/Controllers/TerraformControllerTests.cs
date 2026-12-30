@@ -370,7 +370,7 @@ namespace Dorc.Api.Tests.Controllers
                 .CreateCatalogComponent(default!, default, default, default);
             _manageProjects.DidNotReceiveWithAnyArgs()
                 .CreateComponent(default!, default, default, default!);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [TestMethod]
@@ -395,7 +395,60 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual(StatusCodes.Status403Forbidden, objectResult.StatusCode);
             _manageProjects.DidNotReceiveWithAnyArgs()
                 .CreateCatalogComponent(default!, default, default, default);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
+
+            // Also cover InstantiateTemplate returning 409 Conflict when target environment is an ephemeral environment in TearingDown or TornDown state
+            _security.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), EnvName).Returns(true);
+            _environments.GetEnvironment(EnvName).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 17,
+                EnvironmentName = EnvName,
+                UserEditable = true,
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.TearingDown
+            });
+            var conflictResult = await _controller.InstantiateTemplate(
+                TemplateName,
+                TemplateVersion,
+                new TerraformTemplateInstantiateRequestApiModel
+                {
+                    ProjectId = ProjectId,
+                    EnvironmentName = EnvName,
+                    Parameters = new Dictionary<string, string>()
+                },
+                CancellationToken.None);
+            Assert.IsInstanceOfType<ConflictObjectResult>(conflictResult);
+
+            _environments.GetEnvironment(EnvName).Returns(new EnvironmentApiModel
+            {
+                EnvironmentId = 17,
+                EnvironmentName = EnvName,
+                UserEditable = true,
+                IsEphemeral = true,
+                EphemeralState = EphemeralEnvironmentStates.Ready
+            });
+            _parameterValidator.Validate(
+                    Arg.Any<TerraformTemplateManifest>(),
+                    Arg.Any<IReadOnlyDictionary<string, string?>>())
+                .Returns(new ParameterValidationResult(true, Array.Empty<ParameterValidationError>()));
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
+                .Returns(new RequestStatusDto { Id = 888, Status = "Pending" });
+            var readyResult = await _controller.InstantiateTemplate(
+                TemplateName,
+                TemplateVersion,
+                new TerraformTemplateInstantiateRequestApiModel
+                {
+                    ProjectId = ProjectId,
+                    EnvironmentName = EnvName,
+                    Parameters = new Dictionary<string, string>()
+                },
+                CancellationToken.None);
+            Assert.IsInstanceOfType<OkObjectResult>(readyResult);
+            await _requestService.Received(1).CreateRequestAsync(
+                Arg.Is<RequestDto>(dto => dto.RequestProperties.Any(p =>
+                    p.PropertyName == TerraformDestroyOperationConstants.EphemeralEnvironmentIdPropertyName &&
+                    p.PropertyValue == "17")),
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
         }
 
         [TestMethod]
@@ -442,7 +495,7 @@ namespace Dorc.Api.Tests.Controllers
                 "Sensitive parameter's raw value must not appear in the 400 response body.");
             StringAssert.Contains(body, "[REDACTED]",
                 "Sensitive parameter's value is replaced with the redaction marker.");
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
             _manageProjects.DidNotReceiveWithAnyArgs()
                 .CreateComponent(default!, default, default, default!);
         }
@@ -467,7 +520,7 @@ namespace Dorc.Api.Tests.Controllers
             {
                 ["required_input"] = new VariableValue { Value = "resolved-from-env", Type = typeof(string) }
             });
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 123, Status = "Pending" });
 
             var controller = CreateController(new ParameterValidator());
@@ -486,12 +539,12 @@ namespace Dorc.Api.Tests.Controllers
             _manageProjects.Received(1).CreateCatalogComponent(
                 Arg.Is<ComponentApiModel>(c => c.ComponentId == 0),
                 ProjectId, Arg.Any<int?>(), true);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto =>
                     dto.Environment == EnvName
                     && dto.Project == ProjectName
                     && dto.RequestProperties.Count == 0),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
         }
 
         [TestMethod]
@@ -527,7 +580,7 @@ namespace Dorc.Api.Tests.Controllers
                 ["required_input"] = new VariableValue { Value = "resolved-from-env", Type = typeof(string) },
                 ["override_me"] = new VariableValue { Value = "env-value", Type = typeof(string) }
             });
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 123, Status = "Pending" });
 
             var controller = CreateController(new ParameterValidator());
@@ -549,14 +602,14 @@ namespace Dorc.Api.Tests.Controllers
             _manageProjects.Received(1).CreateCatalogComponent(
                 Arg.Is<ComponentApiModel>(c => c.ComponentId == 0),
                 ProjectId, Arg.Any<int?>(), true);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto =>
                     dto.Environment == EnvName
                     && dto.Project == ProjectName
                     && dto.RequestProperties.Count == 1
                     && dto.RequestProperties.Any(p => p.PropertyName == "override_me" && p.PropertyValue == "user-value")
                     && dto.RequestProperties.All(p => p.PropertyName != "required_input")),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
         }
 
         [TestMethod]
@@ -576,7 +629,7 @@ namespace Dorc.Api.Tests.Controllers
             });
             _variableResolver = new VariableResolver(
                 _propertyValues, NullLoggerFactory.Instance, new PropertyEvaluator());
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 123, Status = "Pending" });
 
             var controller = CreateController(new ParameterValidator());
@@ -591,11 +644,11 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsInstanceOfType(result, typeof(OkObjectResult));
             _propertyValues.Received(1).AddFilter(
                 PropertyValueFilterTypes.EnvironmentPropertyFilterType, EnvName);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto => dto.RequestProperties.Count == 1
                     && dto.RequestProperties.First().PropertyName == "prefix"
                     && dto.RequestProperties.First().PropertyValue == "override"),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
         }
 
         private void GivenConfigValueInputs(bool environmentIsProd, bool? configIsForProd)
@@ -624,7 +677,7 @@ namespace Dorc.Api.Tests.Controllers
             });
             _variableResolver = new VariableResolver(
                 _propertyValues, NullLoggerFactory.Instance, new PropertyEvaluator());
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 123, Status = "Pending" });
         }
 
@@ -650,9 +703,9 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual("testapp-cosmos", _variableResolver.GetPropertyValue("account_name")!.Value);
             Assert.AreEqual("uksouth", _variableResolver.GetPropertyValue("location")!.Value);
             _configValues.Received(1).GetAllConfigValues(true);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto => dto.RequestProperties.Count == 0),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
         }
 
         [TestMethod]
@@ -690,7 +743,7 @@ namespace Dorc.Api.Tests.Controllers
 
             Assert.IsInstanceOfType<BadRequestObjectResult>(result);
             _manageProjects.DidNotReceiveWithAnyArgs().CreateComponent(default!, default, default, default!);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [DataTestMethod]
@@ -723,10 +776,10 @@ namespace Dorc.Api.Tests.Controllers
                 _variableResolver.GetPropertyValue("account_name")!.Value);
             Assert.AreEqual(requestOverride ? "request-region" : "scope-region",
                 _variableResolver.GetPropertyValue("location")!.Value);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto => dto.RequestProperties.Count == supplied.Count
                     && dto.RequestProperties.All(p => supplied[p.PropertyName] == p.PropertyValue)),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
         }
 
         [TestMethod]
@@ -773,7 +826,7 @@ namespace Dorc.Api.Tests.Controllers
 
             _security.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), EnvName).Returns(true);
             _variableResolver.LoadProperties().Returns(new Dictionary<string, VariableValue>());
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 123, Status = "Pending" });
 
             var controller = CreateController(new ParameterValidator());
@@ -791,7 +844,7 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsInstanceOfType(result, typeof(BadRequestObjectResult));
             _manageProjects.DidNotReceiveWithAnyArgs()
                 .CreateComponent(default!, default, default, default!);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [TestMethod]
@@ -804,7 +857,7 @@ namespace Dorc.Api.Tests.Controllers
                     Arg.Any<TerraformTemplateManifest>(),
                     Arg.Any<IReadOnlyDictionary<string, string?>>())
                 .Returns(new ParameterValidationResult(true, Array.Empty<ParameterValidationError>()));
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = newRequestId, Status = "Pending" });
 
             var result = await _controller.InstantiateTemplate(
@@ -827,12 +880,12 @@ namespace Dorc.Api.Tests.Controllers
             _manageProjects.Received(1).CreateCatalogComponent(
                 Arg.Is<ComponentApiModel>(c => c.ComponentId == 0),
                 ProjectId, Arg.Any<int?>(), true);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto =>
                     dto.Environment == EnvName
                     && dto.Project == ProjectName
                     && dto.Components.Contains(TemplateName)),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
 
             // The 200 body is the instantiate response envelope carrying the
             // submitted deploy request id.
@@ -870,7 +923,7 @@ namespace Dorc.Api.Tests.Controllers
                     Arg.Any<TerraformTemplateManifest>(),
                     Arg.Any<IReadOnlyDictionary<string, string?>>())
                 .Returns(new ParameterValidationResult(true, Array.Empty<ParameterValidationError>()));
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = newRequestId, Status = "Pending" });
 
             var result = await _controller.InstantiateTemplate(
@@ -886,11 +939,11 @@ namespace Dorc.Api.Tests.Controllers
 
             Assert.IsInstanceOfType(result, typeof(OkObjectResult));
             _security.Received(1).CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), EnvName);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto =>
                     dto.Environment == EnvName
                     && dto.RequestProperties.Any(p => p.PropertyName == "optional_feature" && p.PropertyValue == string.Empty)),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
         }
 
         [TestMethod]
@@ -917,7 +970,7 @@ namespace Dorc.Api.Tests.Controllers
             var badRequest = (BadRequestObjectResult)result;
             StringAssert.Contains((string)badRequest.Value!, ProjectName);
             _manageProjects.DidNotReceiveWithAnyArgs().CreateComponent(default!, default, default, default!);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [TestMethod]
@@ -939,7 +992,7 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsInstanceOfType(result, typeof(BadRequestObjectResult));
             StringAssert.Contains((string)((BadRequestObjectResult)result).Value!, "MissingEnvironment");
             _manageProjects.DidNotReceiveWithAnyArgs().CreateComponent(default!, default, default, default!);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [TestMethod]
@@ -973,8 +1026,8 @@ namespace Dorc.Api.Tests.Controllers
             _manageProjects.Received(1).CreateCatalogComponent(
                 Arg.Is<ComponentApiModel>(c => c.ComponentId == 0),
                 ProjectId, Arg.Any<int?>(), false);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
-            _environments.DidNotReceiveWithAnyArgs().GetEnvironment(default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
+            _environments.DidNotReceive().GetEnvironment(Arg.Any<string>());
         }
 
         [TestMethod]
@@ -1026,7 +1079,7 @@ namespace Dorc.Api.Tests.Controllers
                 "A retry that changes the parent should not silently reuse the existing component.");
             _manageProjects.DidNotReceiveWithAnyArgs()
                 .CreateComponent(default!, default, default, default!);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [TestMethod]
@@ -1057,7 +1110,7 @@ namespace Dorc.Api.Tests.Controllers
                     Arg.Any<TerraformTemplateManifest>(),
                     Arg.Any<IReadOnlyDictionary<string, string?>>())
                 .Returns(new ParameterValidationResult(true, Array.Empty<ParameterValidationError>()));
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = newRequestId, Status = "Pending" });
 
             var result = await _controller.InstantiateTemplate(
@@ -1075,12 +1128,12 @@ namespace Dorc.Api.Tests.Controllers
                 "Retrying an identical catalog instantiation in create-and-deploy mode succeeds instead of 409ing.");
             _manageProjects.DidNotReceiveWithAnyArgs()
                 .CreateComponent(default!, default, default, default!);
-            _requestService.Received(1).CreateRequest(
+            await _requestService.Received(1).CreateRequestAsync(
                 Arg.Is<RequestDto>(dto =>
                     dto.Environment == EnvName
                     && dto.Project == ProjectName
                     && dto.Components.Contains(TemplateName)),
-                Arg.Any<ClaimsPrincipal>());
+                Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
 
             // The 200 envelope carries the reused (already persisted) component.
             var ok = (OkObjectResult)result;
@@ -1111,7 +1164,7 @@ namespace Dorc.Api.Tests.Controllers
                     ? new CatalogComponentCreation(CatalogComponentCreationStatus.Reused, existing)
                     : new CatalogComponentCreation(CatalogComponentCreationStatus.Disabled, Message: "Enable it before retrying."));
             _security.CanModifyEnvironment(Arg.Any<ClaimsPrincipal>(), EnvName).Returns(true);
-            _requestService.CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>())
+            _requestService.CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>())
                 .Returns(new RequestStatusDto { Id = 321, Status = "Pending" });
             var request = new TerraformTemplateInstantiateRequestApiModel
             {
@@ -1124,7 +1177,7 @@ namespace Dorc.Api.Tests.Controllers
             Assert.IsInstanceOfType<BadRequestObjectResult>(rejected);
             StringAssert.Contains((string)((BadRequestObjectResult)rejected).Value!, "Enable it");
             Assert.IsFalse(existing.IsEnabled);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
             _manageProjects.DidNotReceiveWithAnyArgs().CreateComponent(default!, default, default, default!);
             _manageProjects.DidNotReceiveWithAnyArgs().UpdateComponent(default!, default, default, default!);
 
@@ -1136,7 +1189,7 @@ namespace Dorc.Api.Tests.Controllers
             var response = (TerraformTemplateInstantiateResponseApiModel)((OkObjectResult)retried).Value!;
             Assert.AreSame(existing, response.Component);
             Assert.AreEqual(321, response.RequestId);
-            _requestService.Received(1).CreateRequest(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>());
+            await _requestService.Received(1).CreateRequestAsync(Arg.Any<RequestDto>(), Arg.Any<ClaimsPrincipal>(), Arg.Any<CancellationToken>());
             _manageProjects.DidNotReceiveWithAnyArgs().CreateComponent(default!, default, default, default!);
         }
 
@@ -1165,7 +1218,7 @@ namespace Dorc.Api.Tests.Controllers
                 "A same-named catalog component of a different version is not reusable and returns 409.");
             _manageProjects.DidNotReceiveWithAnyArgs()
                 .CreateComponent(default!, default, default, default!);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [TestMethod]
@@ -1309,6 +1362,21 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual(TerraformParameterResolutionStatus.Missing, byName["location"].Status,
                 "Sensitive inputs are never suggested even when a rule matches the name.");
             Assert.IsNull(byName["location"].SuggestedValue);
+
+            _projects.GetComponentsForProject(ProjectId).Returns(new List<ComponentApiModel>
+            {
+                new()
+                {
+                    ComponentId = 101,
+                    ComponentName = "OrdersTopic",
+                    TerraformSourceType = TerraformSourceType.Catalog,
+                    TerraformTemplateName = TemplateName,
+                    TerraformTemplateVersion = TemplateVersion
+                }
+            });
+            var withCompResult = await _controller.ResolveTemplateInputs(
+                TemplateName, TemplateVersion, ProjectId, EnvName, CancellationToken.None, componentId: 101);
+            Assert.IsInstanceOfType<OkObjectResult>(withCompResult);
         }
 
         [TestMethod]
@@ -1375,7 +1443,7 @@ namespace Dorc.Api.Tests.Controllers
             Assert.AreEqual(92, ((TerraformTemplateInstantiateResponseApiModel)((OkObjectResult)response).Value!).RequestId);
             _parameterValidator.DidNotReceiveWithAnyArgs().Validate(default!, default!);
             _manageProjects.DidNotReceiveWithAnyArgs().CreateCatalogComponent(default!, default, default, default);
-            _requestService.DidNotReceiveWithAnyArgs().CreateRequest(default!, default!);
+            await _requestService.DidNotReceiveWithAnyArgs().CreateRequestAsync(default!, default!, default);
         }
 
         [TestMethod]

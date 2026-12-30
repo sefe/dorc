@@ -1,3 +1,4 @@
+using Dorc.Api.Ephemeral;
 using Dorc.Api.Interfaces;
 using Dorc.Api.Properties;
 using Dorc.Core;
@@ -5,6 +6,8 @@ using Dorc.Core.Account;
 using Dorc.Core.BuildServer;
 using Dorc.Core.Configuration;
 using Dorc.Core.Interfaces;
+using Dorc.Core.Terraform;
+using Dorc.Terraform.Catalog;
 using Lamar;
 using System.DirectoryServices;
 using System.Runtime.Versioning;
@@ -53,6 +56,23 @@ namespace Dorc.Api.Services
             For<IManageUsers>().Use<ManageUsers>();
             For<IEnvironmentMapper>().Use<EnvironmentMapper>();
             For<IAccountExistenceChecker>().Use<AccountExistenceChecker>().Scoped();
+
+            For<IDeploymentRequestDetailSerializer>().Use<DeploymentRequestDetailSerializer>().Singleton();
+            For<IEphemeralTeardownPlanner>().Use<EphemeralTeardownPlanner>();
+            For<IEphemeralRequestActivityReader>().Use<EphemeralRequestActivityReader>().Scoped();
+            For<IParameterValidator>().Use<ParameterValidator>().Singleton();
+            For<IEphemeralAccessAuthorizer>().Use<EphemeralAccessAuthorizer>();
+            For<IEphemeralParameterResolver>().Use<EphemeralParameterResolver>();
+            For<IEphemeralRequestSubmitter>().Use<EphemeralRequestSubmitter>();
+            For<IEphemeralBlueprintStore>().Use<EphemeralBlueprintStore>();
+            For<IEphemeralBlueprintPortability>().Use<EphemeralBlueprintPortability>();
+            For<IEphemeralBlueprintCapture>().Use<EphemeralBlueprintCapture>();
+            For<IEphemeralProvisionPlanBuilder>().Use<EphemeralProvisionPlanBuilder>();
+            For<IEphemeralCatalogSchemaProvider>().Use<EphemeralCatalogSchemaProvider>();
+            For<IEphemeralEnvironmentProvisioner>().Use<EphemeralEnvironmentProvisioner>();
+            For<IEphemeralTeardownCoordinator>().Use<EphemeralTeardownCoordinator>();
+            For<IEphemeralTtlCoordinator>().Use<EphemeralTtlCoordinator>();
+            For<DeploymentPlans.IDeploymentPlanCoordinator>().Use<DeploymentPlans.DeploymentPlanCoordinator>();
         }
     }
 }

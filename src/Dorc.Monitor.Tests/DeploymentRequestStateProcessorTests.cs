@@ -1534,8 +1534,12 @@ namespace Dorc.Monitor.Tests
             CancellationToken capturedToken = default;
             var mockPendingProcessor = Substitute.For<IPendingRequestProcessor>();
             mockPendingProcessor
-                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
-                .Do(ci => capturedToken = ci.Arg<CancellationToken>());
+                .ExecuteAsync(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>())
+                .Returns(ci =>
+                {
+                    capturedToken = ci.Arg<CancellationToken>();
+                    return Task.CompletedTask;
+                });
             mockServiceProvider.GetService(typeof(IPendingRequestProcessor)).Returns(mockPendingProcessor);
 
             var monitorCts = new CancellationTokenSource();
@@ -1574,8 +1578,12 @@ namespace Dorc.Monitor.Tests
             CancellationToken capturedToken = default;
             var mockPendingProcessor = Substitute.For<IPendingRequestProcessor>();
             mockPendingProcessor
-                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
-                .Do(ci => capturedToken = ci.Arg<CancellationToken>());
+                .ExecuteAsync(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>())
+                .Returns(ci =>
+                {
+                    capturedToken = ci.Arg<CancellationToken>();
+                    return Task.CompletedTask;
+                });
             mockServiceProvider.GetService(typeof(IPendingRequestProcessor)).Returns(mockPendingProcessor);
 
             var monitorCts = new CancellationTokenSource();
@@ -1616,12 +1624,12 @@ namespace Dorc.Monitor.Tests
 
             var mockPendingProcessor = Substitute.For<IPendingRequestProcessor>();
             mockPendingProcessor
-                .When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
-                .Do(ci =>
+                .ExecuteAsync(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>())
+                .Returns(async ci =>
                 {
                     capturedToken = ci.Arg<CancellationToken>();
                     executionStarted.SetResult();
-                    releaseExecution.Task.GetAwaiter().GetResult(); // block until signalled
+                    await releaseExecution.Task;
                 });
             mockServiceProvider.GetService(typeof(IPendingRequestProcessor)).Returns(mockPendingProcessor);
 
@@ -1672,9 +1680,9 @@ namespace Dorc.Monitor.Tests
             var tasks = sut.ExecuteRequests(false, cancellationSources, monitorCts.Token);
             try { await Task.WhenAll(tasks); } catch (OperationCanceledException) { /* expected */ }
 
-            // Assert - the guard prevented Execute from being called
-            mockPendingProcessor.DidNotReceive()
-                .Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>());
+            // Assert - the guard prevented ExecuteAsync from being called
+            await mockPendingProcessor.DidNotReceive()
+                .ExecuteAsync(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>());
         }
 
         // =====================================================================

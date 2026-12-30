@@ -36,6 +36,17 @@ import { TreeNode } from './component-tree/TreeNode';
 import { SuccessfulDeployNotification } from './notifications/successful-deploy-notification';
 import { HegsJsonViewer } from '../hegs-json-viewer';
 import { dorcApiConfiguration } from '../../services/dorc-api-configuration';
+import {
+  assessProjectArtifactSupport,
+  assessSelectedArtifactRequirement,
+  DeploymentArtifactMode,
+  executeDeploymentPlan,
+  fetchProjectDeploymentCatalog,
+  ProjectArtifactSupport,
+  ProjectStackProfile,
+  SelectedArtifactAssessment,
+  shouldShowBuildControls
+} from './deployment-plan-client';
 
 type ConfirmDialogWithOverlay = HTMLElement & {
   _overlayElement?: HTMLElement;
@@ -55,7 +66,29 @@ export class DeployEnv extends LitElement {
     this._project = value;
     this.requestUpdate('project', oldValue);
 
-    if (oldValue !== this._project) this.loadBuildDefinitions();
+    if (oldValue !== this._project) {
+      this.loadBuildDefinitions();
+      this.loadStackProfiles();
+    }
+  }
+
+  private loadStackProfiles() {
+    this.stackProfiles = [];
+    this.selectedProfileId = '';
+    const projectId = this._project?.ProjectId;
+    if (!projectId) {
+      return;
+    }
+    fetchProjectDeploymentCatalog(projectId)
+      .then(catalog => {
+        if (this._project?.ProjectId !== projectId) return;
+        this.stackProfiles = (catalog.Profiles ?? []).filter(
+          p => p.ComponentNames && p.ComponentNames.length > 0
+        );
+      })
+      .catch(() => {
+        // Non-blocking: fall back to manual component tree selection.
+      });
   }
 
   private get isGitHubProject(): boolean {
@@ -97,6 +130,18 @@ export class DeployEnv extends LitElement {
   dialogOpened = false;
 
   @state() private requestedDeployment: RequestStatusDto | undefined;
+  @state() private stackProfiles: ProjectStackProfile[] = [];
+  @state() private selectedProfileId = '';
+  @state() private artifactAssessment: SelectedArtifactAssessment =
+    assessSelectedArtifactRequirement([]);
+
+  @state() private projectArtifactSupport: ProjectArtifactSupport = {
+    hasRequiredBuild: false,
+    hasOptionalBuild: false,
+    shouldFetchBuildDefinitions: false,
+    suppressMissingBuildDefinitionsError: true
+  };
+  private useUnifiedPlanSubmit = false;
 
   static get styles() {
     return css`
@@ -298,10 +343,54 @@ export class DeployEnv extends LitElement {
         <a
           class="catalog-callout__link"
           href=${`/module-catalog?project=${encodeURIComponent(this.project?.ProjectName ?? '')}&environment=${encodeURIComponent(this.envName)}`}
-          >Open module catalog</a
+          >Open Catalog</a
         >
       </div>
-      <div class="build-defs-section" ?hidden="${this.isFolderProject}">
+      ${this.stackProfiles.length > 0
+        ? html`
+            <div class="combo-row" style="max-width: 600px; margin-left: 10px;">
+              <vaadin-combo-box
+                id="stack-profile"
+                style="flex: 1;"
+                label="Stack Profile (Optional)"
+                placeholder="Select a preset (Full Stack, Bundle, or Policy)"
+                .items="${this.stackProfiles}"
+                item-label-path="Name"
+                item-value-path="Id"
+                .value="${this.selectedProfileId}"
+                clear-button-visible
+                @value-changed="${this._stackProfileChanged}"
+              ></vaadin-combo-box>
+            </div>
+          `
+        : ''}
+      ${this.artifactAssessment.anySelected &&
+      !this.artifactAssessment.requiresBuildArtifact
+        ? html`
+            <div
+              class="catalog-callout"
+              data-testid="artifact-optional-notice"
+              style="border-left-color: var(--lumo-success-color);"
+            >
+              <vaadin-icon icon="dorc:check"></vaadin-icon>
+              <div class="catalog-callout__text">
+                <strong>No build artifact required.</strong>
+                ${this.artifactAssessment.summaryText}
+              </div>
+            </div>
+          `
+        : ''}
+      <div
+        class="build-defs-section"
+        ?hidden="${this.isFolderProject ||
+        !shouldShowBuildControls(
+          this.projectArtifactSupport,
+          this.artifactAssessment,
+          this.buildDefinitions.length,
+          this.buildDefsLoading,
+          this.isFolderProject
+        )}"
+      >
         <div class="combo-row">
           <vaadin-combo-box
             id="build-defs"
@@ -341,7 +430,17 @@ export class DeployEnv extends LitElement {
           }
         </div>
       </div>
-      <div class="folder-artifacts-section" ?hidden="${!this.isFolderProject}">
+      <div
+        class="folder-artifacts-section"
+        ?hidden="${!this.isFolderProject ||
+        !shouldShowBuildControls(
+          this.projectArtifactSupport,
+          this.artifactAssessment,
+          this.buildDefinitions.length,
+          this.buildDefsLoading,
+          this.isFolderProject
+        )}"
+      >
         <vaadin-combo-box
           id="folders"
           style="flex: 1;"
@@ -363,7 +462,12 @@ export class DeployEnv extends LitElement {
         summary="Components"
         style="border-top: 6px solid var(--dorc-link-color); background-color: var(--dorc-bg-secondary); padding-left: 4px; padding-left: 10px"
       >
-        <hegs-tree id="hegs-tree" .data="${this.data}"></hegs-tree>
+        <hegs-tree
+          id="hegs-tree"
+          .data="${this.data}"
+          @click="${this.refreshArtifactAssessment}"
+          @change="${this.refreshArtifactAssessment}"
+        ></hegs-tree>
       </vaadin-details>
       <vaadin-details
         closed
@@ -610,8 +714,22 @@ export class DeployEnv extends LitElement {
           if (hegsTree) {
             hegsTree.componentsLoading = false;
           }
+          this.projectArtifactSupport = assessProjectArtifactSupport(this.data);
+          this.updateComplete.then(() => this.refreshArtifactAssessment());
+          const projectId = this._project?.ProjectId ?? 0;
+          if (this.projectArtifactSupport.shouldFetchBuildDefinitions) {
+            this.fetchBuildDefinitions(projectId);
+          } else {
+            this.buildDefsLoading = false;
+            this.buildsLoading = false;
+            this.lastProjectIdBuildDefs = projectId;
+          }
         },
-        (err: any) => console.error(err),
+        (err: any) => {
+          console.error(err);
+          this.buildDefsLoading = false;
+          this.buildsLoading = false;
+        },
         () => console.log('done loading project components')
       );
   }
@@ -665,9 +783,43 @@ export class DeployEnv extends LitElement {
       parentId: deploy.ParentId ?? 0,
       checked: false,
       indeterminate: false,
-      disabled: deploy.IsEnabled === false
+      disabled: deploy.IsEnabled === false,
+      componentType: (deploy as DeployComponentDto & { ComponentType?: string })
+        .ComponentType,
+      terraformSourceType: (
+        deploy as DeployComponentDto & { TerraformSourceType?: string }
+      ).TerraformSourceType,
+      artifactMode: (
+        deploy as DeployComponentDto & {
+          ArtifactMode?: DeploymentArtifactMode;
+        }
+      ).ArtifactMode
     };
     return child;
+  }
+
+  private refreshArtifactAssessment = () => {
+    const hegsTree = this.shadowRoot?.getElementById('hegs-tree') as
+      | HegsTree
+      | null;
+    if (!hegsTree) {
+      return;
+    }
+    const checked = hegsTree.getCheckedComponents().map(e => e.data);
+    this.artifactAssessment = assessSelectedArtifactRequirement(checked);
+  };
+
+  private _stackProfileChanged(e: CustomEvent) {
+    const profileId = (e.detail as { value?: string })?.value ?? '';
+    this.selectedProfileId = profileId;
+    if (!profileId || !this.data?.length) {
+      return;
+    }
+    const profile = this.stackProfiles.find(p => p.Id === profileId);
+    if (profile && profile.ComponentNames.length > 0) {
+      this.applyBundleComponentSelection(profile.ComponentNames);
+      this.updateComplete.then(() => this.refreshArtifactAssessment());
+    }
   }
 
   private AddOverrideProperty() {
@@ -870,26 +1022,24 @@ export class DeployEnv extends LitElement {
 
     const checkedElems = hegsTree.getCheckedComponents();
     const components = checkedElems.map(e => e.data.name);
+    const assessment = assessSelectedArtifactRequirement(
+      checkedElems.map(e => e.data)
+    );
+    this.artifactAssessment = assessment;
 
-    // (v1 partial): the deploy-page's source-type awareness requires
-    // DeployComponentDto + TreeNode to carry TerraformSourceType, which
-    // isn't in v1. Catalog-only deployments via the deploy page therefore
-    // still require the user to supply a (dummy) build artifact today; the
-    // artifact is unused for Catalog components at runtime because the
-    // runner's CatalogReferenceCodeSourceProvider resolves source from the
-    // manifest. Wizard remains the canonical entry point for
-    // first-time catalog deployments. v2 will extend the DTO + TreeNode.
+    const resolvedBuildUrl = this.isFolderProject
+      ? this.selectedBuild
+        ? `${folder}/${this.selectedBuild}`
+        : undefined
+      : this.selectedBuildId;
 
-    this.req = { requestDto: {} };
     this.req = {
       requestDto: {
         Project: this.project.ProjectName,
         Environment: this.envName,
-        BuildUrl: this.isFolderProject
-          ? `${folder}/${this.selectedBuild}`
-          : this.selectedBuildId,
-        BuildText: this.buildDef,
-        BuildNum: this.selectedBuild,
+        BuildUrl: resolvedBuildUrl,
+        BuildText: this.buildDef || undefined,
+        BuildNum: this.selectedBuild || undefined,
         RequestProperties: this.propertyOverrides,
         Components: components
       }
@@ -911,19 +1061,22 @@ export class DeployEnv extends LitElement {
       return false;
     }
 
-    if (
-      this.req.requestDto?.BuildUrl === '' ||
-      this.req.requestDto?.BuildUrl === undefined
-    ) {
-      if (alertUser) alert('Please select a build for deployment!');
-      return false;
-    }
-
     if (this.req.requestDto?.Components?.length === 0) {
       if (alertUser)
         alert('Please select at least one component for deployment!');
       return false;
     }
+
+    const hasBuild =
+      this.req.requestDto?.BuildUrl !== '' &&
+      this.req.requestDto?.BuildUrl !== undefined;
+
+    if (!hasBuild && assessment.requiresBuildArtifact) {
+      if (alertUser) alert('Please select a build for deployment!');
+      return false;
+    }
+
+    this.useUnifiedPlanSubmit = !hasBuild;
 
     const jsonViewer = this.shadowRoot?.getElementById(
       'jsonviewer'
@@ -939,6 +1092,45 @@ export class DeployEnv extends LitElement {
   startDeployment() {
     this.ErrorMessage = '';
     this.deploymentStarting = true;
+
+    if (this.useUnifiedPlanSubmit && this.req?.requestDto) {
+      const dto = this.req.requestDto;
+      executeDeploymentPlan({
+        Project: dto.Project ?? '',
+        TargetMode: 'ExistingEnvironment',
+        Environment: dto.Environment ?? '',
+        Components: dto.Components ?? [],
+        RequestProperties: dto.RequestProperties ?? []
+      })
+        .then(result => {
+          this.requestedDeployment = {
+            Id: result.RequestId,
+            Status: result.Status
+          };
+          const not = new SuccessfulDeployNotification();
+          not.setAttribute('envName', this.envName);
+          not.setAttribute('selectedBuild', result.EffectiveArtifactMode);
+          not.setAttribute(
+            'requestedDeploymentId',
+            result.RequestId?.toString() ?? ''
+          );
+          this.shadowRoot?.appendChild(not);
+          not.open();
+          this.lastDeploymentId = result.RequestId ?? 0;
+          this.deploymentStarting = false;
+          const tree = this.shadowRoot?.getElementById('hegs-tree') as HegsTree;
+          if (tree) {
+            tree.ResetCheckedStates();
+          }
+        })
+        .catch(err => {
+          this.ErrorMessage =
+            err instanceof Error ? err.message : String(err);
+          this.deploymentStarting = false;
+        });
+      return;
+    }
+
     const api = new RequestApi(dorcApiConfiguration);
     api.requestPost(this.req).subscribe({
       next: (data: RequestStatusDto) => {
@@ -972,10 +1164,8 @@ export class DeployEnv extends LitElement {
   }
 
   private loadBuildDefinitions() {
-    if (
-      this._project !== undefined &&
-      this.lastProjectIdBuildDefs !== this._project
-    ) {
+    const projectId = this._project?.ProjectId ?? 0;
+    if (this._project !== undefined && this.lastProjectIdBuildDefs !== projectId) {
       this.clearComboboxSelectedItem('build-defs');
       this.clearComboboxSelectedItem('builds');
       this.clearComboboxSelectedItem('folders');
@@ -983,37 +1173,52 @@ export class DeployEnv extends LitElement {
       this.builds = [];
       this.buildDefinitions = [];
       this.buildDefsLoading = true;
+      this.getProjectComponents();
+    }
+  }
 
-      const reqApi = new RequestApi(dorcApiConfiguration);
-      reqApi
-        .requestBuildDefinitionsGet({ projectId: this._project.ProjectId ?? 0 })
-        .subscribe({
-          next: (data: DeployArtefactDto[]) => {
-            this.setBuildDefinitions(data);
-            this.lastProjectIdBuildDefs = this._project?.ProjectId ?? 0;
-          },
-          error: (err: any) => {
+  private fetchBuildDefinitions(projectId: number) {
+    if (!projectId) {
+      this.buildDefsLoading = false;
+      this.buildsLoading = false;
+      return;
+    }
+
+    const reqApi = new RequestApi(dorcApiConfiguration);
+    reqApi
+      .requestBuildDefinitionsGet({ projectId })
+      .subscribe({
+        next: (data: DeployArtefactDto[]) => {
+          this.setBuildDefinitions(data);
+          this.lastProjectIdBuildDefs = projectId;
+        },
+        error: (err: any) => {
+          const message =
+            err.response?.ExceptionMessage ??
+            err.response?.Message ??
+            (typeof err.response === 'string'
+              ? err.response
+              : 'An unexpected error occurred');
+
+          if (this.projectArtifactSupport.suppressMissingBuildDefinitionsError) {
+            console.info(
+              'Build definitions unavailable for artifact-optional project:',
+              message
+            );
+            this.lastProjectIdBuildDefs = projectId;
+          } else {
             console.error(err);
-
-            const message =
-              err.response?.ExceptionMessage ??
-              err.response?.Message ??
-              (typeof err.response === 'string'
-                ? err.response
-                : 'An unexpected error occurred');
-
             const notification = new ErrorNotification();
             notification.setAttribute('errorMessage', message);
 
             this.shadowRoot?.appendChild(notification);
             notification.open();
-            this.buildDefsLoading = false;
-            this.buildsLoading = false;
-          },
-          complete: () => console.log('done loading build definitions')
-        });
-      this.getProjectComponents();
-    }
+          }
+          this.buildDefsLoading = false;
+          this.buildsLoading = false;
+        },
+        complete: () => console.log('done loading build definitions')
+      });
   }
 
   private clearComboboxSelectedItem(comboName: string) {

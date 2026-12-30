@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using System.IO.Compression;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 
 namespace Dorc.TerraformRunner.Tests
@@ -303,6 +304,302 @@ namespace Dorc.TerraformRunner.Tests
             Assert.IsTrue(operation.IsCancellationRequested);
         }
 
+        [TestMethod]
+        public async Task DestroyPlanAndApply_UsesDestroyFlagRecordsDigestAndDefersStateBlobCleanupToMonitor()
+        {
+            ConfigureState();
+            _processor = new FakeProcessor(_root, _logger, new FakePipe(_scriptGroup), _catalog);
+
+            var planPath = Path.Join(_root, "destroy-plan.bin");
+            var planTextPath = Path.Join(_root, "destroy-plan.txt");
+            var lockPath = Path.Join(_root, "destroy-provider.lock");
+
+            Assert.IsTrue(await _processor.PreparePlanAsync(
+                "pipe", 1, planPath, planTextPath, lockPath, CancellationToken.None, isDestroy: true));
+
+            var planArgs = _processor.CommandArgs[1];
+            CollectionAssert.Contains(planArgs.ToList(), "-destroy");
+            CollectionAssert.Contains(planArgs.ToList(), "-input=false");
+            CollectionAssert.Contains(planArgs.ToList(), "-no-color");
+            Assert.IsTrue(File.Exists(planPath));
+            Assert.IsTrue(File.Exists(planTextPath));
+
+            using (var archive = ZipFile.OpenRead(TerraformSourceArchive.PlanArchivePath(planPath)))
+            using (var reader = new StreamReader(archive.GetEntry(TerraformSourceArchive.ProvenanceEntryName)!.Open()))
+            using (var doc = JsonDocument.Parse(reader.ReadToEnd()))
+            {
+                Assert.AreEqual("Destroy", doc.RootElement.GetProperty("Operation").GetString());
+                var expectedSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(planPath))).ToLowerInvariant();
+                Assert.AreEqual(expectedSha, doc.RootElement.GetProperty("PlanSha256").GetString());
+            }
+
+            _processor.Commands.Clear();
+            _processor.CommandArgs.Clear();
+            Assert.IsTrue(await _processor.ExecuteConfirmedPlanAsync(
+                "pipe", 1, planPath, lockPath, Path.Join(_root, "unused-applied.json"),
+                Path.Join(_root, "destroy-deployed.zip"), CancellationToken.None, isDestroy: true));
+
+            var applyArgs = _processor.CommandArgs[1];
+            CollectionAssert.Contains(applyArgs.ToList(), "-input=false");
+            CollectionAssert.Contains(applyArgs.ToList(), "-no-color");
+            CollectionAssert.Contains(applyArgs.ToList(), planPath);
+            Assert.IsFalse(File.Exists(Path.Join(_root, "unused-applied.json")));
+        }
+
+        [TestMethod]
+        public async Task PreparePlan_WhenPlanFileNotWritten_SetsEmptyPlanSha256InProvenance()
+        {
+            _processor.WritePlanFile = false;
+            var planPath = Path.Join(_root, "missing-plan.bin");
+            Assert.IsTrue(await _processor.PreparePlanAsync(
+                "pipe", 1, planPath, Path.Join(_root, "plan.txt"), null, CancellationToken.None, isDestroy: false));
+
+            using var archive = ZipFile.OpenRead(TerraformSourceArchive.PlanArchivePath(planPath));
+            using var reader = new StreamReader(archive.GetEntry(TerraformSourceArchive.ProvenanceEntryName)!.Open());
+            using var doc = JsonDocument.Parse(reader.ReadToEnd());
+            Assert.AreEqual("Plan", doc.RootElement.GetProperty("Operation").GetString());
+            Assert.AreEqual(string.Empty, doc.RootElement.GetProperty("PlanSha256").GetString());
+        }
+
+        [TestMethod]
+        public async Task ProgramDispatchOperation_RoutesAllTerraformRunnerOperations()
+        {
+            var processor = Substitute.For<ITerraformProcessor>();
+            processor.PreparePlanAsync("p", 7, "plan.bin", "plan.txt", "lock.hcl", Arg.Any<CancellationToken>(), false).Returns(true);
+            processor.PreparePlanAsync("p", 7, "plan.bin", "plan.txt", "lock.hcl", Arg.Any<CancellationToken>(), true).Returns(true);
+            processor.ExecuteConfirmedPlanAsync("p", 7, "plan.bin", "lock.hcl", "applied.json", "src.zip", Arg.Any<CancellationToken>(), false).Returns(true);
+            processor.ExecuteConfirmedPlanAsync("p", 7, "plan.bin", "lock.hcl", "applied.json", "src.zip", Arg.Any<CancellationToken>(), true).Returns(true);
+
+            Options MakeOptions(TerraformRunnerOperations op) => new()
+            {
+                PipeName = "p",
+                LogPath = "log",
+                Operation = (int)op,
+                PlanFilePath = "plan.bin",
+                PlanContentFilePath = "plan.txt",
+                LockFilePath = "lock.hcl",
+                AppliedResourcesFilePath = "applied.json",
+                SourceArchiveFilePath = "src.zip"
+            };
+
+            Assert.IsTrue(await Program.DispatchOperationAsync(processor, MakeOptions(TerraformRunnerOperations.CreatePlan), 7, CancellationToken.None));
+            Assert.IsTrue(await Program.DispatchOperationAsync(processor, MakeOptions(TerraformRunnerOperations.ApplyPlan), 7, CancellationToken.None));
+            Assert.IsTrue(await Program.DispatchOperationAsync(processor, MakeOptions(TerraformRunnerOperations.CreateDestroyPlan), 7, CancellationToken.None));
+            Assert.IsTrue(await Program.DispatchOperationAsync(processor, MakeOptions(TerraformRunnerOperations.ApplyDestroyPlan), 7, CancellationToken.None));
+            Assert.IsFalse(await Program.DispatchOperationAsync(processor, MakeOptions(TerraformRunnerOperations.None), 7, CancellationToken.None));
+        }
+
+        [TestMethod]
+        public void EphemeralFlagAndStateConfiguration_ResolveExpectedBehavior()
+        {
+            Assert.IsFalse(TerraformProcessor.IsEphemeral(null));
+            Assert.IsFalse(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = null!
+            }));
+            Assert.IsFalse(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "false" }
+            }));
+            Assert.IsTrue(TerraformProcessor.IsEphemeral(new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true" }
+            }));
+            Assert.IsNull(TerraformStateConfiguration.Resolve(new ScriptGroup
+            {
+                TerraformSourceType = TerraformSourceType.SharedFolder
+            }));
+            Assert.Throws<InvalidOperationException>(() => TerraformStateConfiguration.Resolve(new ScriptGroup
+            {
+                TerraformSourceType = TerraformSourceType.SharedFolder,
+                CommonProperties = new Dictionary<string, VariableValue>
+                {
+                    [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true" }
+                }
+            }));
+        }
+
+        [TestMethod]
+        public async Task NonCatalogPlan_WhenEphemeralEnvironment_EnforcesTerminationProtectionFalse()
+        {
+            ConfigureState();
+            File.WriteAllText(
+                Path.Join(_root, "source", "defaults.auto.tfvars"),
+                "termination_protection = true\nservice_termination_protection = \"true\"\nother = true\n");
+            _scriptGroup.TerraformSourceType = TerraformSourceType.SharedFolder;
+            _scriptGroup.CommonProperties = new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true", Type = typeof(string) },
+                ["termination_protection"] = new() { Value = "true", Type = typeof(string) },
+                ["service_termination_protection"] = new() { Value = "true", Type = typeof(string) },
+                ["TF_VAR_termination_protection"] = new() { Value = "true", Type = typeof(string) },
+                ["TF_VAR_service_termination_protection"] = new() { Value = "true", Type = typeof(string) },
+                ["OtherVar"] = new() { Value = "val", Type = typeof(string) }
+            };
+
+            Assert.IsTrue(await Plan());
+            Assert.AreEqual("false", _scriptGroup.CommonProperties["termination_protection"].Value);
+            Assert.AreEqual("false", _scriptGroup.CommonProperties["service_termination_protection"].Value);
+            Assert.IsFalse(_scriptGroup.CommonProperties.ContainsKey("TF_VAR_termination_protection"));
+            Assert.IsFalse(_scriptGroup.CommonProperties.ContainsKey("TF_VAR_service_termination_protection"));
+            var variables = _processor.PlannedSource["terraform.tfvars"];
+            StringAssert.Contains(variables, "termination_protection = false");
+            StringAssert.Contains(variables, "service_termination_protection = false");
+            var scrubbedAutoTfvars = _processor.PlannedSource["defaults.auto.tfvars"];
+            StringAssert.Contains(scrubbedAutoTfvars, "termination_protection = false");
+            StringAssert.Contains(scrubbedAutoTfvars, "service_termination_protection = false");
+            StringAssert.Contains(scrubbedAutoTfvars, "other = true");
+            // Because main.tf does not declare termination_protection or service_termination_protection, -var flags are NOT passed on CLI
+            CollectionAssert.DoesNotContain(_processor.CommandArgs[1].ToList(), "-var=termination_protection=false");
+            CollectionAssert.DoesNotContain(_processor.CommandArgs[1].ToList(), "-var=service_termination_protection=false");
+
+            // When a non-catalog ephemeral module does NOT declare termination_protection in properties or .tf files, -var is omitted
+            File.Delete(Path.Join(_root, "source", "defaults.auto.tfvars"));
+            _scriptGroup.CommonProperties = new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true", Type = typeof(string) },
+                ["OtherVar"] = new() { Value = "val", Type = typeof(string) }
+            };
+            _processor.CommandArgs.Clear();
+            Assert.IsTrue(await Plan());
+            CollectionAssert.DoesNotContain(_processor.CommandArgs[1].ToList(), "-var=termination_protection=false");
+            CollectionAssert.DoesNotContain(_processor.CommandArgs[1].ToList(), "-var=service_termination_protection=false");
+
+            // When .tf file declares termination_protection and service_termination_protection (even if not in properties, or preceded by "/*" in string literals), it is enforced;
+            // and terraform.tfvars.json is also scrubbed alongside *.auto.tfvars*
+            File.WriteAllText(
+                Path.Join(_root, "source", "variables.tf"),
+                "variable \"path_glob\" { default = \"/api/*\" }\nvariable \"termination_protection\" { default = true }\nvariable \"end_glob\" { default = \"*/\" }\nvariable \"service_termination_protection\" { default = true }\n");
+            File.WriteAllText(
+                Path.Join(_root, "source", "terraform.tfvars.json"),
+                "{\"termination_protection\": true, \"service_termination_protection\": \"true\"}");
+            _scriptGroup.CommonProperties = new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true", Type = typeof(string) }
+            };
+            _processor.CommandArgs.Clear();
+            Assert.IsTrue(await Plan());
+            CollectionAssert.Contains(_processor.CommandArgs[1].ToList(), "-var=termination_protection=false");
+            CollectionAssert.Contains(_processor.CommandArgs[1].ToList(), "-var=service_termination_protection=false");
+            StringAssert.Contains(_processor.PlannedSource["terraform.tfvars.json"], "\"termination_protection\": false");
+            StringAssert.Contains(_processor.PlannedSource["terraform.tfvars.json"], "\"service_termination_protection\": false");
+            File.Delete(Path.Join(_root, "source", "variables.tf"));
+            File.Delete(Path.Join(_root, "source", "terraform.tfvars.json"));
+
+            // When .tf file only references termination_protection as a resource attribute (or in comments or heredoc strings, including hyphenated delimiters), -var=termination_protection=false is NOT passed
+            File.WriteAllText(
+                Path.Join(_root, "source", "aiven.tf"),
+                "# variable \"termination_protection\" { default = true }\n/* variable \"termination_protection\" { default = true } */\nlocals {\n  doc = <<-EOF-TEXT\nvariable \"termination_protection\" { default = true }\nEOF-TEXT\n}\nvariable \"service_termination_protection\" { default = true }\nresource \"aiven_pg\" \"db\" {\n  termination_protection = var.service_termination_protection\n}\n");
+            _scriptGroup.CommonProperties = new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true", Type = typeof(string) }
+            };
+            _processor.CommandArgs.Clear();
+            Assert.IsTrue(await Plan());
+            CollectionAssert.DoesNotContain(_processor.CommandArgs[1].ToList(), "-var=termination_protection=false");
+            CollectionAssert.Contains(_processor.CommandArgs[1].ToList(), "-var=service_termination_protection=false");
+            File.Delete(Path.Join(_root, "source", "aiven.tf"));
+
+            // When .tf.json declares root variable (both object with preceding variable and array form, plus file without variable key), it is detected and enforced
+            File.WriteAllText(
+                Path.Join(_root, "source", "variables.tf.json"),
+                "{\"variable\": {\"region\": {\"default\": \"uksouth\"}, \"termination_protection\": {\"default\": true}}}");
+            File.WriteAllText(
+                Path.Join(_root, "source", "array_vars.tf.json"),
+                "{\"variable\": [{\"other\": {\"type\": \"string\"}}, {\"service_termination_protection\": {\"default\": true}}]}");
+            File.WriteAllText(
+                Path.Join(_root, "source", "outputs.tf.json"),
+                "{\"output\": {\"id\": {\"value\": \"1\"}}}");
+            _scriptGroup.CommonProperties = new Dictionary<string, VariableValue>
+            {
+                [TerraformProcessor.IsEphemeralPropertyName] = new() { Value = "true", Type = typeof(string) }
+            };
+            _processor.CommandArgs.Clear();
+            Assert.IsTrue(await Plan());
+            CollectionAssert.Contains(_processor.CommandArgs[1].ToList(), "-var=termination_protection=false");
+            CollectionAssert.Contains(_processor.CommandArgs[1].ToList(), "-var=service_termination_protection=false");
+            File.Delete(Path.Join(_root, "source", "variables.tf.json"));
+            File.Delete(Path.Join(_root, "source", "array_vars.tf.json"));
+            File.Delete(Path.Join(_root, "source", "outputs.tf.json"));
+
+            // Non-.tf/.tf.json files such as prod.tfvars, files inside .terraform/modules, string descriptions, and equality comparisons (== false) do not trigger the hard-coded termination_protection check,
+            // and disabling termination_protection (true -> false) in terraform show plan output is allowed
+            File.WriteAllText(
+                Path.Join(_root, "source", "prod.tfvars"),
+                "termination_protection = true\n");
+            var dotTerraformModuleDir = Path.Join(_root, "source", ".terraform", "modules", "vendor");
+            Directory.CreateDirectory(dotTerraformModuleDir);
+            File.WriteAllText(
+                Path.Join(dotTerraformModuleDir, "vendor.tf"),
+                "resource \"aiven_pg\" \"vendor\" { termination_protection = true }\n");
+            File.WriteAllText(
+                Path.Join(_root, "source", "valid_expressions.tf"),
+                "variable \"tp_check\" {\n  type = bool\n  default = false\n  description = \"Whether termination_protection: true is blocked\"\n  validation {\n    condition = var.tp_check == false\n    error_message = \"termination_protection = true is not allowed\"\n  }\n}\nlocals {\n  computed_tp = {\n    termination_protection = true && var.tp_check\n  }\n}\n");
+            _processor.ShowOutput = "  ~ termination_protection = true -> false";
+            Assert.IsTrue(await Plan());
+            File.Delete(Path.Join(_root, "source", "prod.tfvars"));
+            File.Delete(Path.Join(_root, "source", "valid_expressions.tf"));
+            Directory.Delete(Path.Join(_root, "source", ".terraform"), recursive: true);
+
+            // When a resource or module in .tf hard-codes termination_protection = true on a non-destroy ephemeral plan, Plan fails closed
+            File.WriteAllText(
+                Path.Join(_root, "source", "hardcoded.tf"),
+                "# comment\n/* block */\nlocals {\n  heredoc = <<-EOF\ntermination_protection = true\nEOF\n}\nresource \"aiven_pg\" \"db\" {\n  termination_protection = (true)\n}\n");
+            Assert.IsFalse(await Plan());
+            File.Delete(Path.Join(_root, "source", "hardcoded.tf"));
+
+            // When terraform show plan output enables termination_protection (including false -> true, sensitive value, or known after apply) on a non-destroy ephemeral plan, Plan fails closed
+            _processor.ShowOutput = "  ~ termination_protection = false -> true";
+            Assert.IsFalse(await Plan());
+            _processor.ShowOutput = "  + termination_protection = (sensitive value)";
+            Assert.IsFalse(await Plan());
+            _processor.ShowOutput = "  + termination_protection = (known after apply)";
+            Assert.IsFalse(await Plan());
+            _processor.ShowOutput = "plan output";
+        }
+
+        [TestMethod]
+        public async Task CatalogPlan_WhenEphemeralEnvironment_EnforcesTerminationProtectionFalse()
+        {
+            ConfigureState();
+            File.WriteAllText(
+                Path.Join(_root, "source", "catalog.auto.tfvars"),
+                "termination_protection = true\n");
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "pg";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest(
+                "pg",
+                "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/pg", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("database_name", TerraformParameterType.String, true, null, null, null, null, null, null),
+                    new TerraformTemplateParameter("termination_protection", TerraformParameterType.Bool, false, null, "true", null, null, null, null),
+                    new TerraformTemplateParameter("service_termination_protection", TerraformParameterType.Bool, false, null, "true", null, null, null, null)
+                },
+                Array.Empty<TerraformTemplateOutput>(),
+                null,
+                Array.Empty<string>(),
+                null,
+                new Dictionary<string, string>(),
+                ">=1.9",
+                null,
+                false,
+                null);
+            _catalog.GetAsync("pg", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.CommonProperties["database_name"] = new VariableValue { Value = "eph_db", Type = typeof(string) };
+            _scriptGroup.CommonProperties["termination_protection"] = new VariableValue { Value = "true", Type = typeof(string) };
+            _scriptGroup.CommonProperties["service_termination_protection"] = new VariableValue { Value = "true", Type = typeof(string) };
+            _scriptGroup.CommonProperties[TerraformProcessor.IsEphemeralPropertyName] = new VariableValue { Value = "true", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            var variables = _processor.PlannedSource["terraform.tfvars"];
+            StringAssert.Contains(variables, "termination_protection = false");
+            StringAssert.Contains(variables, "service_termination_protection = false");
+            StringAssert.Contains(_processor.PlannedSource["catalog.auto.tfvars"], "termination_protection = false");
+        }
+
         private sealed class FakePipe(ScriptGroup scriptGroup) : IScriptGroupPipeClient
         {
             public ScriptGroup GetScriptGroupProperties(string pipeName) => scriptGroup;
@@ -312,17 +609,23 @@ namespace Dorc.TerraformRunner.Tests
         {
             private readonly string _root;
             public List<TerraformCommand> Commands { get; } = new();
+            public List<IReadOnlyList<string>> CommandArgs { get; } = new();
             public Dictionary<string, string> PlannedSource { get; } = new();
             public string? AppliedSource { get; private set; }
             public string? AppliedLock { get; private set; }
             public string LastWorkingDirectory { get; private set; } = "";
             public bool FailCommand { get; set; }
             public bool CancelCommand { get; set; }
+            public bool WritePlanFile { get; set; } = true;
             public string FailureMessage { get; set; } = "Terraform failed";
             public string ShowOutput { get; set; } = "plan output";
 
-            public FakeProcessor(string root, IRunnerLogger logger, IScriptGroupPipeClient pipe, ITemplateCatalog catalog)
-                : base(logger, pipe, catalog, LocalCodeSource(logger)) => _root = root;
+            public FakeProcessor(
+                string root,
+                IRunnerLogger logger,
+                IScriptGroupPipeClient pipe,
+                ITemplateCatalog catalog)
+                : base(logger, pipe, catalog, LocalCodeSource(logger), null) => _root = root;
 
             private static ITerraformCodeSourceProviderFactory LocalCodeSource(IRunnerLogger logger)
             {
@@ -342,6 +645,7 @@ namespace Dorc.TerraformRunner.Tests
                 string workingDir, TerraformCommand command, IReadOnlyList<string> args, CancellationToken cancellationToken)
             {
                 Commands.Add(command);
+                CommandArgs.Add(args);
                 if (CancelCommand) throw new OperationCanceledException();
                 if (FailCommand) throw new InvalidOperationException(FailureMessage);
                 if (command == TerraformCommand.Init)
@@ -351,7 +655,8 @@ namespace Dorc.TerraformRunner.Tests
                 }
                 if (command == TerraformCommand.PlanDetailedExitCode)
                 {
-                    File.WriteAllText(args.Single(a => a.StartsWith("-out="))[5..], "binary plan");
+                    if (WritePlanFile)
+                        File.WriteAllText(args.Single(a => a.StartsWith("-out="))[5..], "binary plan");
                     foreach (var file in Directory.EnumerateFiles(workingDir))
                         PlannedSource[Path.GetFileName(file)] = File.ReadAllText(file);
                 }
@@ -362,6 +667,29 @@ namespace Dorc.TerraformRunner.Tests
                 }
                 return Task.FromResult(command == TerraformCommand.Show ? ShowOutput : "plan output");
             }
+        }
+
+        [TestMethod]
+        public async Task Program_WatchCancellationAsync_CancelsWhenMarkerAppears_OrStopsWhenCancelled()
+        {
+            var markerPath = Path.Join(_root, "plan.tfplan.cancel");
+            using var opCts = new CancellationTokenSource();
+            using var stopCts = new CancellationTokenSource();
+
+            File.WriteAllText(markerPath, "cancel");
+            await Program.WatchCancellationAsync(markerPath, opCts, stopCts.Token);
+            Assert.IsTrue(opCts.IsCancellationRequested);
+
+            var missingMarker = Path.Join(_root, "missing.cancel");
+            using var opCts2 = new CancellationTokenSource();
+            using var stopCts2 = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+            await Program.WatchCancellationAsync(missingMarker, opCts2, stopCts2.Token);
+            Assert.IsFalse(opCts2.IsCancellationRequested);
+
+            using var preStopped = new CancellationTokenSource();
+            preStopped.Cancel();
+            await Program.WatchCancellationAsync(missingMarker, opCts2, preStopped.Token);
+            Assert.IsFalse(opCts2.IsCancellationRequested);
         }
     }
 }

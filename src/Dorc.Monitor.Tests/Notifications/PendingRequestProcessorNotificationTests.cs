@@ -66,6 +66,14 @@ namespace Dorc.Monitor.Tests.Notifications
             var mockGitHubArtifactDownloader = Substitute.For<IGitHubArtifactDownloader>();
             mockGitHubArtifactDownloader.IsGitHubArtifactUrl(Arg.Any<string>()).Returns(false);
 
+            var lifecycleFinalizer = new EphemeralLifecycleFinalizer(
+                NullLogger<EphemeralLifecycleFinalizer>.Instance,
+                mockEnvironmentsPersistentSource,
+                mockManageProjectsPersistentSource,
+                mockRequestsPersistentSource,
+                new DeploymentRequestDetailSerializer(),
+                new Dorc.Core.Terraform.EphemeralRequestActivityReader(mockRequestsPersistentSource));
+
             sut = new PendingRequestProcessor(
                 mockLoggerFactory,
                 mockComponentProcessor,
@@ -73,12 +81,12 @@ namespace Dorc.Monitor.Tests.Notifications
                 mockRequestsPersistentSource,
                 mockPropertyValuesPersistentSource,
                 mockEnvironmentsPersistentSource,
-                mockManageProjectsPersistentSource,
                 mockConfigValuesPersistentSource,
                 Substitute.For<IPropertyEvaluator>(),
                 mockEventsPublisher,
                 mockNotificationSink,
-                mockGitHubArtifactDownloader);
+                mockGitHubArtifactDownloader,
+                lifecycleFinalizer);
         }
 
         private static RequestToProcessDto CreateRequest(List<ComponentApiModel> components)
@@ -124,7 +132,7 @@ namespace Dorc.Monitor.Tests.Notifications
 
         private void SetupDeployResult(ComponentApiModel component, bool succeeds)
         {
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 component, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
@@ -133,7 +141,7 @@ namespace Dorc.Monitor.Tests.Notifications
         }
 
         [TestMethod]
-        public void Execute_AllComponentsSucceed_NotifiesExactlyOnceWithCompleted()
+        public async Task Execute_AllComponentsSucceed_NotifiesExactlyOnceWithCompleted()
         {
             var comp = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
             var components = new List<ComponentApiModel> { comp };
@@ -141,10 +149,10 @@ namespace Dorc.Monitor.Tests.Notifications
             SetupOrderedComponents(components);
             SetupDeployResult(comp, succeeds: true);
 
-            sut.Execute(dto, CancellationToken.None, NullLoggerFactory.Instance);
+            await sut.ExecuteAsync(dto, CancellationToken.None, NullLoggerFactory.Instance);
 
-            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
-            mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
+            await mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
+            await mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
                 dto.Request,
                 DeploymentRequestStatus.Completed.ToString(),
                 Arg.Any<DateTimeOffset>(),
@@ -152,7 +160,7 @@ namespace Dorc.Monitor.Tests.Notifications
         }
 
         [TestMethod]
-        public void Execute_ComponentFailsWithStopOnFailure_NotifiesExactlyOnceWithFailed()
+        public async Task Execute_ComponentFailsWithStopOnFailure_NotifiesExactlyOnceWithFailed()
         {
             var comp = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true, StopOnFailure = true };
             var components = new List<ComponentApiModel> { comp };
@@ -160,10 +168,10 @@ namespace Dorc.Monitor.Tests.Notifications
             SetupOrderedComponents(components);
             SetupDeployResult(comp, succeeds: false);
 
-            sut.Execute(dto, CancellationToken.None, NullLoggerFactory.Instance);
+            await sut.ExecuteAsync(dto, CancellationToken.None, NullLoggerFactory.Instance);
 
-            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
-            mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
+            await mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
+            await mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
                 dto.Request,
                 DeploymentRequestStatus.Failed.ToString(),
                 Arg.Any<DateTimeOffset>(),
@@ -171,15 +179,15 @@ namespace Dorc.Monitor.Tests.Notifications
         }
 
         [TestMethod]
-        public void Execute_NoComponents_NotifiesExactlyOnceWithCompleted()
+        public async Task Execute_NoComponents_NotifiesExactlyOnceWithCompleted()
         {
             var dto = CreateRequest(new List<ComponentApiModel>());
             SetupOrderedComponents(new List<ComponentApiModel>());
 
-            sut.Execute(dto, CancellationToken.None, NullLoggerFactory.Instance);
+            await sut.ExecuteAsync(dto, CancellationToken.None, NullLoggerFactory.Instance);
 
-            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
-            mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
+            await mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
+            await mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
                 dto.Request,
                 DeploymentRequestStatus.Completed.ToString(),
                 Arg.Any<DateTimeOffset>(),
@@ -188,12 +196,12 @@ namespace Dorc.Monitor.Tests.Notifications
 
         private void SetupCancelledDeployment(ComponentApiModel component, int switchResult)
         {
-            mockComponentProcessor.DeployComponent(
+            mockComponentProcessor.DeployComponentAsync(
                 component, Arg.Any<DeploymentResultApiModel>(),
                 Arg.Any<int>(), Arg.Any<bool>(), Arg.Any<int>(), Arg.Any<bool>(),
                 Arg.Any<string>(), Arg.Any<string>(),
                 Arg.Any<IDictionary<string, VariableValue>>(), Arg.Any<CancellationToken>())
-                .Returns(_ => throw new OperationCanceledException());
+                .Returns<Task<bool>>(_ => throw new OperationCanceledException());
 
             mockRequestsPersistentSource.GetRequest(100)
                 .Returns(new DeploymentRequestApiModel { Id = 100, Status = DeploymentRequestStatus.Cancelling.ToString() });
@@ -207,7 +215,7 @@ namespace Dorc.Monitor.Tests.Notifications
         }
 
         [TestMethod]
-        public void Execute_CancelledAndWinsTransition_NotifiesOnceWithCancelled()
+        public async Task Execute_CancelledAndWinsTransition_NotifiesOnceWithCancelled()
         {
             var comp = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
             var components = new List<ComponentApiModel> { comp };
@@ -215,10 +223,10 @@ namespace Dorc.Monitor.Tests.Notifications
             SetupOrderedComponents(components);
             SetupCancelledDeployment(comp, switchResult: 1);
 
-            sut.Execute(dto, CancellationToken.None, NullLoggerFactory.Instance);
+            await sut.ExecuteAsync(dto, CancellationToken.None, NullLoggerFactory.Instance);
 
-            mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
-            mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
+            await mockNotificationSink.ReceivedWithAnyArgs(1).NotifyRequestCompletedAsync(default!, default!, default, default);
+            await mockNotificationSink.Received(1).NotifyRequestCompletedAsync(
                 dto.Request,
                 DeploymentRequestStatus.Cancelled.ToString(),
                 Arg.Any<DateTimeOffset>(),
@@ -226,7 +234,7 @@ namespace Dorc.Monitor.Tests.Notifications
         }
 
         [TestMethod]
-        public void Execute_CancelledButLosesTransition_DoesNotNotify()
+        public async Task Execute_CancelledButLosesTransition_DoesNotNotify()
         {
             // The state processor (or another monitor) already claimed Cancelling -> Cancelled
             // and sent the DM; this processor must stay silent to avoid a duplicate.
@@ -236,13 +244,13 @@ namespace Dorc.Monitor.Tests.Notifications
             SetupOrderedComponents(components);
             SetupCancelledDeployment(comp, switchResult: 0);
 
-            sut.Execute(dto, CancellationToken.None, NullLoggerFactory.Instance);
+            await sut.ExecuteAsync(dto, CancellationToken.None, NullLoggerFactory.Instance);
 
-            mockNotificationSink.DidNotReceiveWithAnyArgs().NotifyRequestCompletedAsync(default!, default!, default, default);
+            await mockNotificationSink.DidNotReceiveWithAnyArgs().NotifyRequestCompletedAsync(default!, default!, default, default);
         }
 
         [TestMethod]
-        public void Execute_SinkReturnsFaultedTask_DoesNotAffectRequestCompletion()
+        public async Task Execute_SinkReturnsFaultedTask_DoesNotAffectRequestCompletion()
         {
             var comp = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
             var components = new List<ComponentApiModel> { comp };
@@ -253,7 +261,7 @@ namespace Dorc.Monitor.Tests.Notifications
             mockNotificationSink.NotifyRequestCompletedAsync(default!, default!, default, default)
                 .ReturnsForAnyArgs(Task.FromException(new InvalidOperationException("async sink failure")));
 
-            sut.Execute(dto, CancellationToken.None, NullLoggerFactory.Instance);
+            await sut.ExecuteAsync(dto, CancellationToken.None, NullLoggerFactory.Instance);
 
             mockRequestsPersistentSource.Received(1).SetRequestCompletionStatus(
                 100,
@@ -262,7 +270,7 @@ namespace Dorc.Monitor.Tests.Notifications
         }
 
         [TestMethod]
-        public void Execute_SinkThrowsSynchronously_DoesNotAffectRequestCompletion()
+        public async Task Execute_SinkThrowsSynchronously_DoesNotAffectRequestCompletion()
         {
             var comp = new ComponentApiModel { ComponentId = 1, ComponentName = "Comp1", IsEnabled = true };
             var components = new List<ComponentApiModel> { comp };
@@ -273,7 +281,7 @@ namespace Dorc.Monitor.Tests.Notifications
             mockNotificationSink.NotifyRequestCompletedAsync(default!, default!, default, default)
                 .ReturnsForAnyArgs(_ => throw new InvalidOperationException("sink blew up"));
 
-            sut.Execute(dto, CancellationToken.None, NullLoggerFactory.Instance);
+            await sut.ExecuteAsync(dto, CancellationToken.None, NullLoggerFactory.Instance);
 
             mockRequestsPersistentSource.Received(1).SetRequestCompletionStatus(
                 100,

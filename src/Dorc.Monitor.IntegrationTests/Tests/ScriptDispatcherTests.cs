@@ -25,7 +25,7 @@ namespace Dorc.Monitor.IntegrationTests.Tests;
 public class ScriptDispatcherTests : MonitorServiceTestBase
 {
     [TestMethod]
-    public void NamedPipeAndFileTransport_ExecutePowerShellScript_WithVariableInterpolationAndRedaction()
+    public async Task NamedPipeAndFileTransport_ExecutePowerShellScript_WithVariableInterpolationAndRedaction()
     {
         var ext = RandomNumberGenerator.GetHexString(6);
         var tempScriptDir = Path.Join(Path.GetTempPath(), $"dorc-ws3-scripts-{ext}");
@@ -63,7 +63,7 @@ Write-Information ""Deployed to $EndpointUrl with secret $ApiSecretKey""
 
             var reqModel = requestsSource.GetRequest(seeded.RequestId);
             var serializer = new DeploymentRequestDetailSerializer();
-            pendingProcessor.Execute(
+            await pendingProcessor.ExecuteAsync(
                 new RequestToProcessDto(reqModel, serializer.Deserialize(reqModel.RequestDetails)),
                 CancellationToken.None,
                 loggerFactory);
@@ -92,7 +92,7 @@ Write-Information ""Deployed to $EndpointUrl with secret $ApiSecretKey""
 
             var secondReqModel = requestsSource.GetRequest(secondRequestId);
             pendingProcessor = provider.GetRequiredService<IPendingRequestProcessor>();
-            pendingProcessor.Execute(
+            await pendingProcessor.ExecuteAsync(
                 new RequestToProcessDto(secondReqModel, serializer.Deserialize(secondReqModel.RequestDetails)),
                 CancellationToken.None,
                 loggerFactory);
@@ -111,7 +111,7 @@ throw ""Terminating failure leaking $ApiSecretKey""
             var thirdRequestId = CreatePinnedDeploymentRequest(seeded.ProjectName, seeded.ChildEnvName, seeded.ComponentName, tempScriptDir);
             var thirdReqModel = requestsSource.GetRequest(thirdRequestId);
             pendingProcessor = provider.GetRequiredService<IPendingRequestProcessor>();
-            pendingProcessor.Execute(
+            await pendingProcessor.ExecuteAsync(
                 new RequestToProcessDto(thirdReqModel, serializer.Deserialize(thirdReqModel.RequestDetails)),
                 CancellationToken.None,
                 loggerFactory);
@@ -168,7 +168,7 @@ throw ""Terminating failure leaking $ApiSecretKey""
             Dorc.PersistentData.Model.DeploymentRequest? req2 = null;
 
             var pendingMock = Substitute.For<IPendingRequestProcessor>();
-            pendingMock.When(p => p.Execute(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
+            pendingMock.When(p => p.ExecuteAsync(Arg.Any<RequestToProcessDto>(), Arg.Any<CancellationToken>(), Arg.Any<ILoggerFactory>()))
                 .Do(callInfo =>
                 {
                     var dto = callInfo.Arg<RequestToProcessDto>();

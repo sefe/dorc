@@ -14,6 +14,11 @@ namespace Dorc.Core.VariableResolution
                 variableResolver.LoadProperties();
             }
 
+            return Evaluate(variableResolver.GetPropertyValue, value);
+        }
+
+        public VariableValue? Evaluate(Func<string, VariableValue?> resolveVariable, string value)
+        {
             if (value == null) return null;
 
             var list = new List<VariableValue?>();
@@ -28,7 +33,7 @@ namespace Dorc.Core.VariableResolution
                             break;
                         case PropertyToken _:
                             {
-                                var propertyValue = variableResolver.GetPropertyValue(token.Value);
+                                var propertyValue = resolveVariable(token.Value);
                                 if (propertyValue == null)
                                     return new VariableValue { Value = value, Type = value.GetType() };
 
@@ -39,7 +44,7 @@ namespace Dorc.Core.VariableResolution
             }
             catch
             {
-                return new VariableValue { Value = value, Type = value.GetType() }; ;
+                return new VariableValue { Value = value, Type = value.GetType() };
             }
 
             if (list.Count == 1) return list[0];
@@ -48,13 +53,13 @@ namespace Dorc.Core.VariableResolution
 
             foreach (var item in list)
             {
-                if (item.Value is string[] stringItems)
+                if (item?.Value is string[] stringItems)
                 {
                     evaluated.Append(string.Join(",", stringItems));
                 }
                 else
                 {
-                    evaluated.Append(item.Value);
+                    evaluated.Append(item?.Value);
                 }
             }
 

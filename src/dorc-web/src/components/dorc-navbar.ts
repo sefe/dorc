@@ -309,23 +309,12 @@ export class DorcNavbar extends LitElement {
             ></vaadin-tab>`
         )}
         <vaadin-tab>
-          <a href="${urlForName('deployment-definitions')}">
+          <a href="${urlForName('module-catalog')}" title="Catalog">
             <vaadin-icon
-              icon="dorc:deployment-tree"
+              icon="dorc:module-catalog"
               theme="small"
             ></vaadin-icon>
-            Deployment Definitions
-          </a>
-        </vaadin-tab>
-        <vaadin-tab>
-          <a href="${urlForName('module-catalog')}" title="Module Catalog">
-            <div class="sub-item">
-              <vaadin-icon
-                icon="dorc:module-catalog"
-                theme="small"
-              ></vaadin-icon>
-              Module Catalog
-            </div>
+            Catalog
           </a>
         </vaadin-tab>
         <vaadin-tab>

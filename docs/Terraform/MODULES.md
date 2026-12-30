@@ -95,11 +95,14 @@ new module release and review, not mutation of the published tag.
 
 ## Supported operations and reproducibility
 
-This feature provides plan/review/apply only. Returned module outputs describe
-resources and provenance; they are not managed import/adoption or destroy
-commands. DOrc reference-data deletion is not Terraform resource destruction.
-There is no dedicated module lifecycle CLI or managed destroy/import endpoint.
-Use the UI or documented API; exceptional state recovery is an operator task.
+For standard persistent environments, this feature provides plan/review/apply
+only; returned module outputs describe resources and provenance rather than
+managed import/adoption commands, and DOrc reference-data deletion alone is not
+Terraform resource destruction. Ephemeral environments support managed Terraform
+destroy teardown (including post-destroy empty state blob cleanup) via the UI,
+the Ephemeral Environments API, and the `Tools.RequestCLI` `ephemeral`
+subcommands. Exceptional state recovery and import/adoption remain operator
+tasks.
 Approval has no automatic expiry. Decline and replan after material changes
 rather than treating an old approval as a promise that infrastructure is current.
 
@@ -225,13 +228,13 @@ Suggestions come from the project and the selected environment:
 | Input name (or `suggest:` hint)              | Suggested value                                                                 |
 | -------------------------------------------- | ------------------------------------------------------------------------------- |
 | `dorc_environment`                           | Environment name lower-cased, limited to `[a-z0-9_-]` (matches module normalisation). |
-| `environment_tier`, `env_tier`               | Tier token from the environment name (`dv`, `qa`, `it`, `ut`, `pp`, `ff`, `pr`, `dr`); `pr`/`dv` by prod flag otherwise. |
+| `environment_tier`, `env_tier`               | Two-character SEFE IT Standard v1.1 tier token (`xx`, `dv`, `qa`, `it`, `in`, `ut`, `np`, `pp`, `ff`, `pr`, `dr`), mapping `ephemeral` to `xx` (with `dv` fallback when manifest `allowedValues` omits `xx`); `pr`/`dv` by prod flag otherwise. Note: `tr` is reserved for the Trading business vertical and is not matched as a tier token. |
 | `is_prod`                                    | Environment production flag.                                                    |
 | `cloud_name`                                 | `custom-sefe-{prod,nprod}-workload-azure-uksouth`.                              |
-| `termination_protection`, `service_termination_protection` | `false` for `dv`, otherwise `true`.                               |
+| `termination_protection`, `service_termination_protection` | Unconditionally forced to `false` on all ephemeral targets (regardless of tier); for persistent environments, `false` for `dv`/`xx` and `true` otherwise. |
 | `business_vertical`                          | Project **Business vertical** (two letters), else `tr`.                         |
 | `origin`, `application_code`, `app_code`     | Project **Application code** (three characters); none if unset.                 |
-| `scope`                                      | `tst` for `dv`, otherwise `gbl`.                                                |
+| `scope`                                      | `tst` for `dv`/`xx`/ephemeral, otherwise `gbl`.                                 |
 | `location`                                   | `uksouth`.                                                                      |
 
 Set the project codes under Projects > edit, or Project Ref Data > Project

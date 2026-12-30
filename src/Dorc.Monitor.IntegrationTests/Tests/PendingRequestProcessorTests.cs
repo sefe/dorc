@@ -22,7 +22,7 @@ namespace Dorc.Monitor.IntegrationTests.Tests;
 public class PendingRequestProcessorTests : MonitorServiceTestBase
 {
     [TestMethod]
-    public void ComponentTreeOrchestration_HonorsStopOnFailure_AndSkipsNonProdOnlyOnProduction()
+    public async Task ComponentTreeOrchestration_HonorsStopOnFailure_AndSkipsNonProdOnlyOnProduction()
     {
         var ext = RandomNumberGenerator.GetHexString(6);
         var tempScriptDir = Path.Join(Path.GetTempPath(), $"dorc-ws3-tree-{ext}");
@@ -55,7 +55,7 @@ public class PendingRequestProcessorTests : MonitorServiceTestBase
 
             var pendingProcessor = provider.GetRequiredService<IPendingRequestProcessor>();
             var reqA = requestsSource.GetRequest(stopTrueScenario.RequestId);
-            pendingProcessor.Execute(new RequestToProcessDto(reqA, serializer.Deserialize(reqA.RequestDetails)), CancellationToken.None, loggerFactory);
+            await pendingProcessor.ExecuteAsync(new RequestToProcessDto(reqA, serializer.Deserialize(reqA.RequestDetails)), CancellationToken.None, loggerFactory);
 
             var updatedReqA = requestsSource.GetRequest(stopTrueScenario.RequestId);
             Assert.AreEqual(DeploymentRequestStatus.Failed.ToString(), updatedReqA.Status);
@@ -73,7 +73,7 @@ public class PendingRequestProcessorTests : MonitorServiceTestBase
                 secondComponentNonProdOnly: false);
 
             var reqB = requestsSource.GetRequest(stopFalseScenario.RequestId);
-            pendingProcessor.Execute(new RequestToProcessDto(reqB, serializer.Deserialize(reqB.RequestDetails)), CancellationToken.None, loggerFactory);
+            await pendingProcessor.ExecuteAsync(new RequestToProcessDto(reqB, serializer.Deserialize(reqB.RequestDetails)), CancellationToken.None, loggerFactory);
 
             var updatedReqB = requestsSource.GetRequest(stopFalseScenario.RequestId);
             Assert.AreEqual(DeploymentRequestStatus.Failed.ToString(), updatedReqB.Status);
@@ -91,7 +91,7 @@ public class PendingRequestProcessorTests : MonitorServiceTestBase
                 secondComponentNonProdOnly: true);
 
             var reqC = requestsSource.GetRequest(nonProdSkipScenario.RequestId);
-            pendingProcessor.Execute(new RequestToProcessDto(reqC, serializer.Deserialize(reqC.RequestDetails)), CancellationToken.None, loggerFactory);
+            await pendingProcessor.ExecuteAsync(new RequestToProcessDto(reqC, serializer.Deserialize(reqC.RequestDetails)), CancellationToken.None, loggerFactory);
 
             var updatedReqC = requestsSource.GetRequest(nonProdSkipScenario.RequestId);
             Assert.AreEqual(DeploymentRequestStatus.Completed.ToString(), updatedReqC.Status);
@@ -109,7 +109,7 @@ public class PendingRequestProcessorTests : MonitorServiceTestBase
     }
 
     [TestMethod]
-    public void CrashRecovery_CancelStaleRequests_FailsInterruptedComponentWithoutReRunningScript()
+    public async Task CrashRecovery_CancelStaleRequests_FailsInterruptedComponentWithoutReRunningScript()
     {
         var ext = RandomNumberGenerator.GetHexString(6);
         var tempScriptDir = Path.Join(Path.GetTempPath(), $"dorc-ws3-crash-{ext}");
@@ -172,7 +172,7 @@ Add-Content -Path '{executionCounterFile.Replace("'", "''")}' -Value 'ran'
 
             var pendingProcessor = provider.GetRequiredService<IPendingRequestProcessor>();
             var serializer = new DeploymentRequestDetailSerializer();
-            pendingProcessor.Execute(
+            await pendingProcessor.ExecuteAsync(
                 new RequestToProcessDto(recoveredRequest, serializer.Deserialize(recoveredRequest.RequestDetails)),
                 CancellationToken.None,
                 provider.GetRequiredService<ILoggerFactory>());

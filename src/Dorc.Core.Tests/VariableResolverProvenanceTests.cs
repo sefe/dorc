@@ -312,4 +312,53 @@ namespace Dorc.Core.Tests
             Assert.AreNotSame(first, second);
         }
     }
+
+    [TestClass]
+    public class BundledRequestVariableResolverProvenanceTests
+    {
+        private IBundledRequestVariableLoader _loader = null!;
+        private BundledRequestVariableResolver _resolver = null!;
+
+        [TestInitialize]
+        public void Setup()
+        {
+            _loader = Substitute.For<IBundledRequestVariableLoader>();
+            _loader.GetVariables().Returns(new List<Dorc.ApiModel.RequestProperty>());
+            var expressionEvaluator = new PropertyExpressionEvaluator(
+                Substitute.For<ILogger<PropertyExpressionEvaluator>>());
+            _resolver = new BundledRequestVariableResolver(_loader, expressionEvaluator, new PropertyEvaluator());
+        }
+
+        [TestMethod]
+        public void TrustedExpressionReferencingTrustedProperty_EvaluatesViaExpressionEvaluator()
+        {
+            _resolver.SetPropertyValue("trustedSource", "abc");
+            _resolver.SetPropertyValue("trustedExpr", "fn:\"$trustedSource$\".ToUpper()");
+
+            var result = _resolver.GetPropertyValue("trustedExpr");
+
+            Assert.AreEqual("ABC", result!.Value);
+        }
+
+        [TestMethod]
+        public void RequestSuppliedExpression_NeverEvaluatesViaExpressionEvaluator()
+        {
+            _resolver.SetRequestSuppliedPropertyValue("attackerControlled", "fn:\"abc\".ToUpper()");
+
+            var result = _resolver.GetPropertyValue("attackerControlled");
+
+            Assert.AreEqual("fn:\"abc\".ToUpper()", result!.Value);
+        }
+
+        [TestMethod]
+        public void TrustedExpressionReferencingRequestSuppliedProperty_NeverEvaluatesViaExpressionEvaluator()
+        {
+            _resolver.SetRequestSuppliedPropertyValue("fromRequest", "abc");
+            _resolver.SetPropertyValue("trustedExpr", "fn:\"$fromRequest$\".ToUpper()");
+
+            var result = _resolver.GetPropertyValue("trustedExpr");
+
+            Assert.AreEqual("fn:\"abc\".ToUpper()", result!.Value);
+        }
+    }
 }

@@ -15,6 +15,7 @@ const EXPECTED_CANONICAL_ICON_NAMES: readonly string[] = [
   'monitor-result',
   'projects',
   'environments',
+  'blueprints',
   'environment-details',
   'environment-child',
   'environment-owner',
@@ -107,13 +108,13 @@ const EXPECTED_CANONICAL_ICON_NAMES: readonly string[] = [
 ];
 
 describe('dorc:* canonical iconset registry', () => {
-  it('registers <vaadin-iconset name="dorc"> with strictly the expected 94 canonical Tier-1 icon IDs', () => {
+  it('registers <vaadin-iconset name="dorc"> with strictly the expected 95 canonical Tier-1 icon IDs', () => {
     const iconset = document.querySelector('vaadin-iconset[name="dorc"]');
     expect(iconset).not.toBeNull();
     expect(iconset?.getAttribute('size')).toBe('24');
 
-    expect(EXPECTED_CANONICAL_ICON_NAMES).toHaveLength(94);
-    expect(new Set(EXPECTED_CANONICAL_ICON_NAMES).size).toBe(94);
+    expect(EXPECTED_CANONICAL_ICON_NAMES).toHaveLength(95);
+    expect(new Set(EXPECTED_CANONICAL_ICON_NAMES).size).toBe(95);
     expect([...DORC_ICON_NAMES]).toEqual(EXPECTED_CANONICAL_ICON_NAMES);
 
     // Vaadin 25 indexes querySelectorAll('[id]') — ensure no inner <path id="..."> leaks into the index
@@ -187,6 +188,8 @@ describe('dorc:* canonical iconset registry', () => {
     ['permissions-view', 'users'],
     ['environment-details', 'server'],
     ['environment-details', 'config-options'],
+    ['blueprints', 'config-options'],
+    ['blueprints', 'bundles'],
     ['environment-history', 'audit-history'],
     ['trash', 'clear-value'],
     ['trash', 'permission-revoke'],

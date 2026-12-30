@@ -82,7 +82,7 @@ internal sealed class PipeBackedTerraformDispatcher : ITerraformDispatcher
         _storageAccountName = storageAccountName;
     }
 
-    public bool Dispatch(
+    public async Task<bool> DispatchAsync(
         ComponentApiModel component,
         DeploymentResultApiModel deploymentResult,
         IDictionary<string, VariableValue> properties,
@@ -91,7 +91,7 @@ internal sealed class PipeBackedTerraformDispatcher : ITerraformDispatcher
         string environmentName,
         StringBuilder resultLogBuilder,
         Dorc.Monitor.RunnerProcess.TerraformRunnerOperations terreformOperation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         var requestsSource = _provider.GetRequiredService<IRequestsPersistentSource>();
         var environmentsSource = _provider.GetRequiredService<IEnvironmentsPersistentSource>();
@@ -199,10 +199,10 @@ internal sealed class PipeBackedTerraformDispatcher : ITerraformDispatcher
                 catalog);
 
             bool ok = terreformOperation == Dorc.Monitor.RunnerProcess.TerraformRunnerOperations.CreatePlan
-                ? processor.PreparePlanAsync(pipeName, requestId, planFilePath, planContentFilePath, lockFilePath, cancellationToken).GetAwaiter().GetResult()
-                : processor.ExecuteConfirmedPlanAsync(pipeName, requestId, planFilePath, lockFilePath, appliedResourcesPath, deployedSourceArchivePath, cancellationToken).GetAwaiter().GetResult();
+                ? await processor.PreparePlanAsync(pipeName, requestId, planFilePath, planContentFilePath, lockFilePath, cancellationToken)
+                : await processor.ExecuteConfirmedPlanAsync(pipeName, requestId, planFilePath, lockFilePath, appliedResourcesPath, deployedSourceArchivePath, cancellationToken);
 
-            serverTask.GetAwaiter().GetResult();
+            await serverTask;
             if (!ok)
                 return false;
 

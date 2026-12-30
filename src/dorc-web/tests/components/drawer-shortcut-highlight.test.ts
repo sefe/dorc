@@ -156,12 +156,11 @@ describe('Drawer shortcut highlighting across environment sub-tabs', () => {
       a.getAttribute('href')
     );
 
-    expect(hrefs.slice(0, 12)).to.deep.equal([
+    expect(hrefs.slice(0, 11)).to.deep.equal([
       '/deploy',
       '/monitor-requests',
       '/projects',
       '/environments',
-      '/deployment-definitions',
       '/module-catalog',
       '/scripts',
       '/variables',
@@ -171,14 +170,11 @@ describe('Drawer shortcut highlighting across environment sub-tabs', () => {
       '/sql-ports'
     ]);
 
-    const catalogItem = tabs!.querySelector(
-      'a[href="/module-catalog"] .sub-item'
-    );
+    const catalogItem = tabs!.querySelector('a[href="/module-catalog"]');
     const scriptsItem = tabs!.querySelector('a[href="/scripts"] .sub-item');
-    expect(catalogItem, 'Module Catalog should be indented under Definitions')
-      .to.exist;
-    expect(scriptsItem, 'Scripts should be indented under Definitions').to
+    expect(catalogItem, 'Catalog should be a top-level authoring link').to
       .exist;
+    expect(scriptsItem, 'Scripts should be indented under Catalog').to.exist;
 
     const sectionHeaders = Array.from(
       tabs!.querySelectorAll('.nav-section-header')

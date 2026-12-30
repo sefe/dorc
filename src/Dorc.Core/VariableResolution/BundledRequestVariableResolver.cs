@@ -9,6 +9,7 @@ namespace Dorc.Core.VariableResolution
         private readonly IPropertyExpressionEvaluator _expressionEvaluator;
 
         private readonly ConcurrentDictionary<string, VariableValue?> localProperties = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, VariableValue?> _requestSuppliedValues = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, byte> _pinnedProperties = new(StringComparer.OrdinalIgnoreCase);
         private readonly ThreadLocal<HashSet<string>> _activeResolutionPath =
             new(() => new HashSet<string>(StringComparer.OrdinalIgnoreCase));
@@ -30,12 +31,17 @@ namespace Dorc.Core.VariableResolution
                 localProperties.TryRemove(existingKey, out _);
             }
 
-            foreach (var propertyValuePair in _bundledRequestVariableLoader.GetVariables().Where(p => !_pinnedProperties.ContainsKey(p.PropertyName)))
+            foreach (var propertyValuePair in _bundledRequestVariableLoader.GetVariables()
+                .Where(p => !_pinnedProperties.ContainsKey(p.PropertyName)
+                    && !_requestSuppliedValues.ContainsKey(p.PropertyName)))
             {
                 SetUnpinnedPropertyValue(propertyValuePair.PropertyName, propertyValuePair.PropertyValue);
             }
 
-            var dictionary = localProperties.Keys.AsParallel()
+            var dictionary = localProperties.Keys
+                .Concat(_requestSuppliedValues.Keys)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .AsParallel()
                 .Select(x => new { Key = x, Value = GetPropertyValue(x) })
                 .Where(x => x.Value != null)
                 .ToDictionary(x => x.Key, x => x.Value!);
@@ -46,6 +52,12 @@ namespace Dorc.Core.VariableResolution
         public void SetPropertyValue(string property, VariableValue? value)
         {
             _pinnedProperties[property] = 0;
+            if (_requestSuppliedValues.ContainsKey(property))
+            {
+                _requestSuppliedValues[property] = value;
+                return;
+            }
+
             SetUnpinnedPropertyValue(property, value);
         }
 
@@ -61,8 +73,10 @@ namespace Dorc.Core.VariableResolution
 
         public void SetPropertyValue(string property, string value)
         {
-            _pinnedProperties[property] = 0;
-            SetUnpinnedPropertyValue(property, value);
+            value ??= string.Empty;
+            var variableValue = new VariableValue { Value = value, Type = value.GetType() };
+
+            SetPropertyValue(property, variableValue);
         }
 
         private void SetUnpinnedPropertyValue(string property, string value)
@@ -76,10 +90,38 @@ namespace Dorc.Core.VariableResolution
         public void SetRequestSuppliedPropertyValue(string property, string value)
         {
             _requestSuppliedProperties.Mark(property);
-            SetPropertyValue(property, value);
+            _pinnedProperties[property] = 0;
+            value ??= string.Empty;
+            var variableValue = new VariableValue { Value = value, Type = value.GetType() };
+            localProperties.TryRemove(property, out _);
+            _requestSuppliedValues[property] = variableValue;
         }
 
         public VariableValue? GetPropertyValue(string property)
+        {
+            if (string.IsNullOrEmpty(property))
+            {
+                return null;
+            }
+
+            if (_requestSuppliedValues.TryGetValue(property, out var requestSuppliedValue))
+            {
+                return EvaluateWithoutExpressionEvaluation(property, requestSuppliedValue);
+            }
+
+            // As in VariableResolver: expression evaluation compiles and runs C#, so it is
+            // applied only where no request-supplied text can reach the evaluated string.
+            if (_requestSuppliedProperties.IsInfluenced(property, RawValueOf))
+            {
+                return localProperties.TryGetValue(property, out var influencedProperty)
+                    ? EvaluateWithoutExpressionEvaluation(property, influencedProperty)
+                    : null;
+            }
+
+            return GetTrustedOnlyPropertyValue(property);
+        }
+
+        private VariableValue? GetTrustedOnlyPropertyValue(string property)
         {
             if (string.IsNullOrEmpty(property))
             {
@@ -94,21 +136,15 @@ namespace Dorc.Core.VariableResolution
 
             try
             {
-                VariableValue? propertyValue;
-                if (localProperties.TryGetValue(property, out var localProperty))
-                {
-                    propertyValue = EvaluatePropertyValue(localProperty);
-                }
-                else
+                if (!localProperties.TryGetValue(property, out var localProperty))
                 {
                     return null;
                 }
 
-                // As in VariableResolver: expression evaluation compiles and runs C#, so it is
-                // applied only where no request-supplied text can reach the evaluated string.
-                if (_requestSuppliedProperties.IsInfluenced(property, RawValueOf))
+                var propertyValue = EvaluateTrustedPropertyValue(localProperty);
+                if (propertyValue == null)
                 {
-                    return propertyValue;
+                    return null;
                 }
 
                 var o = _expressionEvaluator.Evaluate(propertyValue.Value);
@@ -120,19 +156,45 @@ namespace Dorc.Core.VariableResolution
             }
         }
 
+        private VariableValue? EvaluateWithoutExpressionEvaluation(string property, VariableValue? value)
+        {
+            var resolutionPath = _activeResolutionPath.Value!;
+            if (!resolutionPath.Add(property))
+            {
+                return null;
+            }
+
+            try
+            {
+                return EvaluatePropertyValue(value);
+            }
+            finally
+            {
+                resolutionPath.Remove(property);
+            }
+        }
+
         public bool PropertiesLoaded()
         {
-            return localProperties.Any();
+            return localProperties.Any() || _requestSuppliedValues.Any();
         }
 
         public IDictionary<string, VariableValue> LocalProperties()
         {
-            return localProperties.Keys.AsParallel()
-                .ToDictionary(x => x, GetPropertyValue);
+            return localProperties.Keys
+                .Concat(_requestSuppliedValues.Keys)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .AsParallel()
+                .ToDictionary(x => x, x => GetPropertyValue(x)!);
         }
 
         private string? RawValueOf(string property)
         {
+            if (_requestSuppliedValues.TryGetValue(property, out var requestStored) && requestStored?.Value is string reqRaw)
+            {
+                return reqRaw;
+            }
+
             return localProperties.TryGetValue(property, out var stored) && stored?.Value is string raw
                 ? raw
                 : null;
@@ -140,9 +202,16 @@ namespace Dorc.Core.VariableResolution
 
         private VariableValue? EvaluatePropertyValue(VariableValue? value)
         {
-            if (!(value.Value is string s)) return value;
+            if (!(value?.Value is string s)) return value;
 
-            return _evaluator.Evaluate(this, s);
+            return _evaluator.Evaluate(GetPropertyValue, s);
+        }
+
+        private VariableValue? EvaluateTrustedPropertyValue(VariableValue? value)
+        {
+            if (!(value?.Value is string s)) return value;
+
+            return _evaluator.Evaluate(GetTrustedOnlyPropertyValue, s);
         }
     }
 }

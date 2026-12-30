@@ -11,6 +11,12 @@
  * Do not edit the class manually.
  */
 
+import type {
+    ComponentType,
+    DeploymentArtifactMode,
+    TerraformSourceType,
+} from './';
+
 /**
  * @export
  * @interface DeployComponentDto
@@ -46,4 +52,31 @@ export interface DeployComponentDto {
      * @memberof DeployComponentDto
      */
     IsEnabled?: boolean;
+    /**
+     * @type {ComponentType}
+     * @memberof DeployComponentDto
+     */
+    ComponentType?: ComponentType;
+    /**
+     * @type {TerraformSourceType}
+     * @memberof DeployComponentDto
+     */
+    TerraformSourceType?: TerraformSourceType;
+    /**
+     * @type {DeploymentArtifactMode}
+     * @memberof DeployComponentDto
+     */
+    ArtifactMode?: DeploymentArtifactMode;
+    /**
+     * @type {string}
+     * @memberof DeployComponentDto
+     */
+    TerraformTemplateName?: string | null;
+    /**
+     * @type {string}
+     * @memberof DeployComponentDto
+     */
+    TerraformTemplateVersion?: string | null;
 }
+
+

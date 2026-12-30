@@ -253,6 +253,14 @@ namespace Dorc.Core.Tests
                     Value = ci.ArgAt<string>(1),
                     Type = typeof(string)
                 });
+            propEvaluator.Evaluate(
+                Arg.Any<Func<string, Dorc.ApiModel.MonitorRunnerApi.VariableValue?>>(),
+                Arg.Any<string>())
+                .Returns(ci => new Dorc.ApiModel.MonitorRunnerApi.VariableValue
+                {
+                    Value = ci.ArgAt<string>(1),
+                    Type = typeof(string)
+                });
 
             var currentStep = 1;
             loader.GetVariables().Returns(_ => currentStep == 1

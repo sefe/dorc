@@ -108,6 +108,77 @@ namespace Dorc.PersistentData.Sources
             }
         }
 
+        public IEnumerable<DeploymentRequestApiModel> GetRequestsForEnvironmentWithStatuses(
+            string environmentName,
+            IReadOnlyCollection<DeploymentRequestStatus> statuses,
+            bool nonProdOnly = true)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName) || statuses is null || statuses.Count == 0)
+            {
+                return Array.Empty<DeploymentRequestApiModel>();
+            }
+
+            var statusNames = statuses
+                .Select(s => s.ToString())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            using var context = _contextFactory.GetContext();
+            return context.DeploymentRequests.AsNoTracking()
+                .Where(r => r.Environment == environmentName
+                    && (!nonProdOnly || !r.IsProd)
+                    && r.Status != null
+                    && statusNames.Contains(r.Status))
+                .ToList()
+                .Select(MapToDeploymentRequestApiModel)
+                .Where(r => r != null)
+                .ToList();
+        }
+
+        private static readonly string[] FailedOrCancelledRequestStatuses =
+        {
+            DeploymentRequestStatus.Failed.ToString(),
+            DeploymentRequestStatus.Errored.ToString(),
+            DeploymentRequestStatus.Cancelled.ToString(),
+            DeploymentRequestStatus.Abandoned.ToString()
+        };
+
+        public bool HasRequestWithProperty(
+            string environmentName,
+            string propertyName,
+            string propertyValue,
+            bool excludeFailedAndCancelled = false)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName)
+                || string.IsNullOrWhiteSpace(propertyName)
+                || string.IsNullOrWhiteSpace(propertyValue))
+            {
+                return false;
+            }
+
+            var trimmedName = propertyName.Trim();
+            var trimmedValue = propertyValue.Trim();
+
+            using var context = _contextFactory.GetContext();
+            var query = context.DeploymentRequests
+                .AsNoTracking()
+                .Where(r => r.Environment == environmentName
+                    && !r.IsProd
+                    && r.RequestDetails != null);
+
+            if (excludeFailedAndCancelled)
+            {
+                query = query.Where(r => r.Status == null || !FailedOrCancelledRequestStatuses.Contains(r.Status));
+            }
+
+            var candidates = query
+                .Select(r => r.RequestDetails)
+                .ToList();
+
+            return candidates.Any(xml =>
+                TerraformRequestXmlInspector.HasExactPropertyValue(xml, trimmedName, trimmedValue));
+        }
+
         public IEnumerable<DeploymentResultApiModel> GetDeploymentResultsForRequest(int requestId)
         {
             using (var context = _contextFactory.GetContext())
@@ -335,6 +406,8 @@ namespace Dorc.PersistentData.Sources
         public void SaveTerraformDeploymentReceipt(TerraformDeploymentReceipt receipt)
         {
             using var context = _contextFactory.GetContext();
+            if (string.IsNullOrWhiteSpace(receipt.Operation))
+                receipt.Operation = "Plan";
             context.TerraformDeploymentReceipts.Add(receipt);
             context.SaveChanges();
         }
@@ -383,12 +456,20 @@ namespace Dorc.PersistentData.Sources
             {
                 using var context = _contextFactory.GetContext();
                 using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
+                var isAutoApprove = string.Equals(
+                    approval.ApprovedBy,
+                    TerraformPlanApproval.EphemeralAutoApproveActor,
+                    StringComparison.OrdinalIgnoreCase);
                 var parentUpdated = context.DeploymentRequests
                     .Where(request => request.Id == result.RequestId &&
                         (request.Status == DeploymentRequestStatus.WaitingConfirmation.ToString() ||
-                         request.Status == DeploymentRequestStatus.Confirmed.ToString()))
-                    .ExecuteUpdate(setters => setters.SetProperty(request => request.Status,
-                        DeploymentRequestStatus.Confirmed.ToString()));
+                         request.Status == DeploymentRequestStatus.Confirmed.ToString() ||
+                         (isAutoApprove && request.Status == DeploymentRequestStatus.Running.ToString())))
+                    .ExecuteUpdate(setters => setters.SetProperty(
+                        request => request.Status,
+                        request => isAutoApprove && request.Status == DeploymentRequestStatus.Running.ToString()
+                            ? DeploymentRequestStatus.Running.ToString()
+                            : DeploymentRequestStatus.Confirmed.ToString()));
                 if (parentUpdated == 0)
                     return false;
 
@@ -464,10 +545,29 @@ namespace Dorc.PersistentData.Sources
         {
             using (var context = _contextFactory.GetContext())
             {
+                var runningStatus = DeploymentRequestStatus.Running.ToString();
+                var requestingStatus = DeploymentRequestStatus.Requesting.ToString();
+                var cancellingStatus = DeploymentRequestStatus.Cancelling.ToString();
+                var completedStatus = DeploymentRequestStatus.Completed.ToString();
+                var failedStatus = DeploymentRequestStatus.Failed.ToString();
+                var erroredStatus = DeploymentRequestStatus.Errored.ToString();
+                var cancelledStatus = DeploymentRequestStatus.Cancelled.ToString();
+                var abandonedStatus = DeploymentRequestStatus.Abandoned.ToString();
+                var targetStatus = status.ToString();
+                var isCancelledTarget = status == DeploymentRequestStatus.Cancelled;
                 context.DeploymentRequests
-                    .Where(r => r.Id == requestId)
+                    .Where(r => r.Id == requestId
+                        && r.Status != completedStatus
+                        && r.Status != failedStatus
+                        && r.Status != erroredStatus
+                        && r.Status != cancelledStatus
+                        && r.Status != abandonedStatus)
                     .ExecuteUpdate(setters => setters
-                        .SetProperty(b => b.Status, status.ToString())
+                        .SetProperty(
+                            b => b.Status,
+                            b => isCancelledTarget && (b.Status == runningStatus || b.Status == requestingStatus || b.Status == cancellingStatus)
+                                ? cancellingStatus
+                                : targetStatus)
                         .SetProperty(b => b.CancelledBy, user)
                         .SetProperty(b => b.CancelledTime, CancelledTime));
             }
@@ -727,13 +827,16 @@ namespace Dorc.PersistentData.Sources
         public int SubmitRequest(DeploymentRequest deploymentRequest)
         {
             using var strategyContext = _contextFactory.GetContext();
+            EnsureEphemeralEnvironmentAcceptsSubmission(strategyContext, deploymentRequest);
             return strategyContext.Database.CreateExecutionStrategy().Execute(() =>
             {
                 using var context = _contextFactory.GetContext();
                 using var transaction = context.Database.BeginTransaction(IsolationLevel.Serializable);
                 deploymentRequest.Id = 0;
                 var definitions = CaptureDefinitions(context, deploymentRequest);
-                var snapshots = CaptureCatalogInputs(context, deploymentRequest);
+                var snapshots = IsDestroyRequestXml(deploymentRequest.RequestDetails)
+                    ? CaptureDestroyCatalogInputs(context, deploymentRequest, definitions)
+                    : CaptureCatalogInputs(context, deploymentRequest);
                 var envIsProd = from obj in context.Environments.Where(r => r.Name == deploymentRequest.Environment)
                     select obj.IsProd;
                 foreach (var val in envIsProd)
@@ -767,6 +870,35 @@ namespace Dorc.PersistentData.Sources
                     .ExecuteUpdate(setters => setters
                         .SetProperty(b => b.RequestDetails, requestDetails));
             }
+        }
+
+        public IReadOnlyCollection<int> GetCompletedDestroyRequestIdsByCorrelation(string environmentName, string correlationId)
+        {
+            if (string.IsNullOrWhiteSpace(environmentName) || string.IsNullOrWhiteSpace(correlationId))
+            {
+                return Array.Empty<int>();
+            }
+
+            var trimmedCorrelationId = correlationId.Trim();
+            using var context = _contextFactory.GetContext();
+            var completedStatus = DeploymentRequestStatus.Completed.ToString();
+            var candidates = context.DeploymentRequests
+                .AsNoTracking()
+                .Where(r => r.Environment == environmentName
+                    && !r.IsProd
+                    && r.Status == completedStatus
+                    && r.RequestDetails != null)
+                .Select(r => new { r.Id, r.RequestDetails })
+                .ToList();
+
+            return candidates
+                .Where(r => IsDestroyRequestXml(r.RequestDetails)
+                    && HasExactPropertyValue(
+                        r.RequestDetails,
+                        TerraformDestroyOperationConstants.DestroyBatchCorrelationPropertyName,
+                        trimmedCorrelationId))
+                .Select(r => r.Id)
+                .ToList();
         }
 
         public void UpdateEnvironmentOwnerEmail(int requestId, string email)

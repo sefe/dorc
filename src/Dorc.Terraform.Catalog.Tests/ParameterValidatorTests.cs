@@ -1,3 +1,4 @@
+using Dorc.ApiModel;
 using Dorc.Terraform.Catalog;
 
 namespace Dorc.Terraform.Catalog.Tests
@@ -125,6 +126,7 @@ namespace Dorc.Terraform.Catalog.Tests
 
             Assert.IsFalse(result.IsValid);
             Assert.AreEqual(ParameterValidationErrorKind.TypeMismatch, result.Errors[0].Kind);
+            Assert.IsFalse(ParameterValidator.TryParseNumberExact("1e30", out _));
         }
 
         [TestMethod]
@@ -320,6 +322,409 @@ namespace Dorc.Terraform.Catalog.Tests
             var manifest = Manifest();
             Assert.ThrowsExactly<ArgumentNullException>(
                 () => validator.Validate(manifest, null!));
+        }
+
+        [TestMethod]
+        public void Validate_EphemeralInvariants_RejectsProdAndTerminationProtectionTrue()
+        {
+            var manifest = Manifest(
+                Param("termination_protection", TerraformParameterType.Bool, required: false),
+                Param("service_termination_protection", TerraformParameterType.Bool, required: false));
+
+            // 1. Ephemeral + IsProd == true is always rejected with "$environment" error.
+            var prodResult = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["termination_protection"] = "false",
+                    ["service_termination_protection"] = "false",
+                },
+                isEphemeral: true,
+                isProd: true);
+            Assert.IsFalse(prodResult.IsValid);
+            Assert.IsTrue(prodResult.Errors.Any(e =>
+                e.ParameterName == "$environment"
+                && e.Kind == ParameterValidationErrorKind.NotAllowed
+                && e.Message == "Ephemeral environments are never allowed when IsProd is true."));
+
+            // 2. Ephemeral + termination_protection = true (case-insensitive) is rejected.
+            var tpTrueResult = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["termination_protection"] = "true",
+                    ["service_termination_protection"] = "True",
+                },
+                isEphemeral: true,
+                isProd: false);
+            Assert.IsFalse(tpTrueResult.IsValid);
+            Assert.IsTrue(tpTrueResult.Errors.Any(e =>
+                e.ParameterName == "termination_protection" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+            Assert.IsTrue(tpTrueResult.Errors.Any(e =>
+                e.ParameterName == "service_termination_protection" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+            // 3. Ephemeral + termination_protection = false (and service_termination_protection omitted) is valid.
+            var validEphResult = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["termination_protection"] = "false",
+                },
+                isEphemeral: true,
+                isProd: false);
+            Assert.IsTrue(validEphResult.IsValid);
+        }
+
+        [TestMethod]
+        public void EnforceEphemeralInvariants_ForcesProtectionParametersToFalseWhenEphemeral()
+        {
+            var manifest = Manifest(
+                Param("name"),
+                Param("termination_protection", TerraformParameterType.Bool, required: false));
+            var supplied = new Dictionary<string, string?>
+            {
+                ["name"] = "db1",
+                ["termination_protection"] = "true",
+                ["service_termination_protection"] = "true",
+            };
+
+            var nonEphemeral = validator.EnforceEphemeralInvariants(manifest, supplied, isEphemeral: false);
+            Assert.AreEqual("true", nonEphemeral["termination_protection"]);
+            Assert.AreEqual("true", nonEphemeral["service_termination_protection"]);
+
+            var ephemeral = validator.EnforceEphemeralInvariants(manifest, supplied, isEphemeral: true);
+            Assert.AreEqual("false", ephemeral["termination_protection"]);
+            Assert.AreEqual("false", ephemeral["service_termination_protection"]);
+
+            // Preserves declared mixed-case parameter spelling (and normalizes differently-cased supplied keys)
+            // without leaving an undeclared duplicate key that would fail ordinal ValidateUnknown checks.
+            var mixedCaseManifest = Manifest(
+                Param("name"),
+                Param("Termination_Protection", TerraformParameterType.Bool, required: false));
+            var mixedCaseEnforced = validator.EnforceEphemeralInvariants(
+                mixedCaseManifest,
+                new Dictionary<string, string?> { ["name"] = "db1", ["termination_protection"] = "true" },
+                isEphemeral: true);
+            Assert.AreEqual("false", mixedCaseEnforced["Termination_Protection"]);
+            Assert.IsFalse(mixedCaseEnforced.ContainsKey("termination_protection"));
+            Assert.IsTrue(validator.Validate(mixedCaseManifest, mixedCaseEnforced, isEphemeral: true).IsValid);
+
+            var exactMixedCaseEnforced = validator.EnforceEphemeralInvariants(
+                mixedCaseManifest,
+                new Dictionary<string, string?> { ["name"] = "db1", ["Termination_Protection"] = "true" },
+                isEphemeral: true);
+            Assert.AreEqual("false", exactMixedCaseEnforced["Termination_Protection"]);
+            Assert.IsTrue(validator.Validate(mixedCaseManifest, exactMixedCaseEnforced, isEphemeral: true).IsValid);
+
+            var mixedCaseInvalid = validator.Validate(
+                mixedCaseManifest,
+                new Dictionary<string, string?> { ["name"] = "db1", ["Termination_Protection"] = "true" },
+                isEphemeral: true);
+            Assert.IsFalse(mixedCaseInvalid.IsValid);
+            Assert.IsTrue(mixedCaseInvalid.Errors.Any(e =>
+                e.ParameterName == "Termination_Protection" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+            // Manifest without protection parameters does not inject keys that weren't supplied.
+            var minimalManifest = Manifest(Param("name"));
+            var minimalResult = validator.EnforceEphemeralInvariants(
+                minimalManifest,
+                new Dictionary<string, string?> { ["name"] = "db1" },
+                isEphemeral: true);
+            Assert.IsFalse(minimalResult.ContainsKey("termination_protection"));
+
+            Assert.ThrowsExactly<ArgumentNullException>(() =>
+                validator.EnforceEphemeralInvariants(null!, supplied, isEphemeral: true));
+            Assert.ThrowsExactly<ArgumentNullException>(() =>
+                validator.EnforceEphemeralInvariants(manifest, null!, isEphemeral: true));
+        }
+
+        [TestMethod]
+        public void Validate_AdditionalTypeRangeAndPatternBranches_Covered()
+        {
+            // Non-sensitive below min and sensitive above max.
+            var minManifest = Manifest(Param("size", TerraformParameterType.Number, min: 10, max: 100));
+            var belowMin = validator.Validate(minManifest, new Dictionary<string, string?> { ["size"] = "5" });
+            Assert.IsFalse(belowMin.IsValid);
+            StringAssert.Contains(belowMin.Errors[0].Message, "'5'");
+
+            var sensitiveMaxManifest = Manifest(Param("secret_size", TerraformParameterType.Number, min: 1, max: 10, sensitive: true));
+            var aboveMax = validator.Validate(sensitiveMaxManifest, new Dictionary<string, string?> { ["secret_size"] = "50" });
+            Assert.IsFalse(aboveMax.IsValid);
+            StringAssert.Contains(aboveMax.Errors[0].Message, "[REDACTED]");
+
+            // Valid pattern match, invalid regex in manifest pattern, and guaranteed RegexMatchTimeoutException.
+            var validPatternManifest = Manifest(Param("host", pattern: "^[a-z0-9-]+$"));
+            Assert.IsTrue(validator.Validate(validPatternManifest, new Dictionary<string, string?> { ["host"] = "alpha-01" }).IsValid);
+
+            var invalidRegexManifest = Manifest(Param("host", pattern: "[unclosed"));
+            var invalidRegexResult = validator.Validate(invalidRegexManifest, new Dictionary<string, string?> { ["host"] = "abc" });
+            Assert.IsFalse(invalidRegexResult.IsValid);
+            StringAssert.Contains(invalidRegexResult.Errors[0].Message, "invalid regex pattern");
+
+            var timeoutManifest = Manifest(Param("host", pattern: "^(([a-z])+.)+[A-Z]([a-z])+$"));
+            var timeoutResult = validator.Validate(timeoutManifest, new Dictionary<string, string?> { ["host"] = new string('a', 80) + "!" });
+            Assert.IsFalse(timeoutResult.IsValid);
+            StringAssert.Contains(timeoutResult.Errors[0].Message, "time limit");
+
+            // Complex parameter types (List, Map, Object) and unknown enum value.
+            foreach (var complexType in new[] { TerraformParameterType.List, TerraformParameterType.Map, TerraformParameterType.Object })
+            {
+                var complexManifest = Manifest(Param("complex", complexType));
+                Assert.IsTrue(validator.Validate(complexManifest, new Dictionary<string, string?> { ["complex"] = "[\"a\"]" }).IsValid);
+            }
+
+            var unknownTypeManifest = Manifest(Param("weird", (TerraformParameterType)999));
+            var unknownTypeResult = validator.Validate(unknownTypeManifest, new Dictionary<string, string?> { ["weird"] = "val" });
+            Assert.IsFalse(unknownTypeResult.IsValid);
+            Assert.AreEqual(ParameterValidationErrorKind.TypeMismatch, unknownTypeResult.Errors[0].Kind);
+
+            // NumberSyntax timeout branch in TryParseNumberExact
+            var originalNumberSyntax = ParameterValidator.NumberSyntax;
+            try
+            {
+                ParameterValidator.NumberSyntax = new System.Text.RegularExpressions.Regex(
+                    @"^(a+)+$",
+                    System.Text.RegularExpressions.RegexOptions.None,
+                    TimeSpan.FromTicks(1));
+                var numManifest = Manifest(Param("count", TerraformParameterType.Number));
+                var numTimeoutResult = validator.Validate(
+                    numManifest,
+                    new Dictionary<string, string?> { ["count"] = new string('a', 60) + "!" });
+                Assert.IsFalse(numTimeoutResult.IsValid);
+                Assert.AreEqual(ParameterValidationErrorKind.TypeMismatch, numTimeoutResult.Errors[0].Kind);
+            }
+            finally
+            {
+                ParameterValidator.NumberSyntax = originalNumberSyntax;
+            }
+        }
+
+        [TestMethod]
+        public void Validate_HostIsolation_RejectsCreateServiceTrueAgainstMultiTenantHosts()
+        {
+            var manifest = Manifest(
+                Param("create_service", TerraformParameterType.Bool, required: false) with { Default = "true" },
+                Param("service_name", TerraformParameterType.String, required: false));
+
+            foreach (var host in new[] { "traveler-unstable-dev", "traveler-non-prod", "TRAVELER-UNSTABLE-DEV" })
+            {
+                var explicitTrue = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["service_name"] = host,
+                    },
+                    isEphemeral: true);
+                Assert.IsFalse(explicitTrue.IsValid, $"create_service=true against '{host}' must be rejected");
+                Assert.IsTrue(explicitTrue.Errors.Any(e =>
+                    e.ParameterName == "create_service" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+                var nonEphemeral = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["service_name"] = host,
+                    },
+                    isEphemeral: false);
+                Assert.IsFalse(nonEphemeral.IsValid, $"create_service=true against '{host}' must be rejected even on dv/non-ephemeral");
+            }
+
+            // Omitted create_service inherits manifest default "true" and must still be rejected.
+            var defaultTrue = validator.Validate(
+                manifest,
+                new Dictionary<string, string?> { ["service_name"] = "traveler-unstable-dev" },
+                isEphemeral: true);
+            Assert.IsFalse(defaultTrue.IsValid);
+            Assert.IsTrue(defaultTrue.Errors.Any(e =>
+                e.ParameterName == "create_service" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+            // create_service = false against a multi-tenant host is allowed.
+            var reuseHost = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "false",
+                    ["service_name"] = "traveler-unstable-dev",
+                },
+                isEphemeral: true);
+            Assert.IsTrue(reuseHost.IsValid);
+
+            // create_service = true against an ephemeral-scoped dedicated host is allowed on ephemeral environments.
+            var dedicatedEphemeralHost = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "dedicated-pg-eph-01",
+                },
+                isEphemeral: true);
+            Assert.IsTrue(dedicatedEphemeralHost.IsValid);
+
+            // create_service = true against a non-ephemeral dedicated host is allowed on non-ephemeral higher tiers.
+            var dedicatedQaHost = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "dedicated-pg-qa-01",
+                },
+                isEphemeral: false);
+            Assert.IsTrue(dedicatedQaHost.IsValid);
+        }
+
+        [TestMethod]
+        public void ValidateHostIsolation_RejectsInheritedSharedHostsAndNonEphemeralLowTierServiceNames()
+        {
+            var manifest = Manifest(
+                Param("create_service", TerraformParameterType.Bool, required: false) with { Default = "true" },
+                Param("service_name", TerraformParameterType.String, required: false),
+                Param("environment_tier", TerraformParameterType.String, required: false),
+                Param("tier", TerraformParameterType.String, required: false));
+
+            var inheritedHosts = new[] { " ", "parent-aiven-pg-01", "shared-ch-cluster" };
+
+            // Inherited base-environment shared host name rejected (case-insensitive) even when not ephemeral
+            var inheritedReject = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "PARENT-AIVEN-PG-01",
+                },
+                isProd: false,
+                isEphemeral: false,
+                inheritedSharedHostNames: inheritedHosts);
+            Assert.IsFalse(inheritedReject.IsValid);
+            Assert.IsTrue(inheritedReject.Errors.Any(e =>
+                e.ParameterName == "create_service" && e.Kind == ParameterValidationErrorKind.NotAllowed));
+
+            // create_service = false against inherited host is allowed
+            var inheritedReuse = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "false",
+                    ["service_name"] = "parent-aiven-pg-01",
+                },
+                isProd: false,
+                isEphemeral: true,
+                inheritedSharedHostNames: inheritedHosts);
+            Assert.IsTrue(inheritedReuse.IsValid);
+
+            // Non-ephemeral dv environments with create_service=true are valid with dedicated or blank service_name
+            foreach (var dvServiceName in new string?[] { "ffs-dv-04-pg", "", null })
+            {
+                var dvInputs = new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["environment_tier"] = "dv",
+                };
+                if (dvServiceName is not null)
+                {
+                    dvInputs["service_name"] = dvServiceName;
+                }
+
+                var dvResult = validator.Validate(manifest, dvInputs, isEphemeral: false);
+                Assert.IsTrue(dvResult.IsValid, $"Non-ephemeral dv with service_name '{dvServiceName ?? "<omitted>"}' must be valid");
+            }
+
+            // Ambiguous bare 'pr' token (production tier) is rejected on ephemeral; PR-numbered tokens are valid
+            var prodPrRejected = validator.Validate(
+                manifest,
+                new Dictionary<string, string?>
+                {
+                    ["create_service"] = "true",
+                    ["service_name"] = "app-pr-pg",
+                },
+                isEphemeral: true);
+            Assert.IsFalse(prodPrRejected.IsValid, "Host 'app-pr-pg' must be rejected on ephemeral environments");
+
+            foreach (var prNumberHost in new[] { "app-pr-123-pg", "app-pr123-pg" })
+            {
+                var prAllowed = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["service_name"] = prNumberHost,
+                    },
+                    isEphemeral: true);
+                Assert.IsTrue(prAllowed.IsValid, $"Host '{prNumberHost}' must be valid on ephemeral environments");
+            }
+
+            // Ephemeral tiers reject blank service_name, shared host suffixes, and names without an ephemeral token
+            foreach (var ephemeralTier in new[] { "ephemeral", "ephemeral-shared", "ephemeral-s" })
+            {
+                var missingName = validator.Validate(
+                    manifest,
+                    new Dictionary<string, string?>
+                    {
+                        ["create_service"] = "true",
+                        ["environment_tier"] = ephemeralTier,
+                    },
+                    isEphemeral: false);
+                Assert.IsFalse(missingName.IsValid, $"Missing service_name should be rejected for tier '{ephemeralTier}'");
+
+                foreach (var badHost in new[] { "pg-shared", "pg-dev", "pg-non-prod", "pg-nonprod", "pg-prod", "pg-uat", "pg-sit", "dedicated-pg-qa-01", "app-pr-pg" })
+                {
+                    var rejected = validator.Validate(
+                        manifest,
+                        new Dictionary<string, string?>
+                        {
+                            ["create_service"] = "true",
+                            ["service_name"] = badHost,
+                            ["tier"] = ephemeralTier,
+                        },
+                        isEphemeral: false);
+                    Assert.IsFalse(rejected.IsValid, $"Host '{badHost}' should be rejected for tier '{ephemeralTier}'");
+                }
+
+                foreach (var goodHost in new[] { "pg-eph-42", "ch-ephemeral-01", "pg-pr-990", "app-pr-123-pg", "svc-sandbox-7" })
+                {
+                    var allowed = validator.Validate(
+                        manifest,
+                        new Dictionary<string, string?>
+                        {
+                            ["create_service"] = "true",
+                            ["service_name"] = goodHost,
+                            ["environment_tier"] = ephemeralTier,
+                        },
+                        isProd: false,
+                        isEphemeral: true,
+                        inheritedSharedHostNames: inheritedHosts);
+                    Assert.IsTrue(allowed.IsValid, $"Host '{goodHost}' should be allowed for tier '{ephemeralTier}'");
+                }
+            }
+        }
+
+        [TestMethod]
+        public void EphemeralEnvironmentPolicy_AndReservedLifecycleProperties_EnforceExpectedRules()
+        {
+            var defaultTemplate = new EnvironmentTemplateApiModel();
+            Assert.AreEqual(EphemeralEnvironmentPolicy.DefaultTtlMinutes, defaultTemplate.DefaultTtlMinutes);
+            Assert.AreEqual(EphemeralEnvironmentPolicy.MaxTtlMinutes, defaultTemplate.MaxTtlMinutes);
+
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsBlockedProductionTier("pr"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsBlockedProductionTier(" PRODUCTION "));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsBlockedProductionTier("qa"));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsBlockedProductionTier(" "));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsBlockedProductionTier(null!));
+            Assert.Contains("pr", EphemeralEnvironmentPolicy.BlockedProductionTiers);
+
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsMultiTenantHostName("traveler-unstable-dev"));
+            Assert.IsTrue(EphemeralEnvironmentPolicy.IsMultiTenantHostName(" traveler-non-prod "));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsMultiTenantHostName("dedicated-host"));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsMultiTenantHostName(""));
+            Assert.IsFalse(EphemeralEnvironmentPolicy.IsMultiTenantHostName(null!));
+            Assert.Contains("traveler-unstable-dev", EphemeralEnvironmentPolicy.MultiTenantHostNames);
+
+            Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("DOrcIsEphemeral"));
+            Assert.IsTrue(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("Comp:TerraformOperation"));
+            Assert.IsFalse(TerraformDestroyOperationConstants.IsReservedLifecycleProperty("NormalProp"));
+            Assert.IsFalse(TerraformDestroyOperationConstants.IsReservedLifecycleProperty(" "));
+            Assert.Contains(TerraformDestroyOperationConstants.PropertyName, TerraformDestroyOperationConstants.ReservedLifecycleProperties);
         }
     }
 }

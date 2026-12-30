@@ -24,7 +24,7 @@ namespace Dorc.Monitor.IntegrationTests.Tests;
 public class TerraformDispatcherTests : MonitorServiceTestBase
 {
     [TestMethod]
-    public void TwoPhaseTerraformLifecycle_CreatesPlan_VerifiesArtifactIntegrity_AppliesImmutableSnapshot_AndRegistersCloudResources()
+    public async Task TwoPhaseTerraformLifecycle_CreatesPlan_VerifiesArtifactIntegrity_AppliesImmutableSnapshot_AndRegistersCloudResources()
     {
         var ext = RandomNumberGenerator.GetHexString(6);
         var tempRoot = Path.Join(Path.GetTempPath(), $"dorc-ws4-tf-{ext}");
@@ -63,7 +63,7 @@ public class TerraformDispatcherTests : MonitorServiceTestBase
 
             // Phase 1: Execute Pending request -> CreatePlan -> transitions to WaitingConfirmation
             var request = requestsSource.GetRequest(scenario.RequestId);
-            pendingProcessor.Execute(
+            await pendingProcessor.ExecuteAsync(
                 new RequestToProcessDto(request, serializer.Deserialize(request.RequestDetails)),
                 CancellationToken.None,
                 loggerFactory);
@@ -125,7 +125,7 @@ public class TerraformDispatcherTests : MonitorServiceTestBase
 
             var confirmedRequest = requestsSource.GetRequest(scenario.RequestId);
             Assert.AreEqual(DeploymentRequestStatus.Confirmed.ToString(), confirmedRequest.Status);
-            pendingProcessor.Execute(
+            await pendingProcessor.ExecuteAsync(
                 new RequestToProcessDto(confirmedRequest, serializer.Deserialize(confirmedRequest.RequestDetails)),
                 CancellationToken.None,
                 loggerFactory);

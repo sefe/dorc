@@ -202,6 +202,15 @@ builder.Services.AddTransient<IVariableResolver, VariableResolver>();
 builder.Services.AddTransient<IPropertyEvaluator, PropertyEvaluator>();
 builder.Services.AddTransient<IComponentProcessor, ComponentProcessor>();
 builder.Services.AddTransient<IScriptDispatcher, ScriptDispatcher>();
+builder.Services.AddSingleton<Dorc.Terraform.Catalog.ITemplateCatalog>(sp =>
+{
+    var configured = builder.Configuration.GetValue<string>("Terraform:Catalog:ManifestsDirectory");
+    var dir = string.IsNullOrWhiteSpace(configured)
+        ? Path.Join(AppContext.BaseDirectory, "stock-modules-manifests")
+        : configured;
+    var catalogLogger = sp.GetRequiredService<ILogger<Dorc.Terraform.Catalog.GitTemplateCatalog>>();
+    return new Dorc.Terraform.Catalog.GitTemplateCatalog(dir, catalogLogger);
+});
 builder.Services.AddTransient<ITerraformDispatcher, TerraformDispatcher>();
 builder.Services.AddTransient<IAzureStorageAccountWorker, AzureStorageAccountWorker>();
 builder.Services.AddSingleton<IGitHubHostValidator, GitHubHostValidator>();

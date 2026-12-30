@@ -12,4 +12,7 @@ export class TreeNode {
   path?: string;
   subtitle?: string;
   disabled?: boolean;
+  componentType?: string;
+  terraformSourceType?: string;
+  artifactMode?: 'None' | 'Build' | 'ModuleVersion' | 'OptionalBuild';
 }

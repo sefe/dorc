@@ -5,7 +5,7 @@ namespace Dorc.Api.Interfaces
 {
     public interface IRequestService
     {
-        RequestStatusDto CreateRequest(RequestDto request, ClaimsPrincipal user);
+        Task<RequestStatusDto> CreateRequestAsync(RequestDto request, ClaimsPrincipal user, CancellationToken cancellationToken = default);
         void CheckRequest(ref RequestDto request);
     }
 }

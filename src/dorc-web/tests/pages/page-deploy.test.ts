@@ -149,4 +149,37 @@ describe('PageDeploy responsive layout', () => {
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('.mascot-theme-switcher')).to.be.null;
   });
+
+  it('toggles between Existing Environment and New Ephemeral Environment target modes', async () => {
+    const el = await fixture<PageDeploy>(html` <page-deploy></page-deploy> `);
+    await el.updateComplete;
+
+    const modeButtons = Array.from(
+      el.shadowRoot!.querySelectorAll<HTMLButtonElement>('.target-mode-btn')
+    );
+    expect(modeButtons.length).to.equal(2);
+    expect(modeButtons[0].textContent?.trim()).to.equal('Existing Environment');
+    expect(modeButtons[1].textContent?.trim()).to.equal(
+      'New Ephemeral Environment'
+    );
+    expect(modeButtons[0].getAttribute('aria-pressed')).to.equal('true');
+    expect(el.shadowRoot!.querySelector('deploy-env')).to.not.be.null;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="ephemeral-panel"]')
+    ).to.be.null;
+
+    modeButtons[1].click();
+    await el.updateComplete;
+
+    expect(modeButtons[1].getAttribute('aria-pressed')).to.equal('true');
+    expect(el.shadowRoot!.querySelector('deploy-env')).to.be.null;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="ephemeral-panel"]')
+    ).to.not.be.null;
+
+    modeButtons[0].click();
+    await el.updateComplete;
+    expect(modeButtons[0].getAttribute('aria-pressed')).to.equal('true');
+    expect(el.shadowRoot!.querySelector('deploy-env')).to.not.be.null;
+  });
 });

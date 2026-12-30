@@ -1,21 +1,65 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Management;
 using System.Threading;
 using CommandLine;
 using Dorc.ApiModel.Constants;
 using Dorc.Runner.Logger;
+using Dorc.Terraform.Catalog;
+using Dorc.TerraformRunner.CodeSources;
+using Dorc.TerraformRunner.Logging;
 using Dorc.TerraformRunner.Pipes;
-using Dorc.TerraformRunner;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace Dorc.TerraformRunner
 {
+    internal sealed record RunnerBootstrap(
+        Func<IConfigurationRoot> LoadConfiguration,
+        Func<string, IConfigurationRoot, (IRunnerLogger Logger, string LogFileName)> InitializeLogger,
+        Func<Options, ILogger, IScriptGroupPipeClient> CreateScriptGroupReader,
+        Func<IRunnerLogger, IScriptGroupPipeClient, string, string?, ITerraformProcessor> CreateProcessor,
+        Func<int, string> GetProcessOwner,
+        Func<bool> IsUserInteractive,
+        Action ReadKey,
+        Action<string> WriteLine)
+    {
+        public static RunnerBootstrap Default { get; } = new(
+            LoadConfiguration: () => new ConfigurationBuilder()
+                .AddJsonFile("appsettings.json")
+                .AddJsonFile("loggerSettings.json", optional: false)
+                .Build(),
+            InitializeLogger: (logPath, config) =>
+            {
+                var loggerRegistry = new LoggerRegistry();
+                var logger = loggerRegistry.InitializeLogger(logPath, config);
+                return (logger, loggerRegistry.LogFileName);
+            },
+            CreateScriptGroupReader: (opts, fileLogger) => opts.UseFile
+                ? new ScriptGroupFileReader(fileLogger)
+                : new ScriptGroupPipeClient(fileLogger, opts.ServerSid),
+            CreateProcessor: (runnerLogger, scriptGroupReader, catalogManifestsDir, defaultSubscriptionId) =>
+            {
+                var templateCatalog = new GitTemplateCatalog(
+                    catalogManifestsDir,
+                    new TypedLoggerAdapter<GitTemplateCatalog>(runnerLogger.FileLogger));
+                return new TerraformProcessor(
+                    runnerLogger,
+                    scriptGroupReader,
+                    templateCatalog,
+                    new TerraformCodeSourceProviderFactory(runnerLogger, templateCatalog),
+                    defaultSubscriptionId,
+                    parameterValidator: new ParameterValidator());
+            },
+            GetProcessOwner: Program.GetProcessOwner,
+            IsUserInteractive: () => Environment.UserInteractive,
+            ReadKey: () => Console.ReadKey(),
+            WriteLine: Console.WriteLine);
+    }
+
     internal class Program
     {
-        private static Options options;
-        private static IRunnerLogger runnerLogger;
+        internal static RunnerBootstrap ActiveBootstrap { get; set; } = RunnerBootstrap.Default;
 
         static Program()
         {
@@ -23,15 +67,19 @@ namespace Dorc.TerraformRunner
                 CurrentDomain_UnhandledException;
         }
 
-        static void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
+        internal static void CurrentDomain_UnhandledException(object sender, UnhandledExceptionEventArgs e)
         {
             throw new Exception((e.IsTerminating ? "Terminating" : "Non-terminating") +
                                 " UnhandledException in Runner: " + e.ExceptionObject + ". Sender: " + sender);
         }
 
-        private static async Task Main(string[] args)
+        internal static Task<int> Main(string[] args) => RunAsync(args, ActiveBootstrap);
+
+        internal static async Task<int> RunAsync(string[] args, RunnerBootstrap? bootstrap = null)
         {
-            bool result = false;
+            var env = bootstrap ?? RunnerBootstrap.Default;
+            IRunnerLogger? runnerLogger = null;
+            var exitCode = 1;
             using var cancellation = new CancellationTokenSource();
             ConsoleCancelEventHandler cancelHandler = (_, e) =>
             {
@@ -44,126 +92,117 @@ namespace Dorc.TerraformRunner
 
             try
             {
-#if LoggingForDebugging
-                Console.WriteLine("Passed arguments:");
-
-                foreach (string arg in args)
-                {
-                    Console.WriteLine("\t" + arg);
-                }
-#endif
-
                 var arguments = Parser.Default.ParseArguments<Options>(args);
-
-                if (arguments == null)
-                    throw new ArgumentNullException(nameof(arguments));
-
                 if (arguments.Tag != ParserResultType.Parsed)
                 {
                     foreach (var error in arguments.Errors)
                     {
-                        Console.WriteLine(error.ToString());
+                        env.WriteLine(error.ToString()!);
                     }
 
-                    if (Environment.UserInteractive)
-                        Console.ReadKey();
+                    if (env.IsUserInteractive())
+                    {
+                        env.ReadKey();
+                    }
 
-                    Exit(-1);
+                    exitCode = -1;
+                    return exitCode;
                 }
 
-                options = arguments.Value;
-                cancellationWatcher = WatchCancellationAsync(options.PlanFilePath + ".cancel",
-                    cancellation, stopWatching.Token);
-                var loggerRegistry = new LoggerRegistry();
-                var config = new ConfigurationBuilder()
-                    .AddJsonFile("appsettings.json")
-                    .AddJsonFile("loggerSettings.json", optional: false)
-                    .Build();
+                var options = arguments.Value;
+                cancellationWatcher = WatchCancellationAsync(
+                    options.PlanFilePath + ".cancel",
+                    cancellation,
+                    stopWatching.Token);
 
-                runnerLogger = loggerRegistry.InitializeLogger(options.LogPath, config);
+                var config = env.LoadConfiguration();
+                var (initializedLogger, logFileName) = env.InitializeLogger(options.LogPath, config);
+                runnerLogger = initializedLogger;
 
                 var fileLogger = runnerLogger.FileLogger;
-                // Parse requestId from pipe name. Format: DOrcMonitor-{HostInstanceId}-{RequestId}
-                // HostInstanceId may contain hyphens, so we take the last segment after the final hyphen.
-                var requestId = int.Parse(options.PipeName.Substring(options.PipeName.LastIndexOf("-", StringComparison.Ordinal) + 1));
-                var dorcPath = loggerRegistry.LogFileName.Replace("c:", @"\\" + System.Environment.GetEnvironmentVariable("COMPUTERNAME"));
-                fileLogger.LogInformation($"Logger Started for pipeline {options.PipeName}: request Id {requestId} formatted path to logs {dorcPath}");
+                var requestId = ParseRequestIdFromPipeName(options.PipeName);
+                var dorcPath = logFileName.Replace("c:", @"\\" + Environment.GetEnvironmentVariable("COMPUTERNAME"));
+                fileLogger.LogInformation(
+                    "Logger Started for pipeline {PipeName}: request Id {RequestId} formatted path to logs {LogPath}",
+                    options.PipeName,
+                    requestId,
+                    dorcPath);
 
-                using (Process process = Process.GetCurrentProcess())
-                {
-                    string owner = GetProcessOwner(process.Id);
-                    fileLogger.LogInformation("Runner process is started on behalf of the user: {0}", owner);
-                }
+                var owner = env.GetProcessOwner(Environment.ProcessId);
+                fileLogger.LogInformation("Runner process is started on behalf of the user: {Owner}", owner);
 
                 var idx = 0;
                 foreach (var s in args)
                 {
-                    fileLogger.LogInformation("args[{0}]: {1}", idx++, s);
+                    fileLogger.LogInformation("args[{Index}]: {Arg}", idx++, s);
                 }
-
-                Debug.Assert(arguments != null);
-
-                IScriptGroupPipeClient scriptGroupReader;
 
                 if (options.UseFile)
                 {
                     fileLogger.LogDebug("Using file instead of pipes");
-                    scriptGroupReader = new ScriptGroupFileReader(fileLogger);
                 }
-                else
-                    scriptGroupReader = new ScriptGroupPipeClient(fileLogger, options.ServerSid);
 
-                // Catalog binding for the runner. The manifests directory
-                // is configurable via Terraform:Catalog:ManifestsDirectory
-                // (delivered at install time from the private
-                // dorc-terraform-modules repository) and defaults to a
-                // sibling directory next to the runner exe when unset.
-                var configuredManifestsDir = config.GetSection("Terraform:Catalog")["ManifestsDirectory"];
-                var catalogManifestsDir = string.IsNullOrWhiteSpace(configuredManifestsDir)
-                    ? System.IO.Path.Join(AppContext.BaseDirectory, "stock-modules-manifests")
-                    : configuredManifestsDir;
-                // Route the catalog's manifest-rejection warnings (its only
-                // diagnostic channel) into the runner's file log; NullLogger
-                // would silently swallow the reason a manifest on disk fails
-                // to resolve.
-                var templateCatalog = new Dorc.Terraform.Catalog.GitTemplateCatalog(
-                    catalogManifestsDir,
-                    new Dorc.TerraformRunner.Logging.TypedLoggerAdapter<Dorc.Terraform.Catalog.GitTemplateCatalog>(fileLogger));
-
-                // Bootstrap-only default subscription for catalog deployments
-                // whose environment designates no subscription (no
-                // 'Subscription' cloud resource and no TerraformSubscriptionId
-                // property - fresh projects/environments not yet fully
-                // configured). For DOrc instances this should be the shared
-                // dev subscription ID per the organisation's subscription
-                // standard.
+                var scriptGroupReader = env.CreateScriptGroupReader(options, fileLogger);
+                var catalogManifestsDir = ResolveCatalogManifestsDirectory(config);
                 var defaultSubscriptionId = config.GetSection("Terraform")["DefaultSubscriptionId"];
 
-                var terraformProcesor = new TerraformProcessor(runnerLogger, scriptGroupReader, templateCatalog,
-                    new Dorc.TerraformRunner.CodeSources.TerraformCodeSourceProviderFactory(runnerLogger, templateCatalog),
+                var terraformProcessor = env.CreateProcessor(
+                    runnerLogger,
+                    scriptGroupReader,
+                    catalogManifestsDir,
                     defaultSubscriptionId);
-                switch (options.TerraformRunnerOperation)
-                {
-                    case TerraformRunnerOperations.CreatePlan:
-                        result = await terraformProcesor.PreparePlanAsync(options.PipeName, requestId, options.PlanFilePath, options.PlanContentFilePath, options.LockFilePath, cancellation.Token);
-                        break;
-                    case TerraformRunnerOperations.ApplyPlan:
-                        result = await terraformProcesor.ExecuteConfirmedPlanAsync(options.PipeName, requestId, options.PlanFilePath, options.LockFilePath, options.AppliedResourcesFilePath, options.SourceArchiveFilePath, cancellation.Token);
-                        break;
-                }
+                var result = await DispatchOperationAsync(terraformProcessor, options, requestId, cancellation.Token);
+                exitCode = result && !cancellation.IsCancellationRequested ? 0 : 1;
+                return exitCode;
             }
             catch (Exception ex)
             {
-                runnerLogger?.Error(ex, $"Exception occured {ex.Message}");
-                Exit(-1);
+                runnerLogger?.Error(ex, "Exception occurred during Terraform runner execution.");
+                exitCode = -1;
+                return exitCode;
             }
             finally
             {
                 Console.CancelKeyPress -= cancelHandler;
                 stopWatching.Cancel();
-                if (cancellationWatcher is not null) await cancellationWatcher;
-                Exit(result && !cancellation.IsCancellationRequested ? 0 : 1);
+                if (cancellationWatcher is not null)
+                {
+                    await cancellationWatcher;
+                }
+
+                FinalizeProgram(runnerLogger, exitCode);
             }
+        }
+
+        internal static int ParseRequestIdFromPipeName(string pipeName) =>
+            int.Parse(pipeName.Substring(pipeName.LastIndexOf("-", StringComparison.Ordinal) + 1));
+
+        internal static string ResolveCatalogManifestsDirectory(IConfiguration config)
+        {
+            var configuredManifestsDir = config.GetSection("Terraform:Catalog")["ManifestsDirectory"];
+            return string.IsNullOrWhiteSpace(configuredManifestsDir)
+                ? Path.Join(AppContext.BaseDirectory, "stock-modules-manifests")
+                : configuredManifestsDir;
+        }
+
+        internal static Task<bool> DispatchOperationAsync(
+            ITerraformProcessor terraformProcessor,
+            Options options,
+            int requestId,
+            CancellationToken cancellationToken)
+        {
+            return options.TerraformRunnerOperation switch
+            {
+                TerraformRunnerOperations.CreatePlan => terraformProcessor.PreparePlanAsync(
+                    options.PipeName, requestId, options.PlanFilePath, options.PlanContentFilePath, options.LockFilePath, cancellationToken),
+                TerraformRunnerOperations.ApplyPlan => terraformProcessor.ExecuteConfirmedPlanAsync(
+                    options.PipeName, requestId, options.PlanFilePath, options.LockFilePath, options.AppliedResourcesFilePath, options.SourceArchiveFilePath, cancellationToken),
+                TerraformRunnerOperations.CreateDestroyPlan => terraformProcessor.PreparePlanAsync(
+                    options.PipeName, requestId, options.PlanFilePath, options.PlanContentFilePath, options.LockFilePath, cancellationToken, isDestroy: true),
+                TerraformRunnerOperations.ApplyDestroyPlan => terraformProcessor.ExecuteConfirmedPlanAsync(
+                    options.PipeName, requestId, options.PlanFilePath, options.LockFilePath, options.AppliedResourcesFilePath, options.SourceArchiveFilePath, cancellationToken, isDestroy: true),
+                _ => Task.FromResult(false)
+            };
         }
 
         internal static async Task WatchCancellationAsync(string markerPath,
@@ -184,17 +223,11 @@ namespace Dorc.TerraformRunner
             catch (OperationCanceledException) when (stopWatching.IsCancellationRequested) { }
         }
 
-        static void FinalizeProgram()
+        internal static void FinalizeProgram(IRunnerLogger? logger, int exitCode)
         {
-            runnerLogger?.FileLogger.LogInformation(RunnerConstants.StandardStreamEndString);
-            runnerLogger?.FlushLogMessages();
-        }
-
-        static void Exit(int exitCode)
-        {
-            FinalizeProgram();
-            runnerLogger?.FileLogger.LogInformation("Program Exiting with code {0}", exitCode);
-            Environment.Exit(exitCode);
+            logger?.FileLogger.LogInformation(RunnerConstants.StandardStreamEndString);
+            logger?.FlushLogMessages();
+            logger?.FileLogger.LogInformation("Program Exiting with code {ExitCode}", exitCode);
         }
 
         public static string GetProcessOwner(int processId)
