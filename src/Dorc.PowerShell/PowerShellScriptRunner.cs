@@ -4,7 +4,10 @@ using Newtonsoft.Json;
 using Microsoft.Extensions.Logging;
 using System.Management.Automation.Runspaces;
 using System.Management.Automation;
+using System.Runtime.CompilerServices;
 using Dorc.ApiModel;
+
+[assembly: InternalsVisibleTo("Dorc.PowerShell.Tests")]
 
 namespace Dorc.PowerShell
 {
@@ -74,7 +77,7 @@ namespace Dorc.PowerShell
                         powerShell.Streams.Warning.DataAdded += Powershell_Warning_DataAdded;
                         powerShell.Streams.Verbose.DataAdded += Powershell_Verbose_DataAdded;
                         powerShell.Streams.Error.DataAdded += Powershell_Error_DataAdded;
-                        powerShell.Streams.Progress.DataAdded += Powershell_Information_DataAdded;
+                        powerShell.Streams.Progress.DataAdded += Powershell_Progress_DataAdded;
 
                         try
                         {
@@ -205,6 +208,17 @@ namespace Dorc.PowerShell
             var data = (PSDataCollection<ErrorRecord>)sender;
             var msg = GetErrorRecordData(data[e.Index]);
             logMessage(msg, MessageType.Error);
+        }
+
+        internal void Powershell_Progress_DataAdded(object? sender, DataAddedEventArgs e)
+        {
+            if (sender is not PSDataCollection<ProgressRecord> data || e.Index < 0 || e.Index >= data.Count)
+            {
+                return;
+            }
+
+            var msg = data[e.Index]?.StatusDescription;
+            logMessage(msg, MessageType.Info);
         }
 
         private IDictionary<string, VariableValue> CombineProperties(
