@@ -7,6 +7,7 @@ using Dorc.TerraformRunner.CodeSources;
 using Dorc.TerraformRunner.State;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
@@ -292,6 +293,283 @@ namespace Dorc.TerraformRunner.Tests
         }
 
         [TestMethod]
+        public async Task ShouldStreamOutput_ExcludesShowCommand_SensitivePlans_AndMultilineSensitiveValues()
+        {
+            Assert.IsTrue(await Plan());
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "single-line-secret" };
+            Assert.IsTrue(await Plan());
+
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Init));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "alpha-secret\nbeta-secret" };
+            Assert.IsTrue(await Plan());
+
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Show));
+            Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\r\nbeta-secret"));
+            Assert.AreEqual("err: [REDACTED]", _processor.RedactSensitiveValues("err: alpha-secret\nbeta-secret"));
+        }
+
+        [TestMethod]
+        public async Task Apply_SuppressesStreamingWhenSensitivePropertyRotatesBetweenPlanAndApply()
+        {
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "original-plan-secret" };
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+
+            // Simulate inherited secure property rotating while deployment awaits approval.
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "rotated-apply-secret" };
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
+        public async Task RedactSensitiveValues_MasksCanonicalNumericRepresentation()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "test";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("test", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/test", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("pin", TerraformParameterType.Number, true,
+                        null, null, null, null, null, null, true)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("test", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.CommonProperties["pin"] = new VariableValue { Value = "1.25e2", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 125"));
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 1.25e2"));
+
+            _scriptGroup.CommonProperties["pin"] = new VariableValue { Value = "125.00", Type = typeof(string) };
+            Assert.IsTrue(await Plan());
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 125"));
+            Assert.AreEqual("pin = [REDACTED]", _processor.RedactSensitiveValues("pin = 125.00"));
+        }
+
+        [TestMethod]
+        public async Task ShouldStreamOutput_UnrelatedSensitivePropertiesDoNotSuppressCatalogPlanStreaming()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "plain";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("plain", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/plain", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("region", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("plain", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.CommonProperties["region"] = new VariableValue { Value = "uksouth", Type = typeof(string) };
+            _scriptGroup.SensitivePropertyNames = new List<string> { "UnrelatedGlobalSecret" };
+            _scriptGroup.CommonProperties["UnrelatedGlobalSecret"] = new VariableValue { Value = "top-secret", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.AreEqual("leak: [REDACTED]", _processor.RedactSensitiveValues("leak: top-secret"));
+        }
+
+        [TestMethod]
+        public async Task CatalogNonSensitiveParameterResolvedFromSecureProperty_RetainsRedactionAndSuppressesStreaming()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "db";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("db", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/db", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("database_password", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("db", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.SensitivePropertyNames = new List<string> { "StoredPassword" };
+            _scriptGroup.CommonProperties["StoredPassword"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+            _scriptGroup.CommonProperties["database_password"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+            Assert.AreEqual("pw = [REDACTED]", _processor.RedactSensitiveValues("pw = s3cr3t-db-pass"));
+        }
+
+        [TestMethod]
+        public async Task CatalogNonSensitiveParameterResolvedFromSecureArrayProperty_RedactsAllElementsAndSuppressesStreaming()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "db";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("db", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/db", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("connection_secrets", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("db", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.SensitivePropertyNames = new List<string> { "StoredPasswords" };
+            _scriptGroup.CommonProperties["StoredPasswords"] = new VariableValue
+            {
+                Value = new[] { "", "s3cr3t-one", "s3cr3t-two" },
+                Type = typeof(string[])
+            };
+            _scriptGroup.CommonProperties["connection_secrets"] = new VariableValue
+            {
+                Value = "prefix:s3cr3t-one,s3cr3t-two",
+                Type = typeof(string)
+            };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+            Assert.AreEqual("a=[REDACTED] b=[REDACTED]", _processor.RedactSensitiveValues("a=s3cr3t-one b=s3cr3t-two"));
+        }
+
+        [TestMethod]
+        public async Task CatalogNonSensitiveParameterResolvedFromSecureProperty_ClearingSecurePropertyBeforeApply_KeepsStreamingSuppressed()
+        {
+            ConfigureState();
+            _scriptGroup.TerraformSourceType = TerraformSourceType.Catalog;
+            _scriptGroup.TerraformTemplateName = "db";
+            _scriptGroup.TerraformTemplateVersion = "1.0.0";
+            var manifest = new TerraformTemplateManifest("db", "1.0.0",
+                new TerraformTemplateSource("git", "https://example.invalid/db", "v1"),
+                new[]
+                {
+                    new TerraformTemplateParameter("database_password", TerraformParameterType.String, true,
+                        null, null, null, null, null, null, false)
+                },
+                Array.Empty<TerraformTemplateOutput>(), null, Array.Empty<string>(), null,
+                new Dictionary<string, string>(), ">=1.9", null, false, null);
+            _catalog.GetAsync("db", "1.0.0", Arg.Any<CancellationToken>()).Returns(manifest);
+            _scriptGroup.SensitivePropertyNames = new List<string> { "StoredPassword" };
+            _scriptGroup.CommonProperties["StoredPassword"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+            _scriptGroup.CommonProperties["database_password"] = new VariableValue { Value = "s3cr3t-db-pass", Type = typeof(string) };
+
+            Assert.IsTrue(await Plan());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.PlanDetailedExitCode));
+
+            // Clear the secure property while awaiting approval; Apply still executes the saved plan.
+            _scriptGroup.CommonProperties.Remove("StoredPassword");
+            _scriptGroup.CommonProperties["database_password"] = new VariableValue { Value = "updated-nonsecret", Type = typeof(string) };
+            _scriptGroup.SensitivePropertyNames = new List<string>();
+
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
+        public async Task Apply_LegacyProvenanceWithoutHasSensitiveInputs_DefaultsToSensitiveAndSuppressesStreaming()
+        {
+            Assert.IsTrue(await Plan());
+            var archivePath = TerraformSourceArchive.PlanArchivePath(Path.Join(_root, "plan.bin"));
+            using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Update))
+            {
+                zip.GetEntry(TerraformSourceArchive.ProvenanceEntryName)!.Delete();
+                var entry = zip.CreateEntry(TerraformSourceArchive.ProvenanceEntryName);
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write("""{"RequestId":1}""");
+            }
+
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
+        public async Task Apply_ProvenanceWithHasSensitiveInputsFalse_AllowsStreaming()
+        {
+            Assert.IsTrue(await Plan());
+            Assert.IsTrue(await Apply());
+            Assert.IsTrue(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
+        public async Task Apply_MalformedProvenanceJson_DefaultsToSensitiveAndSuppressesStreaming()
+        {
+            Assert.IsTrue(await Plan());
+            var archivePath = TerraformSourceArchive.PlanArchivePath(Path.Join(_root, "plan.bin"));
+            using (var zip = ZipFile.Open(archivePath, ZipArchiveMode.Update))
+            {
+                zip.GetEntry(TerraformSourceArchive.ProvenanceEntryName)!.Delete();
+                var entry = zip.CreateEntry(TerraformSourceArchive.ProvenanceEntryName);
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write("{not valid json");
+            }
+
+            Assert.IsTrue(await Apply());
+            Assert.IsFalse(_processor.ShouldStreamOutput(TerraformCommand.Apply));
+        }
+
+        [TestMethod]
+        public async Task RunTerraformCommandAsync_StreamsAndRedactsStdoutAndStderr_WhenStreamingEnabled()
+        {
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "s3cr3t-live-token" };
+            var pipe = new FakePipe(_scriptGroup);
+            var streamingProcessor = new StreamingProcessProcessor(
+                _root,
+                _logger,
+                pipe,
+                _catalog,
+                stdoutLine: "out-line s3cr3t-live-token",
+                stderrLine: "err-line s3cr3t-live-token");
+            await streamingProcessor.ConfigureForTestAsync(_scriptGroup);
+
+            // Init streams even when sensitive inputs exist, redacting stdout and stderr lines.
+            var output = await streamingProcessor.InvokeRealCommandAsync(_root, TerraformCommand.Init);
+
+            StringAssert.Contains(output, "out-line s3cr3t-live-token");
+            _logger.Received().Information("terraform:out-line [REDACTED]");
+            _logger.Received().Warning("terraform-error:err-line [REDACTED]");
+            _logger.DidNotReceive().Information(Arg.Is<string>(m => m.Contains("s3cr3t-live-token")));
+            _logger.DidNotReceive().Warning(Arg.Is<string>(m => m.Contains("s3cr3t-live-token")));
+        }
+
+        [TestMethod]
+        public async Task RunTerraformCommandAsync_SuppressesStreaming_WhenCommandExcludedOrSensitive()
+        {
+            _scriptGroup.SensitivePropertyNames = new List<string> { "ApiKey" };
+            _scriptGroup.CommonProperties["ApiKey"] = new VariableValue { Value = "s3cr3t-hidden-token" };
+            var pipe = new FakePipe(_scriptGroup);
+            var streamingProcessor = new StreamingProcessProcessor(
+                _root,
+                _logger,
+                pipe,
+                _catalog,
+                stdoutLine: "show-line s3cr3t-hidden-token",
+                stderrLine: "show-err s3cr3t-hidden-token");
+            await streamingProcessor.ConfigureForTestAsync(_scriptGroup);
+
+            var output = await streamingProcessor.InvokeRealCommandAsync(_root, TerraformCommand.Show);
+
+            StringAssert.Contains(output, "show-line s3cr3t-hidden-token");
+            _logger.DidNotReceive().Information(Arg.Is<string>(m => m.StartsWith("terraform:")));
+            _logger.DidNotReceive().Warning(Arg.Is<string>(m => m.StartsWith("terraform-error:")));
+        }
+
+        [TestMethod]
         public async Task CancellationMarker_CancelsRunnerOperation()
         {
             var marker = Path.Join(_root, "plan.cancel");
@@ -301,6 +579,20 @@ namespace Dorc.TerraformRunner.Tests
             File.WriteAllText(marker, string.Empty);
             await watch;
             Assert.IsTrue(operation.IsCancellationRequested);
+        }
+
+        [DataTestMethod]
+        [DataRow("null", true)]
+        [DataRow("[]", true)]
+        [DataRow("{\"HasSensitiveInputs\":true}", true)]
+        [DataRow("{\"HasSensitiveInputs\":false}", false)]
+        public void ReadPlanHasSensitiveInputs_HandlesNonObjectAndBooleanProvenanceJson(string json, bool expected)
+        {
+            var dir = Path.Join(_root, "prov-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Join(dir, TerraformSourceArchive.ProvenanceEntryName), json);
+
+            Assert.AreEqual(expected, TerraformProcessor.ReadPlanHasSensitiveInputs(dir));
         }
 
         private sealed class FakePipe(ScriptGroup scriptGroup) : IScriptGroupPipeClient
@@ -361,6 +653,63 @@ namespace Dorc.TerraformRunner.Tests
                     AppliedLock = File.ReadAllText(Path.Join(workingDir, ".terraform.lock.hcl"));
                 }
                 return Task.FromResult(command == TerraformCommand.Show ? ShowOutput : "plan output");
+            }
+        }
+
+        private sealed class StreamingProcessProcessor : TerraformProcessor
+        {
+            private readonly string _stdoutLine;
+            private readonly string _stderrLine;
+
+            public StreamingProcessProcessor(
+                string root,
+                IRunnerLogger logger,
+                IScriptGroupPipeClient pipe,
+                ITemplateCatalog catalog,
+                string stdoutLine,
+                string stderrLine)
+                : base(logger, pipe, catalog, CreateCodeSourceFactory(logger))
+            {
+                _ = root;
+                _stdoutLine = stdoutLine;
+                _stderrLine = stderrLine;
+            }
+
+            private static ITerraformCodeSourceProviderFactory CreateCodeSourceFactory(IRunnerLogger logger)
+            {
+                var factory = Substitute.For<ITerraformCodeSourceProviderFactory>();
+                factory.GetProvider(Arg.Any<TerraformSourceType>()).Returns(new SharedFolderCodeSourceProvider(logger));
+                return factory;
+            }
+
+            public async Task ConfigureForTestAsync(ScriptGroup scriptGroup)
+            {
+                await CollectSensitiveValuesAsync(scriptGroup, CancellationToken.None);
+                ConfigureOperation(scriptGroup);
+            }
+
+            public Task<string> InvokeRealCommandAsync(string workingDir, TerraformCommand command) =>
+                RunTerraformCommandAsync(workingDir, command, Array.Empty<string>(), CancellationToken.None);
+
+            protected override ProcessStartInfo CreateTerraformProcessStartInfo(
+                string workingDir,
+                IReadOnlyList<string> commandArgs)
+            {
+                var startInfo = base.CreateTerraformProcessStartInfo(workingDir, commandArgs);
+                startInfo.ArgumentList.Clear();
+                if (OperatingSystem.IsWindows())
+                {
+                    startInfo.FileName = "cmd.exe";
+                    startInfo.ArgumentList.Add("/c");
+                    startInfo.ArgumentList.Add($"echo {_stdoutLine}& 1>&2 echo {_stderrLine}");
+                }
+                else
+                {
+                    startInfo.FileName = "/bin/sh";
+                    startInfo.ArgumentList.Add("-c");
+                    startInfo.ArgumentList.Add($"printf '%s\\n' '{_stdoutLine}'; printf '%s\\n' '{_stderrLine}' >&2");
+                }
+                return startInfo;
             }
         }
     }
