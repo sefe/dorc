@@ -269,16 +269,6 @@ describe('PageMonitorRequests', () => {
       vi.advanceTimersByTime(500);
       expect(el.userFilter).toBe('testuser');
     });
-
-    it('still routes Status field correctly', () => {
-      el.dispatchEvent(
-        new CustomEvent('searching-requests-started', {
-          detail: { field: 'Status', value: 'Running' }
-        })
-      );
-      vi.advanceTimersByTime(500);
-      expect(el.statusFilter).toBe('Running');
-    });
   });
 
   // -------------------------------------------------------
@@ -304,6 +294,25 @@ describe('PageMonitorRequests', () => {
       dp(params, callback);
       return { params, callback };
     }
+
+    it('sends selected statuses together and removes the filter when cleared', () => {
+      const root = document.createElement('div');
+      document.body.appendChild(root);
+      render(el.statusHeaderRenderer(), root);
+      const boxes = root.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+      boxes[0].click();
+      boxes[1].click();
+      expect(el.grid?.clearCache).toHaveBeenCalledTimes(2);
+      callDataProvider();
+      expect(mockRequestStatusesPut.mock.calls[0][0].pagedDataOperators.Filters).toEqual([
+        { Path: 'StatusIn', FilterValue: 'Pending,Running' }
+      ]);
+
+      boxes[0].click();
+      boxes[1].click();
+      callDataProvider();
+      expect(mockRequestStatusesPut.mock.calls[1][0].pagedDataOperators.Filters).toEqual([]);
+    });
 
     it('sends Project filter when projectFilter is set', () => {
       el.projectFilter = 'Alpha';
@@ -585,8 +594,20 @@ describe('PageMonitorRequests', () => {
       render(el.statusHeaderRenderer(), root);
 
       expect(root.querySelector('connection-status-indicator')).toBeNull();
-      const input = root.querySelector('vaadin-text-field');
-      expect(input?.getAttribute('placeholder')).toBe('Status');
+      expect(root.querySelector('button')?.getAttribute('popovertarget')).toBe(
+        'status-options'
+      );
+      const boxes = root.querySelectorAll<HTMLInputElement>(
+        '#status-options input[type=checkbox]'
+      );
+      expect(Array.from(boxes, box => box.value)).toEqual([
+        'Pending',
+        'Running',
+        'Paused',
+        'Cancelled',
+        'Completed',
+        'Failed'
+      ]);
     });
 
     it('renders connection-status-indicator strip above the grid', async () => {
