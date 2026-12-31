@@ -70,6 +70,14 @@ namespace Dorc.PersistentData.Sources
                             continue;
                         }
 
+                        if (pagedDataFilter.Path == "StatusIn")
+                        {
+                            var statuses = pagedDataFilter.FilterValue?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                            if (statuses is { Length: > 0 })
+                                reqStatusesQueryable = reqStatusesQueryable.Where(req => statuses.Contains(req.Status));
+                            continue;
+                        }
+
                         if (pagedDataFilter.Path == "StartedTimeFrom" ||
                             pagedDataFilter.Path == "StartedTimeBefore")
                         {

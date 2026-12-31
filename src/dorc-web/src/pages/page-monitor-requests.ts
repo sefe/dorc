@@ -53,7 +53,14 @@ import {
 } from '../helpers/monitor-hub-connection';
 
 const username = 'Username';
-const status = 'Status';
+const statusOptions = [
+  'Pending',
+  'Running',
+  'Paused',
+  'Cancelled',
+  'Completed',
+  'Failed'
+];
 const components = 'Components';
 const project = 'Project';
 const environment = 'EnvironmentName';
@@ -101,7 +108,7 @@ export class PageMonitorRequests
   // headerRenderer is only invoked when the cell is first created, so Lit's
   // normal re-render cycle does not update the header automatically.
   userFilter: string = '';
-  statusFilter: string = '';
+  @state() private selectedStatuses: string[] = [];
   componentsFilter: string = '';
   idFilter: string = '';
   projectFilter: string = '';
@@ -137,8 +144,11 @@ export class PageMonitorRequests
       params.filters.push({ path: 'UserName', value: this.userFilter });
     }
 
-    if (this.statusFilter !== '' && this.statusFilter !== undefined) {
-      params.filters.push({ path: 'Status', value: this.statusFilter });
+    if (this.selectedStatuses.length) {
+      params.filters.push({
+        path: 'StatusIn',
+        value: this.selectedStatuses.join(',')
+      });
     }
 
     if (this.componentsFilter !== '' && this.componentsFilter !== undefined) {
@@ -398,6 +408,36 @@ export class PageMonitorRequests
           color: var(--lumo-secondary-text-color);
         }
 
+        .status-trigger {
+          font: inherit;
+          color: var(--lumo-body-text-color);
+          background: var(--lumo-contrast-10pct);
+          border: none;
+          border-radius: var(--lumo-border-radius-m);
+          padding: var(--lumo-space-xs) var(--lumo-space-s);
+          cursor: pointer;
+        }
+
+        #status-options {
+          position-area: bottom span-right;
+          position-try-fallbacks: flip-inline, flip-block;
+          inset: auto;
+          margin: 0;
+          padding: var(--lumo-space-s);
+          border: 1px solid var(--dorc-border-color);
+          border-radius: var(--lumo-border-radius-m);
+          background: var(--lumo-base-color);
+          color: var(--lumo-body-text-color);
+          box-shadow: var(--lumo-box-shadow-m);
+        }
+
+        #status-options label {
+          display: flex;
+          gap: var(--lumo-space-xs);
+          padding: var(--lumo-space-xs);
+          cursor: pointer;
+        }
+
         .status-cell {
           display: flex;
           align-items: center;
@@ -512,7 +552,7 @@ export class PageMonitorRequests
         <vaadin-grid-column
           path="Status"
           header="Status"
-          ${columnHeaderRenderer(this.statusHeaderRenderer, [])}
+          ${columnHeaderRenderer(this.statusHeaderRenderer, [this.selectedStatuses])}
           ${columnBodyRenderer(this.statusRenderer, [])}
           resizable
           auto-width
@@ -688,9 +728,6 @@ export class PageMonitorRequests
   private debouncedInputHandler = this.debounce(
     (field: string, value: string) => {
       switch (field) {
-        case status:
-          this.statusFilter = value;
-          break;
         case username:
           this.userFilter = value;
           break;
@@ -1105,31 +1142,43 @@ export class PageMonitorRequests
     `;
   };
 
-  statusHeaderRenderer = () => {
-    return html`
-      <vaadin-text-field
-        placeholder="Status"
-        clear-button-visible
-        focus-target
-        style="width: 100px"
-        theme="small"
-        @input="${(e: InputEvent) => {
-          const textField = e.target as any;
+  private toggleStatus(value: string, checked: boolean) {
+    this.selectedStatuses = checked
+      ? [...this.selectedStatuses, value]
+      : this.selectedStatuses.filter(item => item !== value);
+    this.activeStartedTimeRange = this.getStartedTimeRange();
+    this.pendingForegroundSearch = true;
+    this.grid?.clearCache();
+  }
 
-          this.dispatchEvent(
-            new CustomEvent('searching-requests-started', {
-              detail: {
-                field: status,
-                value: textField?.value
-              },
-              bubbles: true,
-              composed: true
-            })
-          );
-        }}"
-      ></vaadin-text-field>
-    `;
-  };
+  statusHeaderRenderer = () => html`
+    <button
+      class="status-trigger"
+      type="button"
+      focus-target
+      popovertarget="status-options"
+      title=${this.selectedStatuses.join(', ') || 'All statuses'}
+    >
+      Status${this.selectedStatuses.length ? ` (${this.selectedStatuses.length})` : ''}
+      <span aria-hidden="true">▾</span>
+    </button>
+    <div id="status-options" popover="auto" role="group" aria-label="Status">
+      ${statusOptions.map(
+        option => html`
+          <label>
+            <input
+              type="checkbox"
+              .value=${option}
+              .checked=${this.selectedStatuses.includes(option)}
+              @change=${(event: Event) =>
+                this.toggleStatus(option, (event.target as HTMLInputElement).checked)}
+            />
+            ${option}
+          </label>
+        `
+      )}
+    </div>
+  `;
 
   componentsHeaderRenderer = () => {
     return html`
