@@ -1055,7 +1055,7 @@ export class PageMonitorRequests
           style="align-items: normal; flex: 0 0 auto;"
         ></vaadin-grid-sorter>
         <vaadin-text-field
-          placeholder="Build#"
+          placeholder="Artifact"
           title="contains"
           clear-button-visible
           focus-target
